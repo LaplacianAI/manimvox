@@ -178,8 +178,8 @@ def build_shader(body: str, layer: str = "under", uniforms: list[dict] | None = 
     elif with_manim:
         comp = ("  let t = textureLoad(manim_tex, vec2<i32>(in.pos.xy), 0);\n"
                 "  let manim = vec4<f32>(srgb_to_linear(t.rgb) * t.a, t.a);\n"
-                + ("  let c = layer + manim * (1.0 - layer.a);\n" if layer == "under"
-                   else "  let c = manim + layer * (1.0 - manim.a);\n"))
+                + ("  let c = manim + layer * (1.0 - manim.a);\n" if layer == "under"
+                   else "  let c = layer + manim * (1.0 - layer.a);\n"))
     else:
         comp = "  let c = layer;\n"
     frag = ("\n@fragment\nfn fs_main(in: VsOut) -> @location(0) vec4<f32> {\n"
