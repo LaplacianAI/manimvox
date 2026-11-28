@@ -15,15 +15,18 @@ ARGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPU", "--use-angl
         "--use-webgpu-adapter=swiftshader", "--disable-gpu-sandbox", "--no-sandbox", "--ignore-gpu-blocklist"]
 
 PAGE = "<!doctype html><title>manimvox gpu</title>"
+# WebGPU needs a secure context; about:blank is not one, so the page is served from a routed https URL, no network.
+URL = "https://manimvox.invalid/"
 
-JS = r"""
+JS = r'''
 async (job) => {
   const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   if (!navigator.gpu) throw new Error('navigator.gpu is missing');
   if (!window.__dev) {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) throw new Error('requestAdapter returned null');
-    window.__info = adapter.info ? (adapter.info.description || adapter.info.device || adapter.info.vendor || 'webgpu') : 'webgpu';
+    const i = adapter.info || {};
+    window.__info = [i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(' ') || 'webgpu';
     window.__dev = await adapter.requestDevice();
     window.__pipes = new Map();
   }
@@ -47,7 +50,7 @@ async (job) => {
         .concat(p.with_input ? [{ binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } }] : []) });
       const module = dev.createShaderModule({ code: p.wgsl });
       const info = await module.getCompilationInfo();
-      for (const m of info.messages) if (m.type === 'error') errors.push(`${m.lineNum}:${m.linePos} ${m.message}`);
+      for (const m of info.messages) if (m.type === 'error') errors.push(m.lineNum + ':' + m.linePos + ' ' + m.message);
       if (errors.length) { await dev.popErrorScope(); throw new Error('WGSL: ' + errors.join('; ')); }
       const pipe = dev.createRenderPipeline({ layout: dev.createPipelineLayout({ bindGroupLayouts: [bgl] }),
         vertex: { module, entryPoint: 'vs_main' }, primitive: { topology: 'triangle-list' },
@@ -86,7 +89,7 @@ async (job) => {
   for (let i = 0; i < out.length; i += 0x8000) s += String.fromCharCode.apply(null, out.subarray(i, i + 0x8000));
   return btoa(s);
 }
-"""
+'''
 
 
 def _b64(b: bytes) -> str:
@@ -111,7 +114,8 @@ class ChromiumBackend:
             self._pw = sync_playwright().start()
             self._browser = self._pw.chromium.launch(headless=True, args=ARGS)
             self._page = self._browser.new_page()
-            self._page.set_content(PAGE)
+            self._page.route(URL + "**", lambda r: r.fulfill(status=200, content_type="text/html", body=PAGE))
+            self._page.goto(URL)
             self.adapter = "chromium WebGPU: " + self._page.evaluate(JS, {"probe": True})["adapter"]
         except Exception as e:
             self.close()
