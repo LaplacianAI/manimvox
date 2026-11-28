@@ -1,0 +1,201 @@
+"""GPU spike: pass preparation, backend selection and clear errors need no adapter; render tests are marked `gpu`."""
+import struct
+
+import pytest
+
+from manimvox.gpu import spike
+from manimvox.gpu.backend import BackendUnavailable, GpuLayer, prepare
+from manimvox.gpu.chromium_backend import ChromiumBackend
+from manimvox.gpu.theme import ThemeUniform
+from manimvox.gpu.wgpu_backend import WgpuBackend
+from manimvox.kit.theme import Theme
+
+SMALL = (8, 4)
+SHADE = "fn shade(uv: vec2<f32>) -> vec4<f32> {\n  return vec4<f32>(uv.x, uv.y, 0.25, 1.0);\n}\n"
+
+
+def _theme():
+    return ThemeUniform.from_theme(Theme.from_dict({}))
+
+
+def _manim(size=SMALL, rgba=(255, 0, 0, 255)):
+    return bytes(rgba) * (size[0] * size[1])
+
+
+def test_prepare_one_pass_per_layer_without_input_when_no_manim():
+    passes = prepare([GpuLayer(SHADE)], _theme(), SMALL, 0.0, 1 / 30, None)
+    assert len(passes) == 1 and not passes[0].with_input
+    assert "manim_tex" not in passes[0].wgsl
+    assert len(passes[0].frame) == 48 and len(passes[0].theme) == 288 and len(passes[0].params) == 16
+
+
+def test_prepare_later_passes_read_the_previous_one():
+    passes = prepare([GpuLayer(SHADE), GpuLayer(SHADE, "over")], _theme(), SMALL, 0.0, 1 / 30, None)
+    assert [p.with_input for p in passes] == [False, True]
+    assert "manim_tex" in passes[1].wgsl
+
+
+def test_prepare_with_manim_frame_gives_every_pass_an_input():
+    passes = prepare([GpuLayer(SHADE, "over"), GpuLayer(SHADE, "post")], _theme(), SMALL, 0.0, 1 / 30, _manim())
+    assert all(p.with_input for p in passes)
+
+
+def test_prepare_packs_time_dt_size_and_seed():
+    p = prepare([GpuLayer(SHADE, seed=7)], _theme(), (16, 9), 2.5, 0.125, None)[0]
+    time, dt, w, h = struct.unpack_from("<4f", p.frame)
+    assert (time, dt, w, h) == (2.5, 0.125, 16.0, 9.0)
+    assert struct.unpack_from("<I", p.frame, 32)[0] == 7
+
+
+def test_prepare_is_deterministic():
+    a = prepare([GpuLayer(SHADE, seed=3)], _theme(), SMALL, 1.0, 0.1, None)
+    b = prepare([GpuLayer(SHADE, seed=3)], _theme(), SMALL, 1.0, 0.1, None)
+    assert a == b
+
+
+def test_prepare_packs_uniform_values_and_defaults():
+    uniforms = ({"name": "amount", "type": "f32", "default": 0.5},)
+    p = prepare([GpuLayer(SHADE, uniforms=uniforms, values={"amount": 2.0})], _theme(), SMALL, 0.0, 0.1, None)[0]
+    assert struct.unpack_from("<f", p.params)[0] == 2.0
+    d = prepare([GpuLayer(SHADE, uniforms=uniforms)], _theme(), SMALL, 0.0, 0.1, None)[0]
+    assert struct.unpack_from("<f", d.params)[0] == 0.5
+
+
+def test_prepare_refuses_no_layers():
+    with pytest.raises(ValueError, match="no layers"):
+        prepare([], _theme(), SMALL, 0.0, 0.1, None)
+
+
+def test_prepare_refuses_a_wrong_sized_manim_frame():
+    with pytest.raises(ValueError, match=r"expected 128 for 8x4"):
+        prepare([GpuLayer(SHADE)], _theme(), SMALL, 0.0, 0.1, b"\0" * 10)
+
+
+def test_prepare_refuses_post_without_a_frame():
+    with pytest.raises(ValueError, match="post layer reads the Manim frame"):
+        prepare([GpuLayer(SHADE, "post")], _theme(), SMALL, 0.0, 0.1, None)
+
+
+def test_prepare_refuses_a_shader_without_shade():
+    with pytest.raises(ValueError, match="fn shade"):
+        prepare([GpuLayer("fn other() {}")], _theme(), SMALL, 0.0, 0.1, None)
+
+
+def test_prepare_refuses_a_bad_uniform_value():
+    uniforms = ({"name": "amount", "type": "f32", "default": 0.5},)
+    with pytest.raises(ValueError, match="unknown uniform"):
+        prepare([GpuLayer(SHADE, uniforms=uniforms, values={"amout": 1})], _theme(), SMALL, 0.0, 0.1, None)
+
+
+@pytest.mark.parametrize("cls", [WgpuBackend, ChromiumBackend])
+def test_render_before_open_says_so(cls):
+    with pytest.raises(BackendUnavailable, match="open"):
+        cls().render([GpuLayer(SHADE)], _theme(), SMALL)
+
+
+@pytest.mark.parametrize("cls", [WgpuBackend, ChromiumBackend])
+def test_close_is_safe_without_open_and_twice(cls):
+    b = cls()
+    b.close()
+    b.close()
+
+
+def test_missing_packages_are_a_clear_unavailable(monkeypatch):
+    import builtins
+
+    real = builtins.__import__
+
+    def deny(name, *a, **k):
+        if name.split(".")[0] in ("wgpu", "playwright"):
+            raise ImportError(name)
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", deny)
+    with pytest.raises(BackendUnavailable, match=r"manimvox\[gpu\]"):
+        WgpuBackend().open()
+    with pytest.raises(BackendUnavailable, match=r"manimvox\[gpu\]"):
+        ChromiumBackend().open()
+
+
+def test_backend_selection():
+    assert [b.name for b in spike.make_backends()] == ["wgpu", "chromium"]
+    assert [b.name for b in spike.make_backends(["chromium"])] == ["chromium"]
+    with pytest.raises(ValueError, match="unknown backend.*nope"):
+        spike.make_backends(["nope"])
+
+
+def test_measure_reports_an_unavailable_backend_and_closes_it():
+    class Dead:
+        name = "dead"
+        closed = 0
+
+        def open(self):
+            raise BackendUnavailable("no adapter here")
+
+        def close(self):
+            self.closed += 1
+
+    d = Dead()
+    r = spike.measure(d)
+    assert r["unavailable"] == "no adapter here" and d.closed == 1
+
+
+def test_importing_the_gpu_package_needs_neither_wgpu_nor_playwright():
+    import subprocess
+    import sys
+
+    code = ("import sys, manimvox.gpu.spike, manimvox.gpu.wgpu_backend, manimvox.gpu.chromium_backend;"
+            "assert 'wgpu' not in sys.modules and 'playwright' not in sys.modules")
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+# --- needs a WebGPU adapter: marked gpu, skips visibly when there is none ---
+
+@pytest.fixture(scope="module")
+def wgpu_backend():
+    b = WgpuBackend()
+    try:
+        b.open()
+    except BackendUnavailable as e:
+        pytest.skip(f"no WebGPU adapter for wgpu: {e}")
+    yield b
+    b.close()
+
+
+@pytest.mark.gpu
+def test_wgpu_renders_the_gradient_to_the_right_size(wgpu_backend):
+    out = wgpu_backend.render([GpuLayer(SHADE)], _theme(), (64, 32))
+    assert len(out) == 64 * 32 * 4
+    px = out[: 4]
+    assert px[3] == 255 and px[0] < 40  # top left: uv.x about 0
+
+
+@pytest.mark.gpu
+def test_wgpu_two_renders_are_byte_identical(wgpu_backend):
+    a = wgpu_backend.render([GpuLayer(SHADE, seed=1)], _theme(), (64, 32), time=1.0)
+    b = wgpu_backend.render([GpuLayer(SHADE, seed=1)], _theme(), (64, 32), time=1.0)
+    assert a == b
+
+
+@pytest.mark.gpu
+def test_wgpu_under_layer_keeps_an_opaque_manim_frame_on_top(wgpu_backend):
+    out = wgpu_backend.render([GpuLayer(SHADE, "under")], _theme(), SMALL, manim=_manim())
+    assert out[:4] == bytes((255, 0, 0, 255))
+
+
+@pytest.mark.gpu
+def test_wgpu_over_layer_covers_an_opaque_manim_frame(wgpu_backend):
+    out = wgpu_backend.render([GpuLayer(SHADE, "over")], _theme(), SMALL, manim=_manim())
+    assert out[:4] != bytes((255, 0, 0, 255)) and out[3] == 255
+
+
+@pytest.mark.gpu
+def test_wgpu_transparent_manim_frame_shows_the_layer(wgpu_backend):
+    out = wgpu_backend.render([GpuLayer(SHADE, "under")], _theme(), SMALL, manim=_manim(rgba=(0, 0, 0, 0)))
+    assert out[3] == 255 and out[:3] != bytes((0, 0, 0))
+
+
+@pytest.mark.gpu
+def test_wgpu_bad_wgsl_raises_not_hangs(wgpu_backend):
+    with pytest.raises(Exception, match="(?i)shader|wgsl|error"):
+        wgpu_backend.render([GpuLayer("fn shade(uv: vec2<f32>) -> vec4<f32> { return nope; }")], _theme(), SMALL)
