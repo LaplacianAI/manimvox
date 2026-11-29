@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import sys
 import time
 
@@ -34,6 +35,34 @@ UNIFORMS = ({"name": "amount", "type": "f32", "default": 0.6}, {"name": "tint", 
 
 def spike_layers() -> list[GpuLayer]:
     return [GpuLayer(SHADER, "under", UNIFORMS, {}, seed=1)]
+
+
+def block_layer(name: str, root=None) -> GpuLayer:
+    """The layer of a registry GPU block: its block.wgsl, layer and uniforms (defaults for every value)."""
+    from ..blocks import get_block
+
+    b = get_block(name, root)
+    if b.kind != "gpu":
+        raise ValueError(f"block {name!r} is not a GPU block (kind {b.kind!r})")
+    data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
+    shader = (b.path / data.get("shader", "block.wgsl")).read_text(encoding="utf-8")
+    return GpuLayer(shader, data["layer"], tuple(data.get("uniforms", ())), {}, seed=1)
+
+
+def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float = 4.0, backend: str = "wgpu",
+                 root=None) -> str:
+    """Render one frame of a GPU block to the PNG `out` and return the adapter's name. Raises BackendUnavailable."""
+    from PIL import Image
+
+    layer = block_layer(name, root)
+    be = make_backends([backend])[0]
+    try:
+        adapter = be.open()
+        data = be.render([layer], ThemeUniform.from_theme(Theme.from_dict({})), size, time=time)
+    finally:
+        be.close()
+    Image.frombytes("RGBA", size, data).save(out)
+    return adapter
 
 
 def make_backends(names: list[str] | None = None) -> list[Backend]:
@@ -79,7 +108,20 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m manimvox.gpu.spike", description=__doc__.splitlines()[0])
     ap.add_argument("--backend", action="append", choices=["wgpu", "chromium"], help="only this backend (repeatable)")
     ap.add_argument("--frames", type=int, default=WARM_FRAMES, help="warm frames to time (default 5)")
+    ap.add_argument("--block", help="render one frame of this registry GPU block (needs --out) instead of measuring")
+    ap.add_argument("--out", help="the PNG file for --block (854x480 unless --size)")
+    ap.add_argument("--time", type=float, default=4.0, help="the time in seconds of the --block frame (default 4)")
     args = ap.parse_args(argv)
+    if bool(args.block) != bool(args.out):
+        ap.error("--block and --out go together")
+    if args.block:
+        try:
+            adapter = render_block(args.block, args.out, time=args.time, backend=(args.backend or ["wgpu"])[0])
+        except (ValueError, BackendUnavailable) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(f"wrote {args.out} (adapter {adapter})")
+        return 0
     results = [measure(b, warm=args.frames) for b in make_backends(args.backend)]
     usable = [r["backend"] for r in results if "unavailable" not in r]
     print(f"usable backends: {', '.join(usable) or 'none'}")
