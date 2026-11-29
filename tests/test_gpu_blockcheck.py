@@ -48,3 +48,13 @@ def test_a_gpu_block_uniform_range_must_be_finite_numbers(tmp_path):
     data["uniforms"][0]["max"] = "1"
     f.write_text(json.dumps(data), encoding="utf-8")
     assert any("max must be a finite number" in m for m in errors(blockcheck.check_static(reg / "nebula-bg", registry=True)))
+
+
+def test_a_huge_integer_range_is_an_error_not_a_crash(tmp_path):
+    reg = copy_nebula(tmp_path)
+    f = reg / "nebula-bg" / "block.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    data["uniforms"][0]["max"] = 10**400
+    f.write_text(json.dumps(data), encoding="utf-8")
+    found = errors(blockcheck.check_static(reg / "nebula-bg", registry=True))
+    assert any("max" in m and "too large for a 32-bit float" in m for m in found)
