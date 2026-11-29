@@ -248,9 +248,9 @@ SHADE = "fn shade(uv: vec2<f32>) -> vec4<f32> {\n  return vec4<f32>(theme.accent
 def test_header_has_structs_and_bindings():
     h = header.header(UNIFORMS)
     for needle in ("struct Frame", "struct Theme", "struct Params", "  hue: vec4<f32>,",
-                  "@group(0) @binding(0) var<uniform> frame: Frame;",
-                  "@group(0) @binding(1) var<uniform> theme: Theme;",
-                  "@group(0) @binding(2) var<uniform> params: Params;"):
+                   "@group(0) @binding(0) var<uniform> frame: Frame;",
+                   "@group(0) @binding(1) var<uniform> theme: Theme;",
+                   "@group(0) @binding(2) var<uniform> params: Params;"):
         assert needle in h
     assert "manim_tex" not in h
     assert "@group(0) @binding(3) var manim_tex: texture_2d<f32>;" in header.header(UNIFORMS, with_manim=True)
