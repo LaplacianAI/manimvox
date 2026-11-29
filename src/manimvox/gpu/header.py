@@ -87,8 +87,12 @@ def _validate_uniforms(uniforms: list[dict]) -> None:
             if key in u:
                 if typ not in _RANGED:
                     raise ValueError(f"uniform {name!r}: {key} only applies to f32, i32, vec2 and vec3, not {typ}")
-                if not _is_number(u[key]) or not math.isfinite(u[key]) or abs(u[key]) > F32_MAX:
+                if not _is_number(u[key]):
                     raise ValueError(f"uniform {name!r}: {key} must be a finite number, got {u[key]!r}")
+                try:
+                    _f32(u[key], key)
+                except ValueError as e:
+                    raise ValueError(f"uniform {name!r}: {e}") from None
         if "min" in u and "max" in u and u["min"] > u["max"]:
             raise ValueError(f"uniform {name!r}: min {u['min']!r} is above max {u['max']!r}")
         seen.add(name)
@@ -100,7 +104,7 @@ def _is_number(x) -> bool:
 
 def _f32(x, what: str = "value") -> float:
     """A finite number that fits a float32, as a float. Raises ValueError otherwise."""
-    if isinstance(x, bool) or not isinstance(x, (int, float, str)):
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
         raise ValueError(f"{what} must be a number, got {x!r}")  # noqa: TRY004 - callers promise ValueError
     try:
         f = float(x)
