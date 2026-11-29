@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import inspect
+import json
 import re
 import sys
 import tempfile
@@ -23,6 +24,8 @@ from .blocks import PREVIEW_SIZE, PREVIEW_TOLERANCE, read_block
 BASE_IMPORTS = frozenset(sys.stdlib_module_names) | {"numpy"}  # what every project has
 ALLOWED_IMPORTS = BASE_IMPORTS  # plus `from manimvox.kit import ...`
 FILES = frozenset({"block.py", "demo.py", "preview.png", "block.json"})  # a registry block's four files
+GPU_FILES = frozenset({"block.json", "block.py", "block.wgsl"})  # a GPU block (experimental) needs these three...
+GPU_OPTIONAL = frozenset({"demo.py", "preview.png"})  # ...and may add a demo and a preview (not made yet in phase 1)
 HEX = re.compile(r"#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6})(?![0-9a-zA-Z_])")
 SHORT_HEX = re.compile(r"#[0-9a-fA-F]{3,4}")  # only a whole string: "#add" inside a sentence is not a colour
 ERROR, WARNING, NOTE = "error", "warning", "note"  # a note is not a problem: it says what was not run
@@ -209,16 +212,47 @@ def check_static(d: Path, registry: bool = False) -> list[Finding]:
                     add(ERROR, f"parameters of {block.function}() do not match block.json ({'; '.join(parts)})")
                 if not ast.get_docstring(fn):
                     add(ERROR, f"{block.function}() has no docstring")
+    gpu = bool(block and block.kind == "gpu")
+    if gpu:
+        out += _check_gpu_json(d)
     if registry:
         files = {p.name for p in d.iterdir() if not p.name.startswith((".", "__"))}
-        for name in sorted(FILES - files):
+        for name in sorted((GPU_FILES if gpu else FILES) - files):
             add(ERROR, f"{name} is missing")
-        for name in sorted(files - FILES):
-            add(ERROR, f"unexpected file {name}: a block folder holds only block.py, demo.py, preview.png, block.json")
+        allowed = GPU_FILES | GPU_OPTIONAL if gpu else FILES
+        for name in sorted(files - allowed):
+            what = ("block.py, block.wgsl, block.json, and optionally demo.py and preview.png" if gpu
+                    else "block.py, demo.py, preview.png, block.json")
+            add(ERROR, f"unexpected file {name}: a block folder holds only {what}")
         if "demo.py" in files:
             out += check_demo_source(d, block.module if block else d.name.replace("-", "_"))
         if "preview.png" in files:
             out += check_preview(d)
+    return out
+
+
+def _check_gpu_json(d: Path) -> list[Finding]:
+    """The block.json fields only a GPU block has: layer, shader file and uniforms (issue #77, section 4.2)."""
+    from .gpu.header import LAYERS, _validate_uniforms
+
+    label = Path(d).name
+    try:
+        data = json.loads((Path(d) / "block.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []  # read_block already said so
+    out = []
+    if data.get("layer") not in LAYERS:
+        out.append(Finding(label, ERROR, f"block.json: layer must be one of {', '.join(LAYERS)}"))
+    shader = data.get("shader", "block.wgsl")
+    if not isinstance(shader, str) or Path(shader).name != shader or not (Path(d) / shader).is_file():
+        out.append(Finding(label, ERROR, f"block.json: shader {shader!r} is not a file in the block folder"))
+    uniforms = data.get("uniforms", [])
+    try:
+        if not isinstance(uniforms, list) or not all(isinstance(u, dict) for u in uniforms):
+            raise ValueError("uniforms must be a list of objects")
+        _validate_uniforms(uniforms)
+    except ValueError as e:
+        out.append(Finding(label, ERROR, f"block.json: {e}"))
     return out
 
 
@@ -277,6 +311,7 @@ def check_dynamic(d: Path) -> list[Finding]:
         params = list(inspect.signature(fn).parameters.values())
     except (TypeError, ValueError) as e:
         return [Finding(label, ERROR, f"cannot read the signature of {block.function}(): {e}")]
+    gpu = block.kind == "gpu"  # a GPU block's function returns a handle, not a VGroup: it is only called, not drawn
     need = [p for p in params if p.default is p.empty and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD,
                                                                     p.KEYWORD_ONLY)]
     names = ", ".join(p.name for p in need)
@@ -288,7 +323,9 @@ def check_dynamic(d: Path) -> list[Finding]:
         except (Exception, SystemExit) as e:  # noqa: BLE001 - block code may raise anything
             out.append(Finding(label, ERROR, f"{block.function}() with its defaults raised {_why(e)}"))
         else:
-            if not isinstance(g, VGroup):
+            if gpu:
+                pass
+            elif not isinstance(g, VGroup):
                 out.append(Finding(label, ERROR, f"{block.function}() returns {type(g).__name__}, not a VGroup"))
             elif (where := _outside_stage(g)):
                 out.append(Finding(label, ERROR, f"{block.function}() with its defaults {where}"))
@@ -318,6 +355,9 @@ def check_render(d: Path, work: Path) -> list[Finding]:
     d = Path(d)
     label = d.name
     block = read_block(d)
+    if block.kind == "gpu":
+        return [Finding(label, NOTE, "GPU block: demo not rendered (use `python -m manimvox.gpu.spike --block "
+                                     f"{block.name} --out FILE` to draw a frame)")]
     try:
         mp4, findings = render_demo(block, work)
         img = last_frame(mp4)

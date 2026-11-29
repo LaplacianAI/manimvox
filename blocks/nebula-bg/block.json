@@ -1,0 +1,24 @@
+{
+  "name": "nebula-bg",
+  "kind": "gpu",
+  "layer": "under",
+  "shader": "block.wgsl",
+  "function": "nebula_bg",
+  "helpers": [],
+  "description": "A slow nebula of soft clouds behind the scene, in the theme's colours (GPU layer, experimental).",
+  "tags": ["background", "gpu", "ambient"],
+  "parameters": [
+    {"name": "intensity", "description": "how strong the clouds are, 0 to 1"},
+    {"name": "hue", "description": "the theme colour of the clouds, a role name such as violet or accent"},
+    {"name": "drift", "description": "how fast the clouds move, 0 to 2"}
+  ],
+  "uniforms": [
+    {"name": "intensity", "type": "f32", "default": 0.6, "min": 0, "max": 1},
+    {"name": "hue", "type": "role", "default": "violet"},
+    {"name": "drift", "type": "f32", "default": 0.2, "min": 0, "max": 2}
+  ],
+  "events": ["show", "hide", "pulse"],
+  "needs": ["time", "theme", "stage"],
+  "crisp_text": true,
+  "returns": "A dict naming the layer and its uniform values (phase 1 stub: the real GpuLayer handle comes in phase 3)"
+}
