@@ -507,6 +507,9 @@ def _add_blocks(project: str, names: list[str], force: bool, hint: str, roots: l
     from .blocks import blocks_path, get_block_multi, install_block
 
     blocks = [get_block_multi(n, roots or [blocks_path()]) for n in names]  # every name checked before anything is copied
+    gpu = [b.name for b in blocks if b.kind == "gpu"]
+    if gpu:  # refused for every name up front, so nothing is copied when any one is a GPU block
+        raise ValueError(f"{', '.join(gpu)}: a GPU block (experimental); `add` cannot copy its shader yet")
     pr = _open(project)
     if not force:
         clash = [b.name for b in blocks if (pr.root / "blocks" / f"{b.module}.py").exists()]
