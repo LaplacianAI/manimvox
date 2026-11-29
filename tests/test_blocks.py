@@ -41,7 +41,7 @@ def test_registry_is_the_starter_set():
     assert {b.name for b in BLOCKS} == {"venn", "bar-ranking", "bug-grid", "line-by-level", "log-scatter",
                                         "token-panel", "request-flow", "sequence-diagram", "code-diff", "surface-plot",
                                         "mesh-model", "kinetic-title", "end-card", "transitions-demo",
-                                        "labelled-diagram", "flow-stream", "donut"}
+                                        "labelled-diagram", "flow-stream", "donut", "nebula-bg"}
 
 
 @pytest.mark.parametrize("b", BLOCKS, ids=lambda b: b.name)
@@ -62,7 +62,9 @@ def test_block_runs_with_its_defaults(b):
 
 @pytest.mark.parametrize("b", BLOCKS, ids=lambda b: b.name)
 def test_block_text_names_nothing_private(b):
-    for name in ("block.py", "demo.py", "block.json"):
+    for name in ("block.py", "demo.py", "block.json", "block.wgsl"):
+        if not (b.path / name).is_file():  # a GPU block has block.wgsl and no demo.py (yet); others the reverse
+            continue
         low = (b.path / name).read_text(encoding="utf-8").lower()
         for word in BANNED:
             assert word.lower() not in low, f"{b.name}/{name}: {word}"
@@ -342,6 +344,8 @@ def test_a_registry_with_the_standard_layout_works_as_a_root(tmp_path):
 @pytest.mark.slow
 @pytest.mark.parametrize("b", BLOCKS, ids=lambda b: b.name)
 def test_demo_renders_cleanly_and_matches_its_preview(b, tmp_path):
+    if b.kind == "gpu":
+        pytest.skip("a GPU block has no demo.py in phase 1; tests/test_gpu_render.py renders it")
     mp4, findings = render_demo(b, tmp_path)
     assert findings == []
     with Image.open(b.path / "preview.png") as want:
@@ -705,8 +709,33 @@ def test_docs_gallery_lists_every_block_with_its_preview(tmp_path):
     page = (tmp_path / "blocks-gallery.md").read_text(encoding="utf-8")
     assert len(blocks) == len(BLOCKS)
     for b in BLOCKS:
-        assert f"### `{b.name}`" in page and f"manimvox add {b.name}" in page and b.import_line in page
-        assert (tmp_path / "assets" / "blocks" / f"{b.name}.png").read_bytes() == (b.path / "preview.png").read_bytes()
+        assert f"### `{b.name}`" in page and b.import_line in page
+        if b.kind == "gpu":  # experimental: no `add` line, and a preview only once someone has drawn it
+            assert f"manimvox add {b.name}" not in page and "GPU block (experimental)" in page
+        else:
+            assert f"manimvox add {b.name}" in page
+        if (b.path / "preview.png").is_file():
+            assert (tmp_path / "assets" / "blocks" / f"{b.name}.png").read_bytes() == (b.path / "preview.png").read_bytes()
+        else:
+            assert not (tmp_path / "assets" / "blocks" / f"{b.name}.png").exists()
+            assert f"![{b.name}]" not in page
+
+
+def test_a_gpu_block_is_listed_but_not_added(tmp_path):
+    nebula = get_block("nebula-bg", REG)
+    assert nebula.kind == "gpu" and all(b.kind == "manim" for b in BLOCKS if b.name != "nebula-bg")
+    with pytest.raises(ValueError, match="GPU block"):
+        add_block(tmp_path, "nebula-bg", root=REG)
+    assert not (tmp_path / "blocks").exists()
+
+
+def test_an_unknown_block_kind_is_refused(tmp_path):
+    d = tmp_path / "venn"
+    shutil.copytree(REG / "venn", d)
+    data = json.loads((d / "block.json").read_text(encoding="utf-8"))
+    (d / "block.json").write_text(json.dumps({**data, "kind": "shader"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="kind"):
+        read_block(d)
 
 
 def test_docs_command_runs_without_pillow(tmp_path, monkeypatch):
