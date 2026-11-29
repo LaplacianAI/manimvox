@@ -160,6 +160,66 @@ def test_params_pack_refuses_bad_values(values, match):
         header.pack_params(UNIFORMS, values, th)
 
 
+@pytest.mark.parametrize("values, match", [
+    ({"intensity": float("nan")}, "finite"),
+    ({"intensity": float("inf")}, "finite"),
+    ({"intensity": -float("inf")}, "finite"),
+    ({"intensity": 1e39}, "too large for a 32-bit float"),
+    ({"intensity": 10**400}, "too large for a 32-bit float"),
+    ({"intensity": True}, "must be a number"),
+    ({"offset": [1, float("nan")]}, "finite"),
+    ({"offset": [1e39, 0]}, "too large"),
+    ({"offset": "ab"}, "needs 2 numbers"),
+    ({"dir": [0, 1, float("inf")]}, "finite"),
+    ({"steps": 2**31}, "32-bit integer"),
+    ({"steps": -(2**31) - 1}, "32-bit integer"),
+    ({"steps": 1e300}, "32-bit integer"),
+    ({"steps": float("nan")}, "integer"),
+    ({"steps": float("inf")}, "integer"),
+    ({"steps": True}, "integer"),
+])
+def test_params_pack_refuses_non_finite_and_overflowing_values(values, match):
+    th = theme.ThemeUniform.from_theme(_theme())
+    with pytest.raises(ValueError, match=match) as e:
+        header.pack_params(UNIFORMS, values, th)
+    assert type(e.value) is ValueError  # never a struct.error or OverflowError
+
+
+def test_params_pack_accepts_the_f32_limits_and_i32_limits():
+    th = theme.ThemeUniform.from_theme(_theme())
+    buf = header.pack_params(UNIFORMS, {"intensity": header.F32_MAX, "steps": -(2**31)}, th)
+    assert struct.unpack_from("<f", buf, 0)[0] == pytest.approx(header.F32_MAX)
+    assert struct.unpack_from("<i", buf, 60)[0] == -(2**31)
+
+
+RANGED = [
+    {"name": "k", "type": "f32", "default": 0.5, "min": 0, "max": 1},
+    {"name": "p", "type": "vec2", "default": [0, 0], "min": -1, "max": 1},
+    {"name": "n", "type": "i32", "default": 2, "min": 1, "max": 4},
+    {"name": "lo", "type": "f32", "default": 5, "min": 3},
+]
+
+
+@pytest.mark.parametrize("values", [
+    {"k": 1.5}, {"k": -0.001}, {"p": [0, 2]}, {"p": [-1.5, 0]}, {"n": 0}, {"n": 5}, {"lo": 2}, {"k": 1e39},
+])
+def test_params_pack_raises_outside_min_and_max(values):
+    with pytest.raises(ValueError, match="outside the allowed range|too large"):
+        header.pack_params(RANGED, values)
+
+
+def test_params_pack_keeps_values_on_the_limits_unclamped():
+    buf = header.pack_params(RANGED, {"k": 1, "p": [-1, 1], "n": 4, "lo": 3})
+    assert struct.unpack_from("<f", buf, 0)[0] == 1.0
+    assert struct.unpack_from("<2f", buf, 8) == (-1.0, 1.0)
+    assert struct.unpack_from("<i", buf, 16)[0] == 4
+
+
+def test_a_default_outside_min_and_max_is_refused():
+    with pytest.raises(ValueError, match="uniform 'k'.*outside the allowed range"):
+        header.pack_params([{"name": "k", "type": "f32", "default": 2, "min": 0, "max": 1}])
+
+
 def test_role_uniform_needs_a_theme():
     with pytest.raises(ValueError, match="needs a theme"):
         header.pack_params(UNIFORMS)
@@ -169,6 +229,13 @@ def test_role_uniform_needs_a_theme():
     ([{"name": "Bad", "type": "f32"}], "uniform name"),
     ([{"name": "a", "type": "f32"}, {"name": "a", "type": "f32"}], "twice"),
     ([{"name": "a", "type": "mat4"}], "type"),
+    ([{"name": "a", "type": "role", "default": "magenta"}], "not a theme role"),
+    ([{"name": "a", "type": "color", "default": "#FF00FF"}], "not a theme role"),
+    ([{"name": "a", "type": "role", "default": ["violet"]}], "not a theme role"),
+    ([{"name": "a", "type": "f32", "min": float("nan")}], "finite"),
+    ([{"name": "a", "type": "f32", "min": "0"}], "finite number"),
+    ([{"name": "a", "type": "f32", "min": 2, "max": 1}], "above max"),
+    ([{"name": "a", "type": "role", "min": 0}], "only applies"),
 ])
 def test_bad_uniform_declarations(uniforms, match):
     with pytest.raises(ValueError, match=match):
@@ -181,9 +248,9 @@ SHADE = "fn shade(uv: vec2<f32>) -> vec4<f32> {\n  return vec4<f32>(theme.accent
 def test_header_has_structs_and_bindings():
     h = header.header(UNIFORMS)
     for needle in ("struct Frame", "struct Theme", "struct Params", "  hue: vec4<f32>,",
-                   "@group(0) @binding(0) var<uniform> frame: Frame;",
-                   "@group(0) @binding(1) var<uniform> theme: Theme;",
-                   "@group(0) @binding(2) var<uniform> params: Params;"):
+                  "@group(0) @binding(0) var<uniform> frame: Frame;",
+                  "@group(0) @binding(1) var<uniform> theme: Theme;",
+                  "@group(0) @binding(2) var<uniform> params: Params;"):
         assert needle in h
     assert "manim_tex" not in h
     assert "@group(0) @binding(3) var manim_tex: texture_2d<f32>;" in header.header(UNIFORMS, with_manim=True)
