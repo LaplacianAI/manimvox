@@ -199,3 +199,50 @@ def test_wgpu_transparent_manim_frame_shows_the_layer(wgpu_backend):
 def test_wgpu_bad_wgsl_raises_not_hangs(wgpu_backend):
     with pytest.raises(Exception, match="(?i)shader|wgsl|error"):
         wgpu_backend.render([GpuLayer("fn shade(uv: vec2<f32>) -> vec4<f32> { return nope; }")], _theme(), SMALL)
+
+
+# --- the registry GPU block ---
+
+def test_block_layer_reads_the_registry_block():
+    layer = spike.block_layer("nebula-bg")
+    assert layer.layer == "under" and "fn shade" in layer.shader
+    assert [u["name"] for u in layer.uniforms] == ["intensity", "hue", "drift"]
+    prepare([layer], _theme(), SMALL, 0.0, 1 / 30, None)  # header + body assemble, uniform defaults pack
+
+
+def test_block_layer_refuses_a_manim_block_and_an_unknown_one():
+    with pytest.raises(ValueError, match="not a GPU block"):
+        spike.block_layer("venn")
+    with pytest.raises(ValueError, match="no block named"):
+        spike.block_layer("nope")
+
+
+def test_spike_block_needs_out(capsys):
+    with pytest.raises(SystemExit):
+        spike.main(["--block", "nebula-bg"])
+    assert "--block and --out go together" in capsys.readouterr().err
+
+
+@pytest.mark.gpu
+def test_wgpu_renders_nebula_bg(wgpu_backend):
+    layer = spike.block_layer("nebula-bg")
+    size = (128, 72)
+    theme = _theme()
+    a = wgpu_backend.render([layer], theme, size, time=2.0)
+    assert len(a) == size[0] * size[1] * 4
+    assert a[3::4] == b"\xff" * (size[0] * size[1])  # an under layer with no Manim frame is opaque
+    assert len(set(a[0::4])) > 20  # clouds, not a flat fill
+    assert a == wgpu_backend.render([layer], theme, size, time=2.0)  # byte-identical on the same backend
+    assert a != wgpu_backend.render([layer], theme, size, time=3.0)  # it moves
+
+
+@pytest.mark.gpu
+def test_spike_block_writes_a_png(tmp_path):
+    PIL = pytest.importorskip("PIL.Image")
+    out = tmp_path / "n.png"
+    try:
+        spike.render_block("nebula-bg", out, size=(64, 36))
+    except BackendUnavailable as e:
+        pytest.skip(f"no WebGPU adapter for wgpu: {e}")
+    with PIL.open(out) as im:
+        assert im.size == (64, 36)
