@@ -7,6 +7,7 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 ### Added
 
 - **GPU layers, phase 1 spike (experimental).** New `manimvox.gpu` package with the theme-to-uniform packing (every kit theme role as linear colour, calm, stroke, ground, background luminance and the safe stage) and the fixed WGSL header a GPU shader will get. Optional extra `manimvox[gpu]` (`wgpu`, `playwright`); the base install never imports either. Nothing renders yet and nothing is a public API. Part of [#77](https://github.com/LaplacianAI/manimvox/issues/77).
+- **`nebula-bg`, the first GPU block (experimental).** A registry block with `"kind": "gpu"` (layer `under`, `block.wgsl` defining `shade(uv)`, uniforms `intensity`, `hue` and `drift`) draws slow nebula clouds in the theme's colours. Registry blocks default to `"kind": "manim"`; `blocks check`, `manimvox add --list`, `python -m manimvox.blocks preview|docs` and the docs gallery accept a GPU block (the gallery notes that `add` does not copy it yet, and `add` refuses it with a clear message). `python -m manimvox.gpu.spike --block NAME --out FILE` draws one 854x480 frame of it, which is how its `preview.png` is made. Part of [#77](https://github.com/LaplacianAI/manimvox/issues/77).
 
 ## [0.9.0] - 2026-11-28
 
