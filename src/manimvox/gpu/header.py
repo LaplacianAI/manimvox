@@ -9,9 +9,11 @@ the target; only when a Manim frame is given).
 """
 from __future__ import annotations
 
+import math
 import re
 import struct
 
+from ..kit.theme import DEFAULTS
 from .theme import THEME_BYTES, WGSL_STRUCT, ThemeUniform
 
 FRAME_BYTES = 48  # time, dt, res (16) | stage (16) | seed + 3 pad (16)
@@ -25,6 +27,9 @@ UNIFORM_TYPES = {  # type -> (WGSL type, alignment, size)
     "color": ("vec4<f32>", 16, 16),  # same as role: only a role name, never hex
 }
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+F32_MAX = 3.4028234663852886e38
+I32_MIN, I32_MAX = -(2**31), 2**31 - 1
+_RANGED = ("f32", "i32", "vec2", "vec3")  # the types that take `min` and `max`
 
 FRAME_STRUCT = (
     "struct Frame {\n"
@@ -74,7 +79,45 @@ def _validate_uniforms(uniforms: list[dict]) -> None:
             raise ValueError(f"uniform {name!r} is declared twice")
         if typ not in UNIFORM_TYPES:
             raise ValueError(f"uniform {name!r}: type {typ!r} is not one of {', '.join(UNIFORM_TYPES)}")
+        if typ in ("role", "color") and "default" in u and not (
+                isinstance(u["default"], str) and u["default"] in DEFAULTS):
+            raise ValueError(f"uniform {name!r}: default {u['default']!r} is not a theme role "
+                             f"(one of {', '.join(DEFAULTS)})")
+        for key in ("min", "max"):
+            if key in u:
+                if typ not in _RANGED:
+                    raise ValueError(f"uniform {name!r}: {key} only applies to f32, i32, vec2 and vec3, not {typ}")
+                if not _is_number(u[key]) or not math.isfinite(u[key]) or abs(u[key]) > F32_MAX:
+                    raise ValueError(f"uniform {name!r}: {key} must be a finite number, got {u[key]!r}")
+        if "min" in u and "max" in u and u["min"] > u["max"]:
+            raise ValueError(f"uniform {name!r}: min {u['min']!r} is above max {u['max']!r}")
         seen.add(name)
+
+
+def _is_number(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _f32(x, what: str = "value") -> float:
+    """A finite number that fits a float32, as a float. Raises ValueError otherwise."""
+    if isinstance(x, bool) or not isinstance(x, (int, float, str)):
+        raise ValueError(f"{what} must be a number, got {x!r}")  # noqa: TRY004 - callers promise ValueError
+    try:
+        f = float(x)
+    except OverflowError:
+        raise ValueError(f"{what} {x!r} is too large for a 32-bit float") from None
+    if not math.isfinite(f):
+        raise ValueError(f"{what} must be finite, got {x!r}")
+    if abs(f) > F32_MAX:
+        raise ValueError(f"{what} {x!r} is too large for a 32-bit float (limit {F32_MAX:.4g})")
+    return f
+
+
+def _in_range(u: dict, x: float) -> None:
+    lo, hi = u.get("min"), u.get("max")
+    if (lo is not None and x < lo) or (hi is not None and x > hi):
+        span = f"{lo if lo is not None else '-inf'} to {hi if hi is not None else 'inf'}"
+        raise ValueError(f"{x:g} is outside the allowed range {span}")
 
 
 def _layout(uniforms: list[dict]) -> tuple[list[tuple[dict, int]], int]:
@@ -105,7 +148,9 @@ def params_size(uniforms: list[dict]) -> int:
 def pack_params(uniforms: list[dict], values: dict | None = None, theme: ThemeUniform | None = None) -> bytes:
     """Pack `Params`. A missing value takes the uniform's `default`; a `role` or `color` value is a theme role name.
 
-    Raises ValueError for an unknown name, a bad value, a role that is not in the theme, or a role without a theme.
+    Raises ValueError for an unknown name, a bad value (not a number, nan or inf, too large for float32 or int32,
+    outside the uniform's `min`/`max`, which are enforced and never clamped), a role that is not in the theme, or a
+    role without a theme.
     """
     _validate_uniforms(uniforms)
     values = dict(values or {})
@@ -119,23 +164,33 @@ def pack_params(uniforms: list[dict], values: dict | None = None, theme: ThemeUn
         v = values.get(name, u.get("default"))
         try:
             if typ == "f32":
-                struct.pack_into("<f", buf, off, float(v))
+                f = _f32(v)
+                _in_range(u, f)
+                struct.pack_into("<f", buf, off, f)
             elif typ == "i32":
-                if isinstance(v, float) and not v.is_integer():
-                    raise ValueError("not an integer")
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise ValueError(f"needs an integer, got {v!r}")
+                if isinstance(v, float) and not (math.isfinite(v) and v.is_integer()):
+                    raise ValueError(f"needs an integer, got {v!r}")
+                if not I32_MIN <= v <= I32_MAX:
+                    raise ValueError(f"{v!r} does not fit a 32-bit integer")
+                _in_range(u, v)
                 struct.pack_into("<i", buf, off, int(v))
             elif typ in ("vec2", "vec3"):
                 n = 2 if typ == "vec2" else 3
-                if len(v) != n:
+                if isinstance(v, (str, bytes)) or not hasattr(v, "__len__") or len(v) != n:
                     raise ValueError(f"needs {n} numbers")
-                struct.pack_into(f"<{n}f", buf, off, *(float(x) for x in v))
+                xs = [_f32(x, "component") for x in v]
+                for x in xs:
+                    _in_range(u, x)
+                struct.pack_into(f"<{n}f", buf, off, *xs)
             else:
                 if not isinstance(v, str):
                     raise ValueError("needs a theme role name")
                 if theme is None:
                     raise ValueError("needs a theme to resolve the role")
                 struct.pack_into("<4f", buf, off, *theme.color(v))
-        except (TypeError, ValueError) as e:
+        except (TypeError, ValueError, OverflowError, struct.error) as e:
             raise ValueError(f"uniform {name!r} ({typ}): {e}") from e
     return bytes(buf)
 
