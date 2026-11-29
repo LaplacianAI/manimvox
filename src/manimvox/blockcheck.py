@@ -324,7 +324,8 @@ def check_dynamic(d: Path) -> list[Finding]:
             out.append(Finding(label, ERROR, f"{block.function}() with its defaults raised {_why(e)}"))
         else:
             if gpu:
-                pass
+                if not isinstance(g, dict):
+                    out.append(Finding(label, ERROR, f"{block.function}() returns {type(g).__name__}, not a dict"))
             elif not isinstance(g, VGroup):
                 out.append(Finding(label, ERROR, f"{block.function}() returns {type(g).__name__}, not a VGroup"))
             elif (where := _outside_stage(g)):
