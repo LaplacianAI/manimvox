@@ -287,14 +287,12 @@ class PrepareResult:
 
 
 def _consent(allow: bool, online: bool = False) -> Callable[[str], bool]:
-    """A confirm that never prompts: yes to a download when `allow`, yes to sending narration to an online voice
-    when `online`, and yes to both with MANIMVOX_ASSUME_YES=1."""
-    from .voice.base import ONLINE_QUESTION
+    """A confirm that never prompts: yes to a download when `allow` (or MANIMVOX_ASSUME_YES=1), yes to sending
+    narration to an online voice when `online` (or MANIMVOX_ALLOW_ONLINE=1)."""
+    from .confirm import ONLINE_QUESTION, env_agrees
 
     def confirm(prompt: str) -> bool:
-        if os.environ.get("MANIMVOX_ASSUME_YES") == "1":
-            return True
-        return online if prompt.startswith(ONLINE_QUESTION) else allow
+        return env_agrees(prompt, os.environ) or (online if prompt.startswith(ONLINE_QUESTION) else allow)
 
     return confirm
 

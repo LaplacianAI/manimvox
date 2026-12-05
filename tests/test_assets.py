@@ -20,11 +20,8 @@ ZENODO_URL = "https://zenodo.org/records/42/files/heart.tar.gz"
 
 @pytest.fixture(autouse=True)
 def no_dns(monkeypatch):
-    """No test resolves a real host name: an unresolvable name passes the public-host check."""
-    def refuse(host, port):
-        raise OSError("no DNS in tests")
-
-    monkeypatch.setattr(assets.socket, "getaddrinfo", refuse)
+    """No test resolves a real host name: every name resolves to one public address."""
+    monkeypatch.setattr(assets.socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", ("93.184.216.34", 0))])
 
 
 @pytest.fixture
@@ -58,7 +55,9 @@ def net(monkeypatch):
     state = {"downloads": []}
 
     def serve(*replies):
-        monkeypatch.setattr(http, "_urlopen", Server(*replies))
+        server = Server(*replies)
+        monkeypatch.setattr(http, "_urlopen", server)
+        monkeypatch.setattr(assets, "_open", server)  # the asset API calls go through the hardened opener
 
     def stream(url, dest):
         state["downloads"].append(url)
@@ -324,7 +323,9 @@ def test_cli_refuses_licence_and_empty_list(project, net, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("url", ["https://127.0.0.1/a.stl", "https://[::1]/a.stl", "https://10.0.0.5/a.stl",
-                                 "https://169.254.169.254/latest", "https://192.168.1.2/a.stl"])
+                                 "https://169.254.169.254/latest", "https://192.168.1.2/a.stl",
+                                 "https://[::ffff:127.0.0.1]/a.stl", "https://[64:ff9b::7f00:1]/a.stl",
+                                 "https://[64:ff9b::a9fe:a9fe]/latest", "https://[2002:7f00:1::]/a.stl"])
 def test_only_public_hosts_are_fetched(project, url):
     with pytest.raises(assets.AssetError, match="only public hosts"):
         assets.plan(project, url, licence="MIT")
@@ -373,3 +374,63 @@ def test_an_agent_credit_or_name_cannot_add_facts_lines(project, net):
     for bad in ("a\nb.stl", "a\rb.stl", "a\x1bb.stl"):
         with pytest.raises(assets.AssetError, match="cannot save"):
             assets.plan(project, "https://example.test/a.stl", licence="MIT", name=bad)
+
+
+def test_a_name_that_does_not_resolve_is_refused(project, monkeypatch):
+    def refuse(host, port):
+        raise OSError("NXDOMAIN")
+
+    monkeypatch.setattr(assets.socket, "getaddrinfo", refuse)
+    with pytest.raises(assets.AssetError, match="only public hosts"):
+        assets.plan(project, "https://rebind.example/a.stl", licence="MIT")
+
+
+class _Sock:
+    def __init__(self, peer):
+        self.peer = peer
+
+    def getpeername(self):
+        return (self.peer, 443)
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("peer", ["127.0.0.1", "169.254.169.254", "10.0.0.1", "::1", "64:ff9b::7f00:1"])
+def test_the_address_actually_connected_to_must_be_public(monkeypatch, peer):
+    """A name that passed check_url but resolves to a private address at connect time is still refused."""
+    import http.client
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", lambda self: setattr(self, "sock", _Sock(peer)))
+    with pytest.raises(assets.AssetError, match=f"connected to {peer}"):
+        assets._PublicHTTPSConnection("rebind.example").connect()
+
+
+def test_a_public_peer_or_a_proxy_tunnel_connects(monkeypatch):
+    import http.client
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", lambda self: setattr(self, "sock", _Sock("93.184.216.34")))
+    assets._PublicHTTPSConnection("cdn.example").connect()
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", lambda self: setattr(self, "sock", _Sock("10.0.0.8")))
+    proxied = assets._PublicHTTPSConnection("proxy.corp")
+    proxied.set_tunnel("cdn.example")
+    proxied.connect()  # the user's own proxy may sit on a private address
+
+
+def test_the_asset_opener_checks_redirects_and_peers():
+    kinds = {type(h) for h in assets._open.__self__.handlers}
+    assert assets._PublicRedirects in kinds and assets._PublicHTTPS in kinds
+
+
+def test_the_api_metadata_request_uses_the_asset_opener(project, monkeypatch):
+    seen = []
+
+    def server(req, timeout=None):
+        seen.append(req.full_url)
+        raise AssertionError("stop")
+
+    monkeypatch.setattr(assets, "_open", server)
+    monkeypatch.setattr(http, "_urlopen", lambda *a, **k: pytest.fail("API call bypassed the asset opener"))
+    with pytest.raises(Exception):  # noqa: B017
+        assets.plan(project, ZENODO_URL)
+    assert seen == ["https://zenodo.org/api/records/42"]

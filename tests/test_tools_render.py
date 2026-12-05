@@ -172,9 +172,11 @@ def test_a_declined_download_keeps_the_licence_limit(message):
 
 
 @pytest.fixture
-def cloud():
+def cloud(monkeypatch):
     """A fake engine that says its narration text leaves the machine."""
     from manimvox.voice import FakeEngine, register, registry
+
+    monkeypatch.delenv("MANIMVOX_ALLOW_ONLINE", raising=False)  # whatever the shell exports
 
     class Cloud(FakeEngine):
         name, online = "cloudy", "Cloudy Inc."
@@ -202,14 +204,18 @@ def test_an_online_voice_in_series_json_is_refused_too(project, fake_render, clo
     (project / "series.json").write_text(json.dumps(conf), encoding="utf-8")
     with pytest.raises(ToolError, match="allow_online"):
         tools.render(str(project), "ep01")
-    monkeypatch.setenv("MANIMVOX_ASSUME_YES", "1")  # the user's own environment says yes to everything
+    monkeypatch.setenv("MANIMVOX_ASSUME_YES", "1")  # set for downloads: it sends no narration anywhere
+    with pytest.raises(ToolError, match="allow_online"):
+        tools.render(str(project), "ep01")
+    monkeypatch.setenv("MANIMVOX_ALLOW_ONLINE", "1")  # the user's own environment agrees to online voices
     assert tools.render(str(project), "ep01").voice == cloud
 
 
 def test_the_cli_asks_before_an_online_voice(project, fake_render, cloud, monkeypatch, capsys):
     from manimvox.cli import main
 
-    monkeypatch.delenv("MANIMVOX_ASSUME_YES", raising=False)
+    monkeypatch.delenv("MANIMVOX_ALLOW_ONLINE", raising=False)
+    monkeypatch.setenv("MANIMVOX_ASSUME_YES", "1")  # yes to downloads is not yes to sending the narration
     monkeypatch.chdir(project)
     assert main(["render", "ep01", "--voice", cloud]) == 1  # no terminal to ask: refused
     assert "rerun with --yes" in capsys.readouterr().err

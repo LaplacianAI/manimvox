@@ -2,8 +2,8 @@
 
 A file that is really a playlist or a stream description (HLS .m3u8, an ffconcat list, a DASH manifest, an SDP
 session) makes FFmpeg open the files or addresses written inside it, which can be anywhere on disk or the network.
-Those are refused before FFmpeg sees them, and the container may open nothing but local files. Files manimvox
-rendered itself do not need this.
+Those are refused before FFmpeg sees them, and the container may open nothing but local files. Every read of an
+input file goes through open_media; only writers, and a re-read of the file just written, call av.open directly.
 """
 from __future__ import annotations
 
@@ -15,8 +15,9 @@ POINTERS = (b"#EXTM3U", b"ffconcat", b"<?xml", b"<MPD", b"v=0")
 FILE_ONLY = {"protocol_whitelist": "file"}
 
 
-class NotMedia(ValueError):
-    """The file is a list of other files or addresses, not media."""
+class NotMedia(OSError):
+    """The file is a list of other files or addresses, not media. An OSError, like a file that cannot be opened,
+    so every caller that turns a read failure into its own error (PostError, VoiceError, MediaError) handles it."""
 
 
 def check_media(path: str | Path) -> None:

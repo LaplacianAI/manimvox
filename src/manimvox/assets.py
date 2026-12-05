@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import html
+import http.client as http_client
 import ipaddress
 import json
 import os
@@ -137,7 +138,7 @@ class Source:
 
 
 def _json(url: str, service: str):
-    body = http.request(service, "GET", url, headers={"Accept": "application/json"}, timeout=30)
+    body = http.request(service, "GET", url, headers={"Accept": "application/json"}, timeout=30, opener=_open)
     try:
         return json.loads(body)
     except ValueError:
@@ -240,19 +241,39 @@ def _wikimedia(url: str, p: urllib.parse.ParseResult) -> Source | None:
                   digest=info.get("sha1", ""), licence=lic, title=title, credit=credit, site="Wikimedia Commons")
 
 
+# IPv6 ranges that carry an IPv4 address inside them: the embedded address is the one that is reached
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_6TO4 = ipaddress.ip_network("2002::/16")
+
+
+def _ip_public(text: str) -> bool:
+    """Whether an IP address is on the public internet, judging an IPv4 address carried inside IPv6 by itself."""
+    ip = ipaddress.ip_address(text.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _ip_public(str(ip.ipv4_mapped))
+        if ip in _NAT64:
+            return _ip_public(str(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)))
+        if ip.sixtofour is not None:
+            return _ip_public(str(ip.sixtofour))
+    return ip.is_global
+
+
 def _public(host: str | None) -> bool:
-    """Whether host is a public address. A name that does not resolve passes: the download then fails on its own."""
+    """Whether host is a public address, or a name whose every address is public. A name that does not resolve is
+    refused. The address actually connected to is checked again (_PublicHTTPSConnection), so a name that resolves
+    differently the second time gains nothing."""
     if not host:
         return False
     try:
-        return ipaddress.ip_address(host.strip("[]")).is_global
+        return _ip_public(host.strip("[]"))
     except ValueError:
         pass
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError):
-        return True
-    return all(ipaddress.ip_address(i[4][0].split("%", 1)[0]).is_global for i in infos)
+        return False
+    return bool(infos) and all(_ip_public(i[4][0]) for i in infos)
 
 
 def check_url(url: str) -> None:
@@ -261,7 +282,7 @@ def check_url(url: str) -> None:
     if p.scheme != "https":
         raise AssetError(f"only https URLs are fetched: {url}")
     if not _public(p.hostname):
-        raise AssetError(f"only public hosts are fetched, not {p.hostname}: {url}")
+        raise AssetError(f"only public hosts that resolve are fetched, not {p.hostname}: {url}")
 
 
 class _PublicRedirects(urllib.request.HTTPRedirectHandler):
@@ -272,7 +293,29 @@ class _PublicRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_open = urllib.request.build_opener(_PublicRedirects).open
+class _PublicHTTPSConnection(http_client.HTTPSConnection):
+    """Checks the address it actually connected to, which is the one that counts: a host name can resolve to a
+    public address for check_url and to a private one a moment later. Through a proxy the user set (HTTPS_PROXY)
+    the proxy makes the connection, and the proxy is trusted."""
+
+    def connect(self):
+        super().connect()
+        if self._tunnel_host:
+            return
+        peer = self.sock.getpeername()[0]
+        if not _ip_public(peer):
+            self.close()
+            raise AssetError(f"only public hosts are fetched: {self.host} connected to {peer}")
+
+
+class _PublicHTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):  # as the standard handler does (Python 3.11 also passes check_hostname)
+        extra = {"check_hostname": self._check_hostname} if hasattr(self, "_check_hostname") else {}
+        return self.do_open(_PublicHTTPSConnection, req, context=self._context, **extra)
+
+
+# every request for an asset, its API metadata included, goes through this opener
+_open = urllib.request.build_opener(_PublicRedirects, _PublicHTTPS).open
 
 
 def resolve(url: str) -> Source:

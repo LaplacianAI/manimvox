@@ -14,7 +14,7 @@
       "files": 2
     },
     "manimvox-cli": {
-      "sha256": "9246d09ece4cd8fe3df80a1aead47b2b250bf725e740ae3d4246ee583094e729",
+      "sha256": "2df14abebc3586b78d7e122eed72a52bf820c489f2d36cbcd6e3a76428944fc8",
       "files": 1
     },
     "manimvox-concept": {
@@ -46,7 +46,7 @@
       "files": 1
     },
     "manimvox-voice": {
-      "sha256": "42ada17ac49818c84b16aa6f71f0804837fdd924d53d4c3e31429bea9e02bbc6",
+      "sha256": "513e6f66fc8ea6eb2e532147d4762f303794c11c15b1f329a4b0516f5a552bbe",
       "files": 1
     }
   }

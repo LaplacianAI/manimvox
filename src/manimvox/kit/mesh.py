@@ -38,7 +38,9 @@ def _hex(rgb) -> str:
     return "#{:02x}{:02x}{:02x}".format(*(int(c) for c in rgb[:3]))
 
 
-MODEL_SUFFIXES = (".glb", ".gltf", ".obj", ".stl", ".ply")  # what load_mesh documents; trimesh reads many more
+# What load_mesh documents; trimesh reads many more. A .gltf or .glb may name buffers and textures in other files, and
+# an .obj its .mtl and textures: trimesh (5.0 or later) reads those only from the model's own folder and below.
+MODEL_SUFFIXES = (".glb", ".gltf", ".obj", ".stl", ".ply")
 
 
 def _from_file(path: Path):
@@ -47,7 +49,8 @@ def _from_file(path: Path):
         raise ValueError(f"{path.name} is not a model format; use {', '.join(MODEL_SUFFIXES)}")
     trimesh = _need("trimesh")
     try:
-        scene = trimesh.load(str(path), force="scene")
+        # the resolver keeps every file the model names inside its folder (trimesh's default since 5.0, made explicit)
+        scene = trimesh.load(str(path), force="scene", resolver=trimesh.resolvers.FilePathResolver(str(path)))
     except Exception as e:  # trimesh raises many types for a file it cannot parse
         raise ValueError(f"cannot read {path} as a 3D model: {e}") from e
     pieces = []

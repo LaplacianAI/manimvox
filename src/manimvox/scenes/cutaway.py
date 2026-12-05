@@ -77,7 +77,8 @@ class Cutaway:
             path = Path(source)
             if not path.is_file():
                 raise SceneError(f"cutaway: no mesh file at {path}")
-            if path.suffix.lower() not in MESH_SUFFIXES:  # single-file formats only: none points at other files
+            # VTK reads only the named file for these formats (its OBJ reader ignores mtllib)
+            if path.suffix.lower() not in MESH_SUFFIXES:
                 raise SceneError(f"cutaway: {path.name} is not a mesh format; use {', '.join(MESH_SUFFIXES)}")
             try:
                 source = pv.read(str(path))

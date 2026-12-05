@@ -8,6 +8,8 @@ from pathlib import Path
 import av
 import numpy as np
 
+from .._media import open_media
+
 RATE = 8000
 SILENT_RMS = 60  # of 32768; speech sits in the thousands
 PACE_MAX = 175  # words a minute; above this, narration sounds rushed
@@ -87,7 +89,7 @@ def pace_warning(pace: float, speed: float, allowed: tuple[float, float] | None,
 
 
 def _pcm(video: Path) -> np.ndarray | None:
-    with av.open(str(video)) as c:
+    with open_media(video) as c:
         if not c.streams.audio:
             return None
         res = av.AudioResampler(format="s16", layout="mono", rate=RATE)

@@ -67,7 +67,7 @@ Ask the user before installing anything: a system package, manimvox itself, or a
 `manimvox assets add` fetches a real file (a 3D model, a scan, a dataset, an image) instead of `curl`, and it asks first: ask the user, then pass `--yes`; with no way to ask, the answer is no. A Zenodo record or file URL and a Wikimedia Commons file page have their licence, author, title and checksum read from the source (the checksum is verified); any other URL needs `--licence`, recorded as stated by you, and `--credit` when you know the proper line. A `--licence` that contradicts the source's is refused. Accepted: public domain, CC0, CC BY, CC BY-SA and open-source or open-data licences (MIT, BSD, Apache-2.0, ISC, ODC-By, ODbL, PDDL, OGL). Refused: any no-derivatives licence (cutting, simplifying or recolouring a model is a derivative), an unknown or all-rights-reserved licence, and a non-commercial one unless the user agrees the video is never used commercially and you pass `--non-commercial`. An archive (`.zip`, `.tar.gz`) is saved as downloaded; extract it yourself. Credit the file on screen from the recorded credit line.
 
 Notes:
-- `-y` / `--yes` (or `MANIMVOX_ASSUME_YES=1`) answers yes to download prompts. Use it only with the user's go-ahead.
+- `-y` / `--yes` answers yes to download prompts and to sending narration to an online voice; `MANIMVOX_ASSUME_YES=1` covers downloads only, `MANIMVOX_ALLOW_ONLINE=1` online voices only. Use any of them only with the user's go-ahead.
 - `draft` renders 480p at 10 fps with no voice. `render` renders 1080p at 30 fps with the voice and ends with the audio check.
 - `check layout` reads the report of the last `draft`; run `draft` first or it says so.
 - `index` and `package` use only episodes that have a finished `out/<stem>.mp4`. Render first.
@@ -109,8 +109,8 @@ An agent built on a Python framework calls the same commands as tools. The Tool 
 - `ok: false` with `error` means the tool could not run. Do what the error says, then call it again.
 - `ok: false` without `error` is a failed check, as when the command exits `1`. Fix the findings and run the step again.
 - `render` and `prepare_voice` take `allow_download`. Pass `true` only after the user has agreed to that download. Without it, a missing model is refused and never fetched. The tools never wait for an answer.
-- `render`, `render_edit` and `export_edit` take `allow_online`. An online voice (openai, elevenlabs, sarvam, gnani, edge) is refused until you pass `true`, which you do only after the user has agreed that the narration text is sent to that service. On the command line, `--yes` is that agreement.
-- The media tools (`probe_media`, `transcribe_media`, `sync_media`, `new_edit`) open only files inside the project. Copy a file in first (`write_project_file` cannot copy media; ask the user to put it there).
+- `render`, `render_edit` and `export_edit` take `allow_online`. An online voice (openai, elevenlabs, sarvam, gnani, edge) is refused until you pass `true`, which you do only after the user has agreed that the narration text is sent to that service. On the command line, `--yes` (or `MANIMVOX_ALLOW_ONLINE=1`) is that agreement; `MANIMVOX_ASSUME_YES=1` is not.
+- The media tools (`probe_media`, `transcribe_media`, `sync_media`, `new_edit`) open only files inside the project, and a symbolic link counts as where it points. Copy a file in first (`write_project_file` cannot copy media; ask the user to put it there).
 - `contact_sheet` writes the sheets of the finished video, or of the last draft, so you can look at the picture again without drafting.
 - When the framework has no file tools of its own, use `read_project_file`, `write_project_file` and `list_project_files`. They only reach files inside the project.
 - When the framework has no skills loader, call `read_skill` with a skill's name (and a file it links to) to read it.

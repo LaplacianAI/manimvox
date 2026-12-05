@@ -63,10 +63,70 @@ def test_probe_refuses_a_playlist(outside_segment):
         probe(pl)
 
 
+def _playlist(outside_segment, name="music.mp3"):
+    proj, seg = outside_segment
+    pl = proj / name
+    pl.write_text(f"#EXTM3U\n#EXTINF:1.0,\n{seg}\n")
+    return pl
+
+
+def test_each_reader_turns_a_refused_playlist_into_its_own_error(outside_segment):
+    from manimvox.edit.probe import MediaError, probe
+    from manimvox.post.audio import read_audio
+    from manimvox.post.encode import frame_count, video_info
+    from manimvox.post.options import PostError
+    from manimvox.voice.base import VoiceError
+    from manimvox.voice.convert import to_wav
+
+    pl = _playlist(outside_segment)
+    with pytest.raises(PostError, match="not a media file"):
+        read_audio(pl)
+    with pytest.raises(VoiceError, match="not a media file"):
+        to_wav(pl, pl.with_suffix(".wav"))
+    with pytest.raises(MediaError, match="not a media file"):
+        probe(pl)
+    for read in (video_info, frame_count):
+        with pytest.raises(PostError, match="not a media file"):
+            read(_playlist(outside_segment, "part.mp4"))
+
+
 def test_load_mesh_reads_only_the_documented_formats(tmp_path):
     from manimvox.kit.mesh import load_mesh
 
     f = tmp_path / "scene.dae"
     f.write_text("<COLLADA/>")
     with pytest.raises(ValueError, match="not a model format"):
+        load_mesh(f)
+
+
+def _gltf(folder, uri):
+    """A one-triangle glTF whose vertex buffer lives in another file, named by `uri`."""
+    import json
+    import struct
+
+    data = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+    f = folder / "tri.gltf"
+    f.write_text(json.dumps({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "buffers": [{"uri": uri, "byteLength": len(data)}],
+        "bufferViews": [{"buffer": 0, "byteLength": len(data)}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [1, 1, 0]}],
+    }))
+    return f, data
+
+
+def test_a_gltf_reads_its_buffers_only_from_its_own_folder(tmp_path):
+    pytest.importorskip("trimesh")
+    from manimvox.kit.mesh import load_mesh
+
+    (tmp_path / "model").mkdir()
+    f, data = _gltf(tmp_path / "model", "tri.bin")
+    (tmp_path / "model" / "tri.bin").write_bytes(data)
+    assert load_mesh(f) is not None  # beside the model: read
+
+    f, data = _gltf(tmp_path / "model", "../outside.bin")
+    (tmp_path / "outside.bin").write_bytes(data)
+    with pytest.raises(ValueError, match="cannot read"):
         load_mesh(f)

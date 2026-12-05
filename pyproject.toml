@@ -49,7 +49,7 @@ cloud = []
 matplotlib = ["matplotlib>=3.8,<4"]
 plotly = ["plotly>=6.1,<8", "kaleido>=1.1,<2"]
 # 3D models: trimesh reads them for the mesh-model block, PyVista renders them with lighting as clips
-trimesh = ["trimesh>=4.5,<6", "fast-simplification>=0.1.9,<1"]
+trimesh = ["trimesh>=5.0,<6", "fast-simplification>=0.1.9,<1"]
 pyvista = ["pyvista>=0.45,<1", "vtk>=9.4,<10"]
 # your own footage: local speech-to-text for cutting by words, removing pauses and "um"s, and captions
 transcribe = ["faster-whisper>=1.1,<2"]
@@ -64,7 +64,7 @@ haystack = ["haystack-ai>=3.4,<3.5"]
 google-adk = ["google-adk>=2.12,<2.13"]
 # the documentation site: `uv run --extra docs zensical serve`
 docs = ["zensical>=0.0.71,<0.1", "mkdocstrings-python>=1.18,<3"]
-dev = ["pytest>=8", "ruff>=0.6", "matplotlib>=3.8,<4", "plotly>=6.1,<8", "trimesh>=4.5,<6", "fast-simplification>=0.1.9,<1",
+dev = ["pytest>=8", "ruff>=0.6", "matplotlib>=3.8,<4", "plotly>=6.1,<8", "trimesh>=5.0,<6", "fast-simplification>=0.1.9,<1",
        "opentimelineio>=0.17,<0.19"]  # opentimelineio: only to read back the .otio export in tests
 
 [project.urls]

@@ -74,10 +74,14 @@ def request(
     sleep: Callable[[float], None] = time.sleep,
     secrets: Sequence[str] = (),
     resumable: bool = True,
+    opener: Callable[..., object] | None = None,
 ) -> bytes:
+    """One HTTP request with retries. `opener` replaces urllib's urlopen, for a caller that limits redirects or
+    hosts (assets)."""
+
     def once() -> bytes:
         req = urllib.request.Request(url, data=body, headers={"User-Agent": USER_AGENT, **headers}, method=method)
-        with _urlopen(req, timeout=timeout) as r:
+        with (opener or _urlopen)(req, timeout=timeout) as r:
             return r.read()
 
     def retryable(e: Exception) -> bool:

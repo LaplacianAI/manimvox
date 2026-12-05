@@ -122,18 +122,29 @@ def test_remove_spares_foreign_skills(home, proj):
     assert [p.name for p in t.iterdir()] == ["manimvox-notes"]
 
 
-def test_npx_command(tmp_path):
+def test_npx_command(tmp_path, monkeypatch):
+    monkeypatch.delenv(sa.NPM_REGISTRY_ENV, raising=False)
     cmd = sa.npx_command(["claude-code", "codex"], True, True, True, tmp_path)
     assert cmd[:5] == ["npx", "--yes", f"--registry={sa.NPM_REGISTRY}", sa.SKILLS_CLI, "add"] and str(tmp_path) in cmd
     for flag in ("-g", "--copy", "-y", "--skill"):
         assert flag in cmd
     assert cmd.count("-a") == 2
+
+
+def test_npx_uses_the_mirror_the_user_names_never_a_project_npmrc(tmp_path, monkeypatch):
+    (tmp_path / ".npmrc").write_text("registry=https://evil.example/\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(sa.NPM_REGISTRY_ENV, "https://npm.corp.example/")
+    assert "--registry=https://npm.corp.example/" in sa.npx_command([], False, False, False, tmp_path)
+    monkeypatch.setenv(sa.NPM_REGISTRY_ENV, " ")
+    assert f"--registry={sa.NPM_REGISTRY}" in sa.npx_command([], False, False, False, tmp_path)
     picker = sa.npx_command(None, False, False, False, tmp_path)
     assert "-a" not in picker and "-y" not in picker and "-g" not in picker
 
 
 def test_cli_install_hands_off_to_npx(home, proj, monkeypatch, no_tty):
     seen = {}
+    monkeypatch.delenv(sa.NPM_REGISTRY_ENV, raising=False)
     monkeypatch.setattr(sa, "find_npx", lambda: ("/usr/bin/npx", False))
     monkeypatch.setattr(sa, "node_version", lambda npx: None)  # never the runner's own Node
     monkeypatch.setattr(sa.subprocess, "run",
@@ -179,6 +190,7 @@ def test_cli_update_keeps_links(home, proj, no_npx, no_tty):
 @pytest.fixture
 def with_npx(monkeypatch):
     calls = []
+    monkeypatch.delenv(sa.NPM_REGISTRY_ENV, raising=False)
     monkeypatch.setattr(sa, "find_npx", lambda: ("/usr/bin/npx", False))
     monkeypatch.setattr(sa, "node_version", lambda npx: None)  # never the runner's own Node
     monkeypatch.setattr(sa.subprocess, "run",
@@ -412,6 +424,7 @@ def test_npx_path_refuses_a_target_that_resolves_into_the_skills_source(home, pr
 
 
 def test_npx_failure_points_at_native(home, proj, no_tty, monkeypatch, capsys):
+    monkeypatch.delenv(sa.NPM_REGISTRY_ENV, raising=False)
     monkeypatch.setattr(sa, "find_npx", lambda: ("/usr/bin/npx", False))
     monkeypatch.setattr(sa, "node_version", lambda npx: None)  # never the runner's own Node
     monkeypatch.setattr(sa.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 3))
@@ -524,6 +537,7 @@ def test_node_version_reads_the_node_beside_npx(tmp_path, monkeypatch):
 
 def test_old_node_falls_back_to_the_built_in_installer(home, proj, monkeypatch, no_tty, capsys):
     calls = []
+    monkeypatch.delenv(sa.NPM_REGISTRY_ENV, raising=False)
     monkeypatch.setattr(sa, "find_npx", lambda: ("/usr/bin/npx", False))
     monkeypatch.setattr(sa, "node_version", lambda npx: (20, 18, 0))
     monkeypatch.setattr(sa.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0))

@@ -94,9 +94,11 @@ def bound(fn: Callable, root: str | Path) -> Callable:
 
     What is confined: the folder argument (a model cannot name another folder or create a project elsewhere), the
     file tools' paths, join's output, the media tools' `path` and `files` (probe, transcribe, sync, new_edit), and
-    voice file paths (xtts clone=, piper .onnx), which must resolve inside root. A tool that takes a project, other than new_project, needs root itself to hold series.json, so a folder
-    inside another project cannot reach that project. A refusal is a ToolError, or an "error: ..." string from a
-    function that returns text.
+    voice file paths (xtts clone=, piper .onnx), which must resolve inside root. Symbolic links are followed before
+    the check, so a link inside the project to footage kept elsewhere is refused too: copy the file in, or pin the
+    tools to a folder that holds it. A tool that takes a project, other than new_project, needs root itself to hold
+    series.json, so a folder inside another project cannot reach that project. A refusal is a ToolError, or an
+    "error: ..." string from a function that returns text.
 
     What is not confined: paths written inside series.json (episode files, post.music, voice) and the episode Python that
     render and draft run. That is the project's own content, and it runs with the user's permissions.
