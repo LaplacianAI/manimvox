@@ -4571,6 +4571,10 @@ f5 = [
 google-adk = [
     { name = "google-adk" },
 ]
+gpu = [
+    { name = "playwright" },
+    { name = "wgpu" },
+]
 haystack = [
     { name = "haystack-ai" },
 ]
@@ -4642,6 +4646,7 @@ requires-dist = [
     { name = "opentimelineio", marker = "extra == 'dev'", specifier = ">=0.17,<0.19" },
     { name = "pillow", specifier = ">=10,<13" },
     { name = "piper-tts", marker = "extra == 'piper'", specifier = ">=1.8,<2" },
+    { name = "playwright", marker = "extra == 'gpu'", specifier = ">=1.49" },
     { name = "plotly", marker = "extra == 'dev'", specifier = ">=6.1,<8" },
     { name = "plotly", marker = "extra == 'plotly'", specifier = ">=6.1,<8" },
     { name = "pycairo", specifier = ">=1.14,<2" },
@@ -4653,9 +4658,10 @@ requires-dist = [
     { name = "trimesh", marker = "extra == 'dev'", specifier = ">=4.5,<6" },
     { name = "trimesh", marker = "extra == 'trimesh'", specifier = ">=4.5,<6" },
     { name = "vtk", marker = "extra == 'pyvista'", specifier = ">=9.4,<10" },
+    { name = "wgpu", marker = "extra == 'gpu'", specifier = ">=0.33" },
     { name = "zensical", marker = "extra == 'docs'", specifier = ">=0.0.71,<0.1" },
 ]
-provides-extras = ["agno", "cloud", "crewai", "dev", "docs", "edge", "f5", "google-adk", "haystack", "kokoro", "langchain", "llamaindex", "matplotlib", "openai-agents", "piper", "plotly", "pydantic-ai", "pyvista", "transcribe", "trimesh", "xtts"]
+provides-extras = ["agno", "cloud", "crewai", "dev", "docs", "edge", "f5", "google-adk", "gpu", "haystack", "kokoro", "langchain", "llamaindex", "matplotlib", "openai-agents", "piper", "plotly", "pydantic-ai", "pyvista", "transcribe", "trimesh", "xtts"]
 
 [[package]]
 name = "mapbox-earcut"
@@ -6955,6 +6961,25 @@ wheels = [
 ]
 
 [[package]]
+name = "playwright"
+version = "1.65.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "greenlet" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/57/e5/a02f83086bdc1d3737f6600d32002677dd5ac9bccd7780c7d4acc2680233/playwright-1.65.3.tar.gz", hash = "sha256:fbe0fd38372d3ca749f5d0b9fabfc4d7219312e22221d2f3c89bd0ba4ad144bf", size = 10226043, upload-time = "2026-12-01T22:25:05.68Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/48/7f/4c23d00929596f5c89f1b52b4bcc0dfdf1438f9ef0d3b500e1c951cc146d/playwright-1.65.3-py3-none-macosx_10_13_x86_64.whl", hash = "sha256:2456d6192714c6ac74157beb1db37e37d760b7da087ccdd9cdd265fda3000542", size = 50303241, upload-time = "2026-12-01T22:24:42.147Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/f7/72b7ba0e8b7ce85e8648fb5292ebbd8f9981d87dbd081dcb071d3eb9c8e6/playwright-1.65.3-py3-none-macosx_11_0_arm64.whl", hash = "sha256:eace3b4f17ff65d44c2460b1abdbc01e8722b0680527ef6c0055ef2175b8947e", size = 48759625, upload-time = "2026-12-01T22:24:45.591Z" },
+    { url = "https://files.pythonhosted.org/packages/64/6d/e4593d81fd3d918ebf94ba0d2ddc2b431daebffb1f7196e9bcd5032692ee/playwright-1.65.3-py3-none-macosx_11_0_universal2.whl", hash = "sha256:3d74faa13cd55a6021c79ec9c2c8e9dbc42d0189d0da33934b62ecee4c5b9ca1", size = 50303242, upload-time = "2026-12-01T22:24:48.558Z" },
+    { url = "https://files.pythonhosted.org/packages/83/c3/a8f0cdfb74f3f003cef75d542043a051927ba13d9d32d1d4852601bff53e/playwright-1.65.3-py3-none-manylinux1_x86_64.whl", hash = "sha256:e1615b0858acfc20ca2b81bfdb74a0792a5e614889f296300d222446a55a77bf", size = 54398060, upload-time = "2026-12-01T22:24:51.498Z" },
+    { url = "https://files.pythonhosted.org/packages/68/82/66829d7dd832368e02dba6345b3ee0efe5f8e1d00a9d74056dc256455fec/playwright-1.65.3-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:ab3661382c10e654ac9fb5623958d8d349d1971e078ee9ac58fe78f19395413f", size = 53620824, upload-time = "2026-12-01T22:24:54.754Z" },
+    { url = "https://files.pythonhosted.org/packages/93/cd/6b067ff7c449c93095a846464a051bc7274a3d8afd12702e3170362a21cf/playwright-1.65.3-py3-none-win32.whl", hash = "sha256:ca8d8dd27d678b2beea9bde3dc3819f7e461848ea197eb5578c006bc9d2f91a8", size = 42583553, upload-time = "2026-12-01T22:24:57.489Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/20/903370e136597096197c6a1516a51da837667f73e3a138514178cd85e62d/playwright-1.65.3-py3-none-win_amd64.whl", hash = "sha256:679ef01e2b5af0d46338945614abb1d9243bba6c89a541ea1683140f25582cb4", size = 42583562, upload-time = "2026-12-01T22:25:00.248Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/f9/580e46ee19dc0edb16f5fd9414102914eef09a6964b8e7c39bc53b46b811/playwright-1.65.3-py3-none-win_arm64.whl", hash = "sha256:ca342de62a57ebb7576bbe0d26474ffcd6b28473d7a33b90f38f1ae331852c59", size = 38164257, upload-time = "2026-12-01T22:25:03.249Z" },
+]
+
+[[package]]
 name = "plotly"
 version = "7.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -8637,6 +8662,19 @@ wheels = [
 ]
 
 [[package]]
+name = "rendercanvas"
+version = "3.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/62/27/759615b0329878e98993ca325e516d6e57a341089c35d823d86447d5cc16/rendercanvas-3.1.0.tar.gz", hash = "sha256:ef572c4b2a9f0cb473e3610ec42f9ac3aa189a7a0132babbbbece3abf4460c98", size = 125433, upload-time = "2026-12-04T12:32:43.736Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/24/f0/aabf88cf973e327a64dd481def6f3a0c620195f9d77a0b43ce08c8be7084/rendercanvas-3.1.0-py3-none-any.whl", hash = "sha256:744ae671a28f25d2472d89063ccf74d9a77194fc4c099d6b3e050f657e38e941", size = 145907, upload-time = "2026-12-04T12:32:42.426Z" },
+]
+
+[[package]]
 name = "requests"
 version = "2.34.2"
 source = { registry = "https://pypi.org/simple" }
@@ -8909,6 +8947,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ba/a5/9672e532fe02cd3b92c78cfd8743abca939d96853006c63835009a1ecb6f/rpds_py-2026.9.1-pp312-pypy312_pp73-musllinux_1_2_x86_64.whl", hash = "sha256:6b9bf3135b4ad5981df9a73d71a35272d650a2985ae9c2746357b24d59de2448", size = 591126, upload-time = "2026-10-04T16:32:29.274Z" },
     { url = "https://files.pythonhosted.org/packages/80/ef/3a9f8e4279c7920af561deed4cb7ebebed2794a8f608cf404d5eef14a105/rpds_py-2026.9.1-pp312-pypy312_pp80-macosx_10_12_x86_64.whl", hash = "sha256:56c6952a9b15047466d0c2347c446a761d4527f89976156341e68f0ce5cc08b0", size = 357108, upload-time = "2026-10-04T16:32:31.641Z" },
     { url = "https://files.pythonhosted.org/packages/b7/55/4b2fa381a583760aea5c92841e4e928a358e1c6511b129219e9c2826a226/rpds_py-2026.9.1-pp312-pypy312_pp80-macosx_11_0_arm64.whl", hash = "sha256:b242c27c8f836305a4a72df9cdd564386ac57b807bd252a063223331c9316b37", size = 346877, upload-time = "2026-10-04T16:32:34.061Z" },
+]
+
+[[package]]
+name = "rubicon-objc"
+version = "0.6.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/2a/92/66c9c0b0dab944a9c15225e378abc553c8f44a14b457d930ed52d131c5e4/rubicon_objc-0.6.0.tar.gz", hash = "sha256:431dca8a20eaf7d0a8fb553b1f5f16db7afbe8839d6843f16253ea2a5151f264", size = 200216, upload-time = "2026-11-16T07:43:55.469Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/24/4c/2874df767ccfc7eadfe424d332aa5a2b0fc18ff0d153eed2f6e264c77c16/rubicon_objc-0.6.0-py3-none-any.whl", hash = "sha256:0b6f34a3c057ba508644a38c397b5307080f9d9cf516dad6d875e4f44c930422", size = 64366, upload-time = "2026-11-16T07:43:53.649Z" },
 ]
 
 [[package]]
@@ -10722,6 +10769,26 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a4/34/4dd12fc8bb7d61c91467ec3efe415ffa7d5456f799954b40c5bbaeae470e/werkzeug-3.1.9.tar.gz", hash = "sha256:55ca7c70a75689be937aa27f8ff4b018f06ff4838fc73045560bf0f5a1291060", size = 940188, upload-time = "2026-09-27T18:33:41.637Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a1/38/df03f564f43cec2684823f3cccae1a652ee7face1cbaa76fb223096e64d7/werkzeug-3.1.9-py3-none-any.whl", hash = "sha256:6392e50c78460ba618e5b21f08a71f59c99ce99cdc6cf6e3dd7e6ccca8754fab", size = 228700, upload-time = "2026-09-27T18:33:39.685Z" },
+]
+
+[[package]]
+name = "wgpu"
+version = "0.33.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cffi" },
+    { name = "rendercanvas" },
+    { name = "rubicon-objc", marker = "sys_platform == 'darwin'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0e/87/0da68cc9b0d7d06d28f1067016ebade039a6e54e53eb78996a249df95b62/wgpu-0.33.0.tar.gz", hash = "sha256:7b41b3e5f3c96e166c13b3036c3a98023c2200e84ff0f1ab27adc580fa70308c", size = 197309, upload-time = "2026-11-06T09:17:20.827Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/97/49/87ca16b45e79491803e19490566be4a56dd8667c389ee675ffe5a8de1273/wgpu-0.33.0-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:486896116cc2256b95614808b18052c81ab997f98dff5558446068a37f2404ea", size = 2944514, upload-time = "2026-11-06T09:17:06.407Z" },
+    { url = "https://files.pythonhosted.org/packages/94/36/b5652fa7e44e33ac476b2a74a2236bbe69fd6d712056dc717db4ff28120a/wgpu-0.33.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:ab0e1da941ca6b7a06f3ff28863045d4ca2122d0b176eb81b0ed4503f2b7a4c1", size = 2839012, upload-time = "2026-11-06T09:17:08.856Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/8a/d1d157f9d7a850c7490c70e7f750214f8725a171f766dc34470f7a616a22/wgpu-0.33.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:2283de06150cb8a76d60e5dcbf4646fddc4d8b13dc38de3369fb04b8009ce787", size = 3504999, upload-time = "2026-11-06T09:17:10.553Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/c6/67fcf94c78fd6006529887b43ca99e6ecbdbfb6df100cd4d85b4627402ac/wgpu-0.33.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:5e13ce9f94350f7c70de9edb0fd2843dd38f474fac5aaaca01611ef6dc011c96", size = 3499262, upload-time = "2026-11-06T09:17:12.888Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/22/c3610115e3fce85eb6ae0bec7ce5c23f63834aa29e1fabc86c1e51b7eaa5/wgpu-0.33.0-py3-none-win32.whl", hash = "sha256:6c6f0085ce61dbd5321339fa5f3271248978086726f5f880a59aed84cd245084", size = 3272591, upload-time = "2026-11-06T09:17:14.968Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/b0/92c91610b14158f53b2b4cb213ace4fd017fd87822c96c2ec46936709617/wgpu-0.33.0-py3-none-win_amd64.whl", hash = "sha256:8f17bd24115d74657234eacd5410d7cc1e6b6366ef9ff515e99d7463e17e8895", size = 3458134, upload-time = "2026-11-06T09:17:17.15Z" },
+    { url = "https://files.pythonhosted.org/packages/71/54/247867e00c3b8fe4798c9fd4e14a12a8ea6394133499b23a4614cecd8aea/wgpu-0.33.0-py3-none-win_arm64.whl", hash = "sha256:a55c3747c5463ad99826debeb3f719608cc1414ee56df266609ee1a205b4299f", size = 3264669, upload-time = "2026-11-06T09:17:19.034Z" },
 ]
 
 [[package]]

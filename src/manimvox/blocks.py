@@ -244,10 +244,10 @@ def gallery_markdown(blocks: list[Block], images: str) -> str:
         rows = "\n".join(f"| `{p['name']}` | {p['description']} |" for p in b.parameters)
         gpu = b.kind == "gpu"
         image = f"![{b.name}]({images}/{b.name}.png)\n\n" if (b.path / "preview.png").is_file() or not gpu else ""
+        # a GPU block cannot be added yet, so it has no import to show either
         how = ("GPU block (experimental): a WGSL shader layer; `manimvox add` does not copy it yet."
-               if gpu else f"```bash\nmanimvox add {b.name}\n```")
-        out.append(f"### `{b.name}`\n\n{image}{b.description}\n\n"
-                   f"{how}\n\n```python\n{b.import_line}\n```\n\n"
+               if gpu else f"```bash\nmanimvox add {b.name}\n```\n\n```python\n{b.import_line}\n```")
+        out.append(f"### `{b.name}`\n\n{image}{b.description}\n\n{how}\n\n"
                    f"| Parameter | What it is |\n|---|---|\n{rows}\n\n**Returns:** {b.returns}\n")
     return "\n".join(out)
 

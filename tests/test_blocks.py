@@ -709,11 +709,12 @@ def test_docs_gallery_lists_every_block_with_its_preview(tmp_path):
     page = (tmp_path / "blocks-gallery.md").read_text(encoding="utf-8")
     assert len(blocks) == len(BLOCKS)
     for b in BLOCKS:
-        assert f"### `{b.name}`" in page and b.import_line in page
-        if b.kind == "gpu":  # experimental: no `add` line, and a preview only once someone has drawn it
+        assert f"### `{b.name}`" in page
+        if b.kind == "gpu":  # experimental: no `add` or import line, and a preview only once someone has drawn it
             assert f"manimvox add {b.name}" not in page and "GPU block (experimental)" in page
+            assert b.import_line not in page
         else:
-            assert f"manimvox add {b.name}" in page
+            assert f"manimvox add {b.name}" in page and b.import_line in page
         if (b.path / "preview.png").is_file():
             assert (tmp_path / "assets" / "blocks" / f"{b.name}.png").read_bytes() == (b.path / "preview.png").read_bytes()
         else:

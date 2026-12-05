@@ -35,6 +35,8 @@ class WgpuBackend:
 
     def close(self) -> None:
         self._pipes.clear()
+        if self._device is not None:
+            self._device.destroy()  # frees its GPU memory now, not whenever garbage collection runs
         self._device = None
 
     def _pipeline(self, p: Pass):
@@ -67,32 +69,41 @@ class WgpuBackend:
         usage = w.TextureUsage.RENDER_ATTACHMENT | w.TextureUsage.TEXTURE_BINDING | w.TextureUsage.COPY_DST \
             | w.TextureUsage.COPY_SRC
 
-        def texture():
-            return dev.create_texture(size=(width, height, 1), format=FORMAT, usage=usage)
+        made = []  # every texture and buffer of this render, destroyed once the frame is read back
 
-        current = None
-        if manim is not None:
-            current = texture()
-            dev.queue.write_texture({"texture": current}, manim, {"bytes_per_row": width * 4, "rows_per_image": height},
-                                    (width, height, 1))
-        for p in passes:
-            pipe, bgl = self._pipeline(p)
-            bufs = [dev.create_buffer_with_data(data=b, usage=w.BufferUsage.UNIFORM)
-                    for b in (p.frame, p.theme, p.params)]
-            entries = [{"binding": i, "resource": {"buffer": b, "offset": 0, "size": b.size}} for i, b in enumerate(bufs)]
-            if p.with_input:
-                entries.append({"binding": 3, "resource": current.create_view()})
-            group = dev.create_bind_group(layout=bgl, entries=entries)
-            out = texture()
-            enc = dev.create_command_encoder()
-            rp = enc.begin_render_pass(color_attachments=[{
-                "view": out.create_view(), "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
-            rp.set_pipeline(pipe)
-            rp.set_bind_group(0, group)
-            rp.draw(3, 1, 0, 0)
-            rp.end()
-            dev.queue.submit([enc.finish()])
-            current = out
-        data = dev.queue.read_texture({"texture": current}, {"bytes_per_row": width * 4, "rows_per_image": height},
-                                      (width, height, 1))
-        return bytes(data)
+        def texture():
+            made.append(dev.create_texture(size=(width, height, 1), format=FORMAT, usage=usage))
+            return made[-1]
+
+        try:
+            current = None
+            if manim is not None:
+                current = texture()
+                dev.queue.write_texture({"texture": current}, manim,
+                                        {"bytes_per_row": width * 4, "rows_per_image": height}, (width, height, 1))
+            for p in passes:
+                pipe, bgl = self._pipeline(p)
+                bufs = [dev.create_buffer_with_data(data=b, usage=w.BufferUsage.UNIFORM)
+                        for b in (p.frame, p.theme, p.params)]
+                made.extend(bufs)
+                entries = [{"binding": i, "resource": {"buffer": b, "offset": 0, "size": b.size}}
+                           for i, b in enumerate(bufs)]
+                if p.with_input:
+                    entries.append({"binding": 3, "resource": current.create_view()})
+                group = dev.create_bind_group(layout=bgl, entries=entries)
+                out = texture()
+                enc = dev.create_command_encoder()
+                rp = enc.begin_render_pass(color_attachments=[{
+                    "view": out.create_view(), "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
+                rp.set_pipeline(pipe)
+                rp.set_bind_group(0, group)
+                rp.draw(3, 1, 0, 0)
+                rp.end()
+                dev.queue.submit([enc.finish()])
+                current = out
+            data = dev.queue.read_texture({"texture": current}, {"bytes_per_row": width * 4, "rows_per_image": height},
+                                          (width, height, 1))
+            return bytes(data)
+        finally:
+            for obj in made:
+                obj.destroy()

@@ -246,3 +246,98 @@ def test_spike_block_writes_a_png(tmp_path):
         pytest.skip(f"no WebGPU adapter for wgpu: {e}")
     with PIL.open(out) as im:
         assert im.size == (64, 36)
+
+
+# --- spike CLI arguments, backend fallback and the Chromium sandbox: no adapter needed ---
+
+@pytest.mark.parametrize("frames", ["0", "-2"])
+def test_spike_refuses_fewer_than_one_frame(frames, capsys):
+    with pytest.raises(SystemExit):
+        spike.main(["--frames", frames])
+    assert "must be at least 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("size", ["854", "axb", "0x480"])
+def test_spike_refuses_a_bad_size(size, capsys):
+    with pytest.raises(SystemExit):
+        spike.main(["--block", "nebula-bg", "--out", "x.png", "--size", size])
+    assert "--size" in capsys.readouterr().err
+
+
+def test_spike_block_falls_back_to_the_next_backend(monkeypatch, capsys):
+    tried = []
+
+    def fake(name, out, size, time, backend):
+        tried.append((backend, size))
+        if backend == "wgpu":
+            raise BackendUnavailable("wgpu found no adapter")
+        return "fake adapter"
+
+    monkeypatch.setattr(spike, "render_block", fake)
+    assert spike.main(["--block", "nebula-bg", "--out", "x.png", "--size", "320x180"]) == 0
+    assert tried == [("wgpu", (320, 180)), ("chromium", (320, 180))]
+    assert "wrote x.png (adapter fake adapter)" in capsys.readouterr().out
+
+
+def test_spike_block_reports_every_backend_when_none_opens(monkeypatch, capsys):
+    def fake(name, out, size, time, backend):
+        raise BackendUnavailable(f"{backend} is missing")
+
+    monkeypatch.setattr(spike, "render_block", fake)
+    assert spike.main(["--block", "nebula-bg", "--out", "x.png", "--backend", "chromium"]) == 1
+    err = capsys.readouterr().err
+    assert "chromium: chromium is missing" in err and "wgpu" not in err
+
+
+def test_chromium_sandbox_is_on_unless_root_or_opted_out(monkeypatch):
+    from manimvox.gpu import chromium_backend as cb
+
+    monkeypatch.delenv("MANIMVOX_CHROMIUM_NO_SANDBOX", raising=False)
+    monkeypatch.setattr(cb.os, "geteuid", lambda: 1000, raising=False)
+    assert cb.sandboxed()
+    assert "--no-sandbox" not in cb.ARGS
+    monkeypatch.setenv("MANIMVOX_CHROMIUM_NO_SANDBOX", "1")
+    assert not cb.sandboxed()
+    monkeypatch.delenv("MANIMVOX_CHROMIUM_NO_SANDBOX")
+    monkeypatch.setattr(cb.os, "geteuid", lambda: 0, raising=False)
+    assert not cb.sandboxed()
+
+
+# --- a failed render leaves the backend usable: needs an adapter ---
+
+BAD = "fn shade(uv: vec2<f32>) -> vec4<f32> { return nope; }"
+
+
+@pytest.fixture(scope="module")
+def chromium_backend():
+    b = ChromiumBackend()
+    try:
+        b.open()
+    except BackendUnavailable as e:
+        pytest.skip(f"no WebGPU in Chromium: {e}")
+    yield b
+    b.close()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("which", ["wgpu_backend", "chromium_backend"])
+def test_a_failed_pipeline_is_not_cached(which, request):
+    backend = request.getfixturevalue(which)
+    for _ in range(2):  # a second try fails the same way rather than reusing a broken pipeline
+        with pytest.raises(Exception, match="(?i)shader|wgsl|error"):
+            backend.render([GpuLayer(BAD)], _theme(), SMALL)
+    good = backend.render([GpuLayer(SHADE)], _theme(), SMALL)
+    assert len(good) == SMALL[0] * SMALL[1] * 4 and good[3] == 255
+
+
+@pytest.mark.gpu
+def test_wgpu_close_destroys_the_device_and_render_then_says_open():
+    b = WgpuBackend()
+    try:
+        b.open()
+    except BackendUnavailable as e:
+        pytest.skip(f"no WebGPU adapter for wgpu: {e}")
+    b.render([GpuLayer(SHADE)], _theme(), SMALL)
+    b.close()
+    with pytest.raises(BackendUnavailable, match="open"):
+        b.render([GpuLayer(SHADE)], _theme(), SMALL)

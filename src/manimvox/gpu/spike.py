@@ -104,24 +104,49 @@ def measure(backend: Backend, size: tuple[int, int] = SIZE, warm: int = WARM_FRA
     return out
 
 
+def _positive(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {n}")
+    return n
+
+
+def _size(text: str) -> tuple[int, int]:
+    try:
+        w, h = (int(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected WIDTHxHEIGHT such as 854x480, not {text!r}") from None
+    if w < 1 or h < 1:
+        raise argparse.ArgumentTypeError(f"width and height must be at least 1, not {text!r}")
+    return w, h
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m manimvox.gpu.spike", description=__doc__.splitlines()[0])
     ap.add_argument("--backend", action="append", choices=["wgpu", "chromium"], help="only this backend (repeatable)")
-    ap.add_argument("--frames", type=int, default=WARM_FRAMES, help="warm frames to time (default 5)")
+    ap.add_argument("--frames", type=_positive, default=WARM_FRAMES, help="warm frames to time (default 5)")
     ap.add_argument("--block", help="render one frame of this registry GPU block (needs --out) instead of measuring")
-    ap.add_argument("--out", help="the PNG file for --block (854x480 unless --size)")
+    ap.add_argument("--out", help="the PNG file for --block")
+    ap.add_argument("--size", type=_size, default=(854, 480), help="the --block frame as WIDTHxHEIGHT (default 854x480)")
     ap.add_argument("--time", type=float, default=4.0, help="the time in seconds of the --block frame (default 4)")
     args = ap.parse_args(argv)
     if bool(args.block) != bool(args.out):
         ap.error("--block and --out go together")
     if args.block:
-        try:
-            adapter = render_block(args.block, args.out, time=args.time, backend=(args.backend or ["wgpu"])[0])
-        except (ValueError, BackendUnavailable) as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 1
-        print(f"wrote {args.out} (adapter {adapter})")
-        return 0
+        reasons = []
+        for name in args.backend or ["wgpu", "chromium"]:  # the first backend that opens draws the frame
+            try:
+                adapter = render_block(args.block, args.out, size=args.size, time=args.time, backend=name)
+            except BackendUnavailable as e:
+                reasons.append(f"{name}: {e}")
+                continue
+            except ValueError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+            print(f"wrote {args.out} (adapter {adapter})")
+            return 0
+        print(f"error: no backend could render: {'; '.join(reasons)}", file=sys.stderr)
+        return 1
     results = [measure(b, warm=args.frames) for b in make_backends(args.backend)]
     usable = [r["backend"] for r in results if "unavailable" not in r]
     print(f"usable backends: {', '.join(usable) or 'none'}")
