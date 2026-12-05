@@ -14,6 +14,9 @@ from typing import Literal
 from .skills import SKILL_NAMES, content_hash, read_frontmatter, skills_path
 
 SKILLS_CLI = "skills@1.7.2"  # bump deliberately: npx runs this package
+# npx runs in the current folder, which may be a cloned repository; its .npmrc must not choose where SKILLS_CLI
+# comes from. A --registry flag outranks every .npmrc, so the package always comes from the public registry.
+NPM_REGISTRY = "https://registry.npmjs.org/"
 NODE_MIN = (22, 20, 0)  # SKILLS_CLI's engines.node; older Node crashes inside it
 
 
@@ -181,7 +184,7 @@ def remove(target_dirs: list[Path], src: Path | None = None) -> list[Path]:
 
 
 def npx_command(agent_ids, scope_global: bool, copy: bool, yes: bool, src: Path, npx: str = "npx") -> list[str]:
-    cmd = [npx, "--yes", SKILLS_CLI, "add", str(src), "--skill", "*"]
+    cmd = [npx, "--yes", f"--registry={NPM_REGISTRY}", SKILLS_CLI, "add", str(src), "--skill", "*"]
     for a in agent_ids or []:
         cmd += ["-a", a]
     if scope_global:

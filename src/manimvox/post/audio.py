@@ -6,6 +6,7 @@ from pathlib import Path
 import av
 import numpy as np
 
+from .._media import open_media
 from .options import PostError
 
 RATE = 48000
@@ -16,7 +17,7 @@ def read_audio(path: Path, rate: int = RATE) -> np.ndarray:
     """Every sample of the first audio stream in `path` as float32 stereo, shape (2, n), at `rate`."""
     chunks = []
     try:
-        with av.open(str(path)) as c:
+        with open_media(path) as c:
             if not c.streams.audio:
                 return np.zeros((2, 0), np.float32)
             # libswresample upmixes mono to stereo 3 dB down; resample mono as mono and copy it to both sides

@@ -38,8 +38,13 @@ def _hex(rgb) -> str:
     return "#{:02x}{:02x}{:02x}".format(*(int(c) for c in rgb[:3]))
 
 
+MODEL_SUFFIXES = (".glb", ".gltf", ".obj", ".stl", ".ply")  # what load_mesh documents; trimesh reads many more
+
+
 def _from_file(path: Path):
     """Each geometry of the file with its node's transform applied: (vertices, faces, colours or None, part)."""
+    if path.suffix.lower() not in MODEL_SUFFIXES:  # a model is data: only the documented formats reach the parser
+        raise ValueError(f"{path.name} is not a model format; use {', '.join(MODEL_SUFFIXES)}")
     trimesh = _need("trimesh")
     try:
         scene = trimesh.load(str(path), force="scene")

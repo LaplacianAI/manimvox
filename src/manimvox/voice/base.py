@@ -39,6 +39,24 @@ class UnknownEngine(VoiceError):
     pass
 
 
+ONLINE_QUESTION = "Send the narration text to"  # how every online-voice question starts, so a caller can tell it apart
+
+
+class OnlineNotAllowed(VoiceError):
+    """An online voice would send the narration text to its service, and nobody agreed to that."""
+
+    def __init__(self, spec: VoiceSpec, service: str):
+        super().__init__(f"narration not sent: {spec} sends the narration text to {service}; ask the user, then "
+                         "rerun with --yes, or choose an offline voice such as kokoro:af_heart")
+        self.spec, self.service = spec, service
+
+
+def agree_online(engine: VoiceEngine, spec: VoiceSpec, confirm) -> None:
+    """Go on only when nothing leaves the machine, or the user agreed to send the narration text to the service."""
+    if engine.online and not confirm(f"{ONLINE_QUESTION} {engine.online} ({spec})?"):
+        raise OnlineNotAllowed(spec, engine.online)
+
+
 @dataclass(frozen=True)
 class VoiceSpec:
     engine: str
