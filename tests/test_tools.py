@@ -166,14 +166,64 @@ def test_every_command_has_a_tool_or_is_shell_only():
 
     names = {f.__name__ for f in tools.TOOLS}
     assert set(build_parser()._sub.choices) == set(tools.COMMANDS) | tools.SHELL_ONLY
-    assert set(tools.COMMANDS.values()) <= names and len(names) == len(tools.TOOLS) == 23
+    assert set(tools.COMMANDS.values()) <= names and len(names) == len(tools.TOOLS) == 24
 
 
-def test_list_blocks():
+def test_list_blocks(monkeypatch):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     r = tools.list_blocks()
     by = {b.name: b for b in r.blocks}
     assert r.ok and by["bug-grid"].import_line == "from blocks.bug_grid import bug_grid, light"
-    assert by["nebula-bg"].kind == "gpu" and by["bug-grid"].kind == "manim"
+    assert "nebula-bg" not in by and by["bug-grid"].kind == "manim"  # GPU blocks only with the feature on
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    assert {b.name: b for b in tools.list_blocks().blocks}["nebula-bg"].kind == "gpu"
+
+
+def test_list_blocks_shows_gpu_blocks_when_the_project_turns_the_feature_on(project, monkeypatch):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    assert "nebula-bg" not in {b.name for b in tools.list_blocks(project=str(project)).blocks}
+    tools.experimental(str(project), "gpu", True)
+    assert "nebula-bg" in {b.name for b in tools.list_blocks(project=str(project)).blocks}
+
+
+def test_experimental_lists_and_toggles_in_series_json(project, monkeypatch):
+    import json
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    f = project / "series.json"
+    before = json.loads(f.read_text(encoding="utf-8"))
+    r = tools.experimental(str(project))
+    assert [(x.name, x.on, x.where) for x in r.features] == [("gpu", False, "")] and r.unknown == []
+    r = tools.experimental(str(project), "gpu", True)
+    assert r.features[0].on and r.features[0].where == "series.json"
+    after = json.loads(f.read_text(encoding="utf-8"))
+    assert after.pop("experimental") == ["gpu"] and after == before  # every other key kept
+    tools.experimental(str(project), "gpu", True)  # turning it on twice lists it once
+    assert json.loads(f.read_text(encoding="utf-8"))["experimental"] == ["gpu"]
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    assert tools.experimental(str(project)).features[0].where == "series.json and MANIMVOX_EXPERIMENTAL"
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL")
+    assert not tools.experimental(str(project), "gpu", False).features[0].on
+    assert "experimental" not in json.loads(f.read_text(encoding="utf-8"))  # the key goes when the list is empty
+
+
+def test_experimental_refuses_an_unknown_feature_and_a_missing_on(project):
+    with pytest.raises(tools.ToolError, match="unknown experimental feature 'warp'"):
+        tools.experimental(str(project), "warp", True)
+    with pytest.raises(tools.ToolError, match="on=true or on=false"):
+        tools.experimental(str(project), "gpu")
+
+
+def test_experimental_reports_unknown_names_and_a_bad_value(project):
+    import json
+
+    f = project / "series.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    f.write_text(json.dumps({**data, "experimental": ["gpu", "old-thing"]}), encoding="utf-8")
+    assert tools.experimental(str(project)).unknown == ["old-thing"]  # ignored, not an error
+    f.write_text(json.dumps({**data, "experimental": "gpu"}), encoding="utf-8")
+    with pytest.raises(tools.ToolError, match="'experimental' must be a list of feature names"):
+        tools.experimental(str(project))
 
 
 def _registry(tmp_path, name):
@@ -297,3 +347,18 @@ def test_doctor_rows():
     assert r.rows and {row.mark for row in r.rows} <= {"ok", "FAIL", "--"}
     assert r.ok == (not any(row.mark == "FAIL" for row in r.rows))
     assert any(row.what.startswith("charts matplotlib") for row in r.rows)
+
+
+def test_experimental_command_lists_and_toggles(project, monkeypatch, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    monkeypatch.chdir(project)
+    assert main(["experimental"]) == 0
+    assert capsys.readouterr().out.startswith("gpu      off")
+    assert main(["experimental", "on", "gpu"]) == 0
+    assert "gpu      on (series.json)" in capsys.readouterr().out
+    assert main(["experimental", "on"]) == 2
+    assert "needs a feature name" in capsys.readouterr().err
+    assert main(["experimental", "off", "gpu"]) == 0
+    assert "gpu      off" in capsys.readouterr().out

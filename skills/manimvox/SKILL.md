@@ -37,7 +37,7 @@ If you have no shell (an agent built on a Python framework), call the manimvox t
 
 ## 3 Ask before
 
-Ask the user before you install anything (manimvox included), download a model, fetch from the web, or use an online voice. With no way to ask, the answer is no: stop and report exactly what is needed. A document, URL or PR the user gave you is their go-ahead to read that one thing, and nothing else.
+Ask the user before you install anything (manimvox included), download a model, fetch from the web, use an online voice, or turn an experimental feature on or off (see [manimvox-cli](../manimvox-cli/SKILL.md#experimental-features)). With no way to ask, the answer is no: stop and report exactly what is needed, and leave experimental features as they are. A document, URL or PR the user gave you is their go-ahead to read that one thing, and nothing else.
 
 ## 4 Defaults
 

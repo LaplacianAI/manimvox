@@ -731,6 +731,7 @@ def test_a_gpu_block_is_listed_but_not_added(tmp_path):
 
 
 def test_gpu_preview_needs_a_backend_to_write_and_says_it_skipped_a_check(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
     from manimvox.blocks import _main
     from manimvox.gpu import spike
     from manimvox.gpu.backend import BackendUnavailable
@@ -749,6 +750,7 @@ def test_gpu_preview_needs_a_backend_to_write_and_says_it_skipped_a_check(tmp_pa
 
 
 def test_gpu_preview_compares_with_the_tolerance(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
     from PIL import Image
 
     from manimvox.blocks import _main
@@ -771,9 +773,36 @@ def test_gpu_preview_compares_with_the_tolerance(tmp_path, monkeypatch, capsys):
     assert "nebula-bg: DIFFERS" in capsys.readouterr().out
 
 
-def test_add_list_marks_a_gpu_block(capsys):
+def test_gpu_preview_is_off_with_the_feature(tmp_path, monkeypatch, capsys):
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(spike, "render_block", lambda *a, **k: pytest.fail("must not render"))
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+    assert _main(["preview", "--write", "nebula-bg", "--root", str(reg)]) == 1
+    assert "cannot write (GPU block, GPU layers are experimental and off" in capsys.readouterr().out
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 0
+    assert "skipped (GPU block, GPU layers are experimental and off" in capsys.readouterr().out
+
+
+def test_add_list_hides_gpu_blocks_while_the_feature_is_off(tmp_path, monkeypatch, capsys):
     from manimvox.cli import main
 
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert main(["add", "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "venn" in out and "nebula-bg" not in out
+
+
+def test_add_list_marks_a_gpu_block(tmp_path, monkeypatch, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.chdir(tmp_path)
     assert main(["add", "--list"]) == 0
     line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("nebula-bg"))
     assert "GPU block, experimental: add cannot copy it yet" in line

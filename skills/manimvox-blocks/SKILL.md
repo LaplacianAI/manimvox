@@ -10,7 +10,7 @@ A block is a function that builds one kind of scene component from the kit's sha
 
 ## Find one
 
-Run `manimvox add --list`. Each line is a block's name, what it draws, and its tags. Check the list before you draw a chart, a set diagram, a sequence diagram or a code change by hand.
+Run `manimvox add --list`. Each line is a block's name, what it draws, and its tags. Check the list before you draw a chart, a set diagram, a sequence diagram or a code change by hand. GPU shader blocks are experimental: they are listed only while the `gpu` feature is on, and `add` cannot copy them yet. Turn it on only after asking the user ([experimental features](../manimvox-cli/SKILL.md#experimental-features)).
 
 | Block | Draws |
 |---|---|
