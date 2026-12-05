@@ -507,10 +507,10 @@ def list_blocks(root: str | None = None, project: str | None = None) -> BlocksRe
     from .project import ProjectError, find_project
 
     try:
-        root = find_project(Path(project).expanduser()) if project else None
+        here = find_project(Path(project).expanduser()) if project else None
     except ProjectError:
-        root = None  # blocks are listed before a project exists
-    gpu = enabled("gpu", root)
+        here = None  # blocks are listed before a project exists
+    gpu = enabled("gpu", here)
     return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind)
                                for b in all_blocks_multi(_roots(root)) if gpu or b.kind != "gpu"])
 
