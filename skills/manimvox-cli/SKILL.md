@@ -109,6 +109,8 @@ An agent built on a Python framework calls the same commands as tools. The Tool 
 - `ok: false` with `error` means the tool could not run. Do what the error says, then call it again.
 - `ok: false` without `error` is a failed check, as when the command exits `1`. Fix the findings and run the step again.
 - `render` and `prepare_voice` take `allow_download`. Pass `true` only after the user has agreed to that download. Without it, a missing model is refused and never fetched. The tools never wait for an answer.
+- `render`, `render_edit` and `export_edit` take `allow_online`. An online voice (openai, elevenlabs, sarvam, gnani, edge) is refused until you pass `true`, which you do only after the user has agreed that the narration text is sent to that service. On the command line, `--yes` is that agreement.
+- The media tools (`probe_media`, `transcribe_media`, `sync_media`, `new_edit`) open only files inside the project. Copy a file in first (`write_project_file` cannot copy media; ask the user to put it there).
 - `contact_sheet` writes the sheets of the finished video, or of the last draft, so you can look at the picture again without drafting.
 - When the framework has no file tools of its own, use `read_project_file`, `write_project_file` and `list_project_files`. They only reach files inside the project.
 - When the framework has no skills loader, call `read_skill` with a skill's name (and a file it links to) to read it.

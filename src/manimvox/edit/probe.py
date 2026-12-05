@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from .._media import open_media
+
 ALPHA_FORMATS = ("rgba", "argb", "bgra", "abgr", "yuva", "gbrap", "ya")  # pixel formats that carry transparency
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 
@@ -60,7 +62,7 @@ def probe(path) -> Media:
     import av
 
     try:
-        with av.open(str(p)) as c:
+        with open_media(p) as c:
             v = c.streams.video[0] if c.streams.video else None
             a = c.streams.audio[0] if c.streams.audio else None
             if v is None and a is None:

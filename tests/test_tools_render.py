@@ -169,3 +169,48 @@ def test_a_declined_download_keeps_the_licence_limit(message):
     msg = _for_a_model(message)
     assert "non-commercial use only" in msg and "allow_download" in msg, msg
     assert "--yes" not in msg and "--voice" not in msg, msg
+
+
+@pytest.fixture
+def cloud():
+    """A fake engine that says its narration text leaves the machine."""
+    from manimvox.voice import FakeEngine, register, registry
+
+    class Cloud(FakeEngine):
+        name, online = "cloudy", "Cloudy Inc."
+
+    register("cloudy", Cloud)
+    yield "cloudy:tone"
+    registry._FACTORIES.pop("cloudy"), registry._LIVE.pop("cloudy", None)
+
+
+def test_an_online_voice_needs_allow_online(project, fake_render, cloud, monkeypatch):
+    monkeypatch.delenv("MANIMVOX_ASSUME_YES", raising=False)
+    with pytest.raises(ToolError, match=r"sends the narration text to Cloudy Inc\..*allow_online=true"):
+        tools.render(str(project), "ep01", voice=cloud)
+    with pytest.raises(ToolError, match="allow_online"):  # agreeing to a download is not agreeing to send text away
+        tools.render(str(project), "ep01", voice=cloud, allow_download=True)
+    assert not (project / "out" / "ep01_hello.mp4").exists()
+    r = tools.render(str(project), "ep01", voice=cloud, allow_online=True)
+    assert any("narration text is sent to Cloudy Inc." in n for n in r.notes)
+
+
+def test_an_online_voice_in_series_json_is_refused_too(project, fake_render, cloud, monkeypatch):
+    monkeypatch.delenv("MANIMVOX_ASSUME_YES", raising=False)
+    conf = json.loads((project / "series.json").read_text(encoding="utf-8"))
+    conf["voice"] = cloud
+    (project / "series.json").write_text(json.dumps(conf), encoding="utf-8")
+    with pytest.raises(ToolError, match="allow_online"):
+        tools.render(str(project), "ep01")
+    monkeypatch.setenv("MANIMVOX_ASSUME_YES", "1")  # the user's own environment says yes to everything
+    assert tools.render(str(project), "ep01").voice == cloud
+
+
+def test_the_cli_asks_before_an_online_voice(project, fake_render, cloud, monkeypatch, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.delenv("MANIMVOX_ASSUME_YES", raising=False)
+    monkeypatch.chdir(project)
+    assert main(["render", "ep01", "--voice", cloud]) == 1  # no terminal to ask: refused
+    assert "rerun with --yes" in capsys.readouterr().err
+    assert main(["render", "ep01", "--voice", cloud, "--yes"]) == 0

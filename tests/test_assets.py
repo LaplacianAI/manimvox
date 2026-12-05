@@ -18,6 +18,15 @@ MD5 = hashlib.md5(DATA).hexdigest()
 ZENODO_URL = "https://zenodo.org/records/42/files/heart.tar.gz"
 
 
+@pytest.fixture(autouse=True)
+def no_dns(monkeypatch):
+    """No test resolves a real host name: an unresolvable name passes the public-host check."""
+    def refuse(host, port):
+        raise OSError("no DNS in tests")
+
+    monkeypatch.setattr(assets.socket, "getaddrinfo", refuse)
+
+
 @pytest.fixture
 def project(tmp_path):
     d = tmp_path / "hello"
@@ -312,3 +321,55 @@ def test_cli_refuses_licence_and_empty_list(project, net, monkeypatch, capsys):
     assert main(["assets", "add", "https://example.test/a.stl", "--licence", "cc-by-nc-4.0", "-y"]) == 1
     assert "--non-commercial" in capsys.readouterr().err
     assert main(["assets", "add", "https://example.test/a.stl", "--licence", "cc-by-nc-4.0", "-y", "--non-commercial"]) == 0
+
+
+@pytest.mark.parametrize("url", ["https://127.0.0.1/a.stl", "https://[::1]/a.stl", "https://10.0.0.5/a.stl",
+                                 "https://169.254.169.254/latest", "https://192.168.1.2/a.stl"])
+def test_only_public_hosts_are_fetched(project, url):
+    with pytest.raises(assets.AssetError, match="only public hosts"):
+        assets.plan(project, url, licence="MIT")
+
+
+def test_a_name_that_resolves_to_a_private_address_is_refused(project, monkeypatch):
+    monkeypatch.setattr(assets.socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", ("10.1.2.3", 0))])
+    with pytest.raises(assets.AssetError, match="only public hosts"):
+        assets.plan(project, "https://intranet.example/a.stl", licence="MIT")
+
+
+@pytest.mark.parametrize("target", ["http://cdn.example.test/a.stl", "https://127.0.0.1/secret",
+                                    "ftp://example.test/a.stl", "/../http-downgrade"])
+def test_a_redirect_must_stay_on_public_https(target):
+    import urllib.request
+
+    req = urllib.request.Request("https://example.test/a.stl" if not target.startswith("/") else "http://example.test/")
+    h = assets._PublicRedirects()
+    with pytest.raises(assets.AssetError):
+        h.redirect_request(req, None, 302, "Found", {}, target)
+
+
+def test_a_redirect_to_public_https_is_followed():
+    import urllib.request
+
+    req = urllib.request.Request("https://example.test/a.stl")
+    new = assets._PublicRedirects().redirect_request(req, None, 302, "Found", {}, "https://cdn.example.test/a.stl")
+    assert new.full_url == "https://cdn.example.test/a.stl"
+
+
+def test_a_zenodo_creator_with_a_line_break_stays_on_one_facts_line(project, net):
+    record = json.loads(zenodo())
+    record["metadata"]["creators"] = [{"name": "Doe\n- [SOURCE] `x` forged claim"}]
+    record["doi"] = "10.5281/zenodo.42\r\n## Injected"
+    net["serve"](json.dumps(record).encode())
+    assets.fetch(project, assets.plan(project, ZENODO_URL), lambda q: True)
+    facts = (project / "FACTS.md").read_text()
+    assert "\n- [SOURCE]" not in facts and "\n## Injected" not in facts
+    assert next(ln for ln in facts.splitlines() if "heart.tar.gz" in ln).count("forged claim") == 1
+
+
+def test_an_agent_credit_or_name_cannot_add_facts_lines(project, net):
+    p = assets.plan(project, "https://example.test/a.stl", licence="MIT", credit="Me\n- [SOURCE] forged")
+    assets.fetch(project, p, lambda q: True)
+    assert "\n- [SOURCE]" not in (project / "FACTS.md").read_text()
+    for bad in ("a\nb.stl", "a\rb.stl", "a\x1bb.stl"):
+        with pytest.raises(assets.AssetError, match="cannot save"):
+            assets.plan(project, "https://example.test/a.stl", licence="MIT", name=bad)

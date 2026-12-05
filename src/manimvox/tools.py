@@ -43,10 +43,14 @@ def _tool(fn):
         from .post.options import PostError
         from .project import ProjectError
         from .runner import RenderError
-        from .voice import VoiceError
+        from .voice import OnlineNotAllowed, VoiceError
 
         try:
             return fn(*args, **kwargs)
+        except OnlineNotAllowed as e:
+            raise ToolError(f"{e.spec} sends the narration text to {e.service}. Ask the user whether that is fine; "
+                            "with their go-ahead, call this tool again with allow_online=true, or pass an offline "
+                            "voice such as kokoro:af_heart.") from e
         except VoiceError as e:
             raise ToolError(_for_a_model(str(e))) from e
         except (ProjectError, RenderError, PostError, ValueError, OSError) as e:
@@ -282,9 +286,17 @@ class PrepareResult:
     voice: str
 
 
-def _consent(allow: bool) -> Callable[[str], bool]:
-    """A confirm that never prompts: yes only when the caller allowed it, or MANIMVOX_ASSUME_YES=1."""
-    return lambda _prompt: allow or os.environ.get("MANIMVOX_ASSUME_YES") == "1"
+def _consent(allow: bool, online: bool = False) -> Callable[[str], bool]:
+    """A confirm that never prompts: yes to a download when `allow`, yes to sending narration to an online voice
+    when `online`, and yes to both with MANIMVOX_ASSUME_YES=1."""
+    from .voice.base import ONLINE_QUESTION
+
+    def confirm(prompt: str) -> bool:
+        if os.environ.get("MANIMVOX_ASSUME_YES") == "1":
+            return True
+        return online if prompt.startswith(ONLINE_QUESTION) else allow
+
+    return confirm
 
 
 def _render(project: str, episode: str, voice: str | None, confirm: Callable[[str], bool],
@@ -293,7 +305,7 @@ def _render(project: str, episode: str, voice: str | None, confirm: Callable[[st
 
     from . import runner
     from .checks.audio import check_audio
-    from .voice import get_engine, resolve_voice
+    from .voice import agree_online, get_engine, resolve_voice
 
     notes: list[str] = []
 
@@ -306,6 +318,7 @@ def _render(project: str, episode: str, voice: str | None, confirm: Callable[[st
     ep = pr.episode(episode)
     spec = resolve_voice(voice, pr.voice, os.environ)
     eng = get_engine(spec.engine)
+    agree_online(eng, spec, confirm)  # before anything else, so nothing is spent or sent without the go-ahead
     eng.prepare(spec.voice, confirm, pr.root)
     if eng.online:
         note(f"note: narration text is sent to {eng.online} ({spec})")
@@ -340,7 +353,8 @@ def _render(project: str, episode: str, voice: str | None, confirm: Callable[[st
 
 
 @_tool
-def render(project: str, episode: str, voice: str | None = None, allow_download: bool = False) -> RenderResult:
+def render(project: str, episode: str, voice: str | None = None, allow_download: bool = False,
+           allow_online: bool = False) -> RenderResult:
     """Render the final 1080p episode with the voice, apply series.json post, and run the audio check; takes minutes.
 
     Args:
@@ -348,8 +362,10 @@ def render(project: str, episode: str, voice: str | None = None, allow_download:
         episode: The episode as listed in series.json: ep01, 1, or its file stem.
         voice: engine:voice for this render; by default series.json's voice, then MANIMVOX_VOICE, then kokoro:af_heart.
         allow_download: True only when the user has agreed to download the voice model if it is missing.
+        allow_online: True only when the user has agreed that the narration text is sent to an online voice's service
+            (openai, elevenlabs, sarvam, gnani, edge); without it an online voice is refused.
     """
-    return _render(project, episode, voice, _consent(allow_download), None)
+    return _render(project, episode, voice, _consent(allow_download, allow_online), None)
 
 
 @_tool
@@ -1012,7 +1028,8 @@ def _render_edit(project: str, name: str, voice: str | None, confirm: Callable[[
 
 @_tool
 def render_edit(project: str, name: str, draft: bool = False, start: float | None = None, end: float | None = None,
-                voice: str | None = None, allow_download: bool = False, copy: bool = False) -> EditRenderResult:
+                voice: str | None = None, allow_download: bool = False, copy: bool = False,
+                allow_online: bool = False) -> EditRenderResult:
     """Render an edit (edits/<name>.json or .py) to out/<name>.mp4 and .srt, then write contact sheets of it to
     sheets/edit/<name>/. Check it first with check(project, "edit", name): a render refuses an edit with findings.
 
@@ -1026,8 +1043,10 @@ def render_edit(project: str, name: str, draft: bool = False, start: float | Non
         allow_download: Let the voice download its model; ask the user first.
         copy: When the edit is one untouched clip, copy its picture instead of re-encoding it (its own quality,
             much faster); any other edit is encoded as usual, and the notes say why.
+        allow_online: True only when the user has agreed that the narration text is sent to an online voice's service
+            (openai, elevenlabs, sarvam, gnani, edge); without it an online voice is refused.
     """
-    return _render_edit(project, name, voice, _consent(allow_download), draft, start, end, None, copy)
+    return _render_edit(project, name, voice, _consent(allow_download, allow_online), draft, start, end, None, copy)
 
 
 @dataclass(frozen=True)
@@ -1048,7 +1067,8 @@ def _export_edit(project: str, name: str, voice: str | None, confirm: Callable[[
 
 
 @_tool
-def export_edit(project: str, name: str, voice: str | None = None, allow_download: bool = False) -> EditExportResult:
+def export_edit(project: str, name: str, voice: str | None = None, allow_download: bool = False,
+                allow_online: bool = False) -> EditExportResult:
     """Write an edit as an OpenTimelineIO timeline, out/<name>.otio, to see and adjust it in Kdenlive, DaVinci
     Resolve or another editor that reads OTIO. Footage, episodes and plain stills are clips of their own files;
     title cards, code-made frames, graded or otherwise changed pieces and every overlay are drawn into files in
@@ -1059,8 +1079,10 @@ def export_edit(project: str, name: str, voice: str | None = None, allow_downloa
         name: The edit's name.
         voice: engine:voice for the narration lines, instead of the project's.
         allow_download: Let the voice download its model; ask the user first.
+        allow_online: True only when the user has agreed that the narration text is sent to an online voice's service
+            (openai, elevenlabs, sarvam, gnani, edge); without it an online voice is refused.
     """
-    return _export_edit(project, name, voice, _consent(allow_download), None)
+    return _export_edit(project, name, voice, _consent(allow_download, allow_online), None)
 
 
 TOOLS = (new_project, brief_questions, write_brief, draft, render, check, contact_sheet, voices, prepare_voice,

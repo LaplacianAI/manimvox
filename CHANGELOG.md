@@ -4,6 +4,18 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Security
+
+These close the leads of a source-only security audit of the repository.
+
+- **Pinned agent tools no longer open media files outside the project.** `bound()` (what `json_tools(project)` and every framework adapter use) now confines the `path` and `files` arguments of `probe_media`, `transcribe_media`, `sync_media` and `new_edit`, as it already confined `output` and voice files. A file outside the project is refused with a message saying to copy it in first. Calling the plain functions in `manimvox.tools`, as the CLI does, is unchanged.
+- **Assets come only from public https hosts.** `manimvox assets add` and `fetch_asset` refuse loopback, link-local and private addresses, and now check every redirect too: a redirect to plain http or to an internal host is refused instead of followed and saved. The API's file link (Zenodo, Wikimedia Commons) is checked the same way.
+- **An online voice asks before the narration leaves the machine.** `render`, `edit render` and `edit export` with an online engine (openai, elevenlabs, sarvam, gnani, edge) ask first at a terminal; with no terminal they stop unless `--yes` (or `MANIMVOX_ASSUME_YES=1`) is given. The tools `render`, `render_edit` and `export_edit` take a new `allow_online` argument, separate from `allow_download`; a voice in `series.json` is checked the same way. Renders with online voices in scripts or CI now need `--yes`.
+- **Remote metadata and agent text cannot add lines to FACTS.md.** Zenodo creator names and DOIs, and a stated credit or URL, are collapsed to one line before they are written, and an asset's file name may not hold control characters. Before, a line break could add a forged entry such as `- [SOURCE] ...` to the file agents treat as their only source of claims.
+- **Media files cannot point manimvox at other files.** Footage, music, voice samples and downloaded media are opened through one helper that refuses playlists and stream descriptions (HLS `.m3u8`, ffconcat, DASH, SDP) and lets FFmpeg open local files only. A downloaded `.m3u8` could otherwise make FFmpeg decode a file anywhere on disk into a render. `load_mesh` reads only the formats it documents (`.glb`, `.gltf`, `.obj`, `.stl`, `.ply`), and `Cutaway` only single-file meshes.
+- **`manimvox skills install` pins the npm registry.** `npx` runs with `--registry=https://registry.npmjs.org/`, so a cloned repository's `.npmrc` cannot change where `skills@1.7.2` is fetched from.
+- **Releases publish only tags on `main`.** `release.yml` fails when the tagged commit is not reachable from `main`.
+
 ### Added
 
 - **GPU layers, phase 1 spike (experimental).** New `manimvox.gpu` package with the theme-to-uniform packing (every kit theme role as linear colour, calm, stroke, ground, background luminance and the safe stage), the fixed WGSL header a GPU shader gets, a native `wgpu` backend, a headless Chromium (WebGPU) backend, and the spike CLI `python -m manimvox.gpu.spike`, which renders a frame on each backend that works and reports timing and determinism. Optional extra `manimvox[gpu]` (`wgpu`, `playwright`); the base install never imports either. Chromium runs with its renderer sandbox on, except as root or with `MANIMVOX_CHROMIUM_NO_SANDBOX=1`, and the page can reach no URL but its own. No episode render uses a GPU layer yet and nothing is a public API. Part of [#77](https://github.com/LaplacianAI/manimvox/issues/77).

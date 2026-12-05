@@ -15,6 +15,8 @@ from .charts import SERIES_ROLES, _need, _theme
 from .clip import DEFAULT_WIDTH, Clip, SceneError
 from .model import from_pyvista
 
+MESH_SUFFIXES = (".vtk", ".vtu", ".vtp", ".stl", ".obj", ".ply")  # what the docs list for Cutaway
+
 AXES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 VIEW_ANGLE = 30.0  # VTK's default vertical angle; the camera keeps it, so a point can be projected without a plotter
 SIZE = (1280, 720)
@@ -75,6 +77,8 @@ class Cutaway:
             path = Path(source)
             if not path.is_file():
                 raise SceneError(f"cutaway: no mesh file at {path}")
+            if path.suffix.lower() not in MESH_SUFFIXES:  # single-file formats only: none points at other files
+                raise SceneError(f"cutaway: {path.name} is not a mesh format; use {', '.join(MESH_SUFFIXES)}")
             try:
                 source = pv.read(str(path))
             except Exception as e:  # VTK's readers raise several types

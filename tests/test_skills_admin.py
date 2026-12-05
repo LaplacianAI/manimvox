@@ -124,7 +124,7 @@ def test_remove_spares_foreign_skills(home, proj):
 
 def test_npx_command(tmp_path):
     cmd = sa.npx_command(["claude-code", "codex"], True, True, True, tmp_path)
-    assert cmd[:4] == ["npx", "--yes", sa.SKILLS_CLI, "add"] and str(tmp_path) in cmd
+    assert cmd[:5] == ["npx", "--yes", f"--registry={sa.NPM_REGISTRY}", sa.SKILLS_CLI, "add"] and str(tmp_path) in cmd
     for flag in ("-g", "--copy", "-y", "--skill"):
         assert flag in cmd
     assert cmd.count("-a") == 2
@@ -139,7 +139,8 @@ def test_cli_install_hands_off_to_npx(home, proj, monkeypatch, no_tty):
     monkeypatch.setattr(sa.subprocess, "run",
                         lambda cmd, **kw: seen.update(cmd=cmd, env=kw.get("env")) or subprocess.CompletedProcess(cmd, 0))
     assert main(["skills", "install", "--yes"]) == 0
-    assert seen["cmd"][:4] == ["/usr/bin/npx", "--yes", sa.SKILLS_CLI, "add"] and "-y" in seen["cmd"]
+    assert seen["cmd"][:5] == ["/usr/bin/npx", "--yes", f"--registry={sa.NPM_REGISTRY}", sa.SKILLS_CLI, "add"]
+    assert "-y" in seen["cmd"]
     assert seen["env"]["DISABLE_TELEMETRY"] == "1"
     assert seen["cmd"].count("-a") == 3  # claude-code, codex, cursor; never universal
 

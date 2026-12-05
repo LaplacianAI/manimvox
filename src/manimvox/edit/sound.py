@@ -8,6 +8,7 @@ from pathlib import Path
 import av
 import numpy as np
 
+from .._media import open_media
 from ..post.audio import RATE
 from ..voice.loudness import integrated_loudness, true_peak
 
@@ -20,7 +21,7 @@ def samples(seconds: float) -> int:
 
 def read_span(path: Path, start: float = 0.0, end: float | None = None) -> np.ndarray:
     """The sound of `path` from `start` to `end` seconds (None: its end); silence if it has none."""
-    with av.open(str(path)) as c:
+    with open_media(path) as c:
         if not c.streams.audio:
             return np.zeros((2, 0 if end is None else samples(end - start)), np.float32)
         s = c.streams.audio[0]
@@ -59,7 +60,7 @@ def envelope_db(path: Path, start: float = 0.0, end: float | None = None, hop: f
     step = max(1, round(hop * rate))
     out: list[float] = []
     rest = np.zeros(0, np.float32)
-    with av.open(str(path)) as c:
+    with open_media(path) as c:
         if not c.streams.audio:
             return np.zeros(0)
         s = c.streams.audio[0]
