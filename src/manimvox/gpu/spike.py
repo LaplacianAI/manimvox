@@ -39,30 +39,37 @@ def spike_layers() -> list[GpuLayer]:
 
 def block_layer(name: str, root=None) -> GpuLayer:
     """The layer of a registry GPU block: its block.wgsl, layer and uniforms (defaults for every value)."""
-    from ..blocks import get_block
+    from ..blocks import get_block, gpu_shader_file
 
     b = get_block(name, root)
     if b.kind != "gpu":
         raise ValueError(f"block {name!r} is not a GPU block (kind {b.kind!r})")
     data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
-    shader = (b.path / data.get("shader", "block.wgsl")).read_text(encoding="utf-8")
+    shader = gpu_shader_file(b.path, data).read_text(encoding="utf-8")
     return GpuLayer(shader, data["layer"], tuple(data.get("uniforms", ())), {}, seed=1)
 
 
-def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float = 4.0, backend: str = "wgpu",
-                 root=None) -> str:
-    """Render one frame of a GPU block to the PNG `out` and return the adapter's name. Raises BackendUnavailable."""
+def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float = 4.0,
+                 backends: list[str] | None = None, root=None) -> str:
+    """Render one frame of a GPU block to the PNG `out` on the first of `backends` that opens (default wgpu, then
+    chromium) and return its adapter's name. Raises BackendUnavailable naming why each one failed."""
     from PIL import Image
 
     layer = block_layer(name, root)
-    be = make_backends([backend])[0]
-    try:
-        adapter = be.open()
-        data = be.render([layer], ThemeUniform.from_theme(Theme.from_dict({})), size, time=time)
-    finally:
-        be.close()
-    Image.frombytes("RGBA", size, data).save(out)
-    return adapter
+    theme = ThemeUniform.from_theme(Theme.from_dict({}))
+    reasons = []
+    for be in make_backends(backends):
+        try:
+            adapter = be.open()
+            data = be.render([layer], theme, size, time=time)
+        except BackendUnavailable as e:
+            reasons.append(f"{be.name}: {e}")
+            continue
+        finally:
+            be.close()
+        Image.frombytes("RGBA", size, data).save(out)
+        return adapter
+    raise BackendUnavailable(f"no backend could render: {'; '.join(reasons)}")
 
 
 def make_backends(names: list[str] | None = None) -> list[Backend]:
@@ -133,20 +140,13 @@ def main(argv: list[str] | None = None) -> int:
     if bool(args.block) != bool(args.out):
         ap.error("--block and --out go together")
     if args.block:
-        reasons = []
-        for name in args.backend or ["wgpu", "chromium"]:  # the first backend that opens draws the frame
-            try:
-                adapter = render_block(args.block, args.out, size=args.size, time=args.time, backend=name)
-            except BackendUnavailable as e:
-                reasons.append(f"{name}: {e}")
-                continue
-            except ValueError as e:
-                print(f"error: {e}", file=sys.stderr)
-                return 1
-            print(f"wrote {args.out} (adapter {adapter})")
-            return 0
-        print(f"error: no backend could render: {'; '.join(reasons)}", file=sys.stderr)
-        return 1
+        try:
+            adapter = render_block(args.block, args.out, size=args.size, time=args.time, backends=args.backend)
+        except (ValueError, BackendUnavailable) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(f"wrote {args.out} (adapter {adapter})")
+        return 0
     results = [measure(b, warm=args.frames) for b in make_backends(args.backend)]
     usable = [r["backend"] for r in results if "unavailable" not in r]
     print(f"usable backends: {', '.join(usable) or 'none'}")

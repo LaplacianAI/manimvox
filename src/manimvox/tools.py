@@ -412,6 +412,7 @@ class BlockInfo:
     tags: list[str]
     import_line: str  # the line an episode uses after add_block
     source: str  # the registry folder the block was read from
+    kind: str = "manim"  # "gpu": an experimental WGSL layer that add_block cannot copy yet
 
 
 @dataclass(frozen=True)
@@ -490,7 +491,8 @@ def _roots(root: str | None) -> list[Path]:
 
 @_tool
 def list_blocks(root: str | None = None) -> BlocksResult:
-    """List the blocks: ready-made charts and diagrams that add_block copies into a project.
+    """List the blocks: ready-made charts and diagrams that add_block copies into a project. A block whose kind is
+    "gpu" is an experimental shader layer that add_block cannot copy yet.
 
     Args:
         root: A registry folder of your own to read instead of the bundled one, or several joined by the path
@@ -499,7 +501,7 @@ def list_blocks(root: str | None = None) -> BlocksResult:
     """
     from .blocks import all_blocks_multi
 
-    return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source))
+    return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind)
                                for b in all_blocks_multi(_roots(root))])
 
 

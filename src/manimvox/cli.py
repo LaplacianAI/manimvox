@@ -180,7 +180,8 @@ def _cmd_add(args) -> int:
     roots = registry_roots(args.root)  # --root, else MANIMVOX_BLOCKS, else the bundled registry (the tools skip the variable)
     if args.list or not args.names:
         for b in all_blocks_multi(roots):
-            print(f"{b.name:<18} {b.description}  [{', '.join(b.tags)}]  (from {b.source})")
+            gpu = "  GPU block, experimental: add cannot copy it yet" if b.kind == "gpu" else ""
+            print(f"{b.name:<18} {b.description}  [{', '.join(b.tags)}]  (from {b.source}){gpu}")
         if not args.list:
             print("add one: manimvox add <block>")
         return 0

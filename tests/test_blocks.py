@@ -730,6 +730,55 @@ def test_a_gpu_block_is_listed_but_not_added(tmp_path):
     assert not (tmp_path / "blocks").exists()
 
 
+def test_gpu_preview_needs_a_backend_to_write_and_says_it_skipped_a_check(tmp_path, monkeypatch, capsys):
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+    from manimvox.gpu.backend import BackendUnavailable
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+
+    def none(*a, **k):
+        raise BackendUnavailable("no backend could render: wgpu: no adapter")
+
+    monkeypatch.setattr(spike, "render_block", none)
+    assert _main(["preview", "--write", "nebula-bg", "--root", str(reg)]) == 1
+    assert "cannot write (GPU block, no backend could render" in capsys.readouterr().out
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 0
+    assert "skipped (GPU block, no backend could render" in capsys.readouterr().out
+
+
+def test_gpu_preview_compares_with_the_tolerance(tmp_path, monkeypatch, capsys):
+    from PIL import Image
+
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+    Image.new("RGB", (854, 480), "black").save(reg / "nebula-bg" / "preview.png")
+    colour = ["black"]
+
+    def draw(name, out, size, root):
+        Image.new("RGBA", size, colour[0]).save(out)
+        return "fake"
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 0
+    assert "nebula-bg: ok" in capsys.readouterr().out
+    colour[0] = "white"
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1
+    assert "nebula-bg: DIFFERS" in capsys.readouterr().out
+
+
+def test_add_list_marks_a_gpu_block(capsys):
+    from manimvox.cli import main
+
+    assert main(["add", "--list"]) == 0
+    line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("nebula-bg"))
+    assert "GPU block, experimental: add cannot copy it yet" in line
+
+
 def test_an_unknown_block_kind_is_refused(tmp_path):
     d = tmp_path / "venn"
     shutil.copytree(REG / "venn", d)

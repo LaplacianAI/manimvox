@@ -19,7 +19,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .blocks import PREVIEW_SIZE, PREVIEW_TOLERANCE, read_block
+from .blocks import PREVIEW_SIZE, PREVIEW_TOLERANCE, gpu_shader_file, read_block
 
 BASE_IMPORTS = frozenset(sys.stdlib_module_names) | {"numpy"}  # what every project has
 ALLOWED_IMPORTS = BASE_IMPORTS  # plus `from manimvox.kit import ...`
@@ -243,9 +243,10 @@ def _check_gpu_json(d: Path) -> list[Finding]:
     out = []
     if data.get("layer") not in LAYERS:
         out.append(Finding(label, ERROR, f"block.json: layer must be one of {', '.join(LAYERS)}"))
-    shader = data.get("shader", "block.wgsl")
-    if not isinstance(shader, str) or Path(shader).name != shader or not (Path(d) / shader).is_file():
-        out.append(Finding(label, ERROR, f"block.json: shader {shader!r} is not a file in the block folder"))
+    try:
+        gpu_shader_file(d, data)
+    except ValueError as e:
+        out.append(Finding(label, ERROR, str(e)))
     uniforms = data.get("uniforms", [])
     try:
         if not isinstance(uniforms, list) or not all(isinstance(u, dict) for u in uniforms):

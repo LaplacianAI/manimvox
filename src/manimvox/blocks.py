@@ -129,6 +129,14 @@ def all_blocks(root: Path | None = None) -> list[Block]:
     return [read_block(d) for d in sorted(root.iterdir()) if (d / "block.json").is_file()]
 
 
+def gpu_shader_file(folder: Path, data: dict) -> Path:
+    """The shader a GPU block's block.json names: one file in the block folder, never a path out of it."""
+    name = data.get("shader", "block.wgsl")
+    if not isinstance(name, str) or Path(name).name != name or not (Path(folder) / name).is_file():
+        raise ValueError(f"block.json: shader {name!r} is not a file in the block folder")
+    return Path(folder) / name
+
+
 def get_block(name: str, root: Path | None = None) -> Block:
     for b in all_blocks(root):
         if b.name == name:
@@ -266,6 +274,33 @@ def write_docs(docs: Path, root: Path | None = None) -> list[Block]:
     return blocks
 
 
+def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
+    """Write or compare a GPU block's preview, drawn on the first GPU backend that opens; returns 1 on a problem.
+    With no backend, --write fails and --check says it skipped, never that the preview matches."""
+    from PIL import Image
+
+    from .gpu.backend import BackendUnavailable
+    from .gpu.spike import render_block
+
+    png = b.path / "preview.png"
+    out = png if write else tmp / f"{b.name}.png"
+    try:
+        adapter = render_block(b.name, out, size=PREVIEW_SIZE, root=b.path.parent)
+    except BackendUnavailable as e:
+        print(f"{b.name}: {'cannot write' if write else 'skipped'} (GPU block, {e})")
+        return int(write)
+    if write:
+        print(f"{b.name}: wrote {png} (adapter {adapter})")
+        return 0
+    d = 1.0
+    if png.is_file():
+        with Image.open(png) as want, Image.open(out) as got:
+            d = difference(got, want)
+    ok = d <= PREVIEW_TOLERANCE
+    print(f"{b.name}: {'ok' if ok else 'DIFFERS'} (difference {d:.3f}, adapter {adapter})")
+    return int(not ok)
+
+
 def _main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="python -m manimvox.blocks")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -288,8 +323,8 @@ def _main(argv: list[str]) -> int:
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         for b in blocks:
-            if b.kind == "gpu":  # no demo.py yet: `python -m manimvox.gpu.spike --block NAME --out FILE` draws one
-                print(f"{b.name}: skipped (GPU block)")
+            if b.kind == "gpu":
+                bad += _gpu_preview(b, a.write, Path(tmp))
                 continue
             mp4, findings = render_demo(b, Path(tmp))
             for x in findings:
