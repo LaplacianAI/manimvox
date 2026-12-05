@@ -37,6 +37,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# experimental (issue #77): GPU layers. wgpu is the native backend, playwright drives headless Chromium as the fallback
+gpu = ["wgpu>=0.33", "playwright>=1.49"]
 kokoro = ["kokoro-onnx>=0.4,<0.7"]
 piper = ["piper-tts>=1.8,<2"]
 edge = ["edge-tts>=7,<8"]
@@ -93,6 +95,7 @@ markers = [
   "slow: renders video with Manim (seconds to a minute)",
   "kokoro: needs the kokoro extra and its model files on disk",
   "piper: needs the piper extra and network or a downloaded voice",
+  "gpu: needs the gpu extra and a WebGPU adapter (a software one such as lavapipe is enough); skips when none is found",
 ]
 addopts = "-m 'not kokoro and not piper'"
 

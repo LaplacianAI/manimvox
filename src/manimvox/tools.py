@@ -412,6 +412,7 @@ class BlockInfo:
     tags: list[str]
     import_line: str  # the line an episode uses after add_block
     source: str  # the registry folder the block was read from
+    kind: str = "manim"  # "gpu": an experimental WGSL layer that add_block cannot copy yet
 
 
 @dataclass(frozen=True)
@@ -490,7 +491,8 @@ def _roots(root: str | None) -> list[Path]:
 
 @_tool
 def list_blocks(root: str | None = None) -> BlocksResult:
-    """List the blocks: ready-made charts and diagrams that add_block copies into a project.
+    """List the blocks: ready-made charts and diagrams that add_block copies into a project. A block whose kind is
+    "gpu" is an experimental shader layer that add_block cannot copy yet.
 
     Args:
         root: A registry folder of your own to read instead of the bundled one, or several joined by the path
@@ -499,7 +501,7 @@ def list_blocks(root: str | None = None) -> BlocksResult:
     """
     from .blocks import all_blocks_multi
 
-    return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source))
+    return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind)
                                for b in all_blocks_multi(_roots(root))])
 
 
@@ -507,6 +509,9 @@ def _add_blocks(project: str, names: list[str], force: bool, hint: str, roots: l
     from .blocks import blocks_path, get_block_multi, install_block
 
     blocks = [get_block_multi(n, roots or [blocks_path()]) for n in names]  # every name checked before anything is copied
+    gpu = [b.name for b in blocks if b.kind == "gpu"]
+    if gpu:  # refused for every name up front, so nothing is copied when any one is a GPU block
+        raise ValueError(f"{', '.join(gpu)}: a GPU block (experimental); `add` cannot copy its shader yet")
     pr = _open(project)
     if not force:
         clash = [b.name for b in blocks if (pr.root / "blocks" / f"{b.module}.py").exists()]

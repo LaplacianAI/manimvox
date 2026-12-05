@@ -173,6 +173,7 @@ def test_list_blocks():
     r = tools.list_blocks()
     by = {b.name: b for b in r.blocks}
     assert r.ok and by["bug-grid"].import_line == "from blocks.bug_grid import bug_grid, light"
+    assert by["nebula-bg"].kind == "gpu" and by["bug-grid"].kind == "manim"
 
 
 def _registry(tmp_path, name):

@@ -18,6 +18,7 @@ from pathlib import Path
 from . import __version__
 
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+KINDS = ("manim", "gpu")
 PREVIEW_SIZE = (854, 480)
 PREVIEW_TOLERANCE = 0.08  # mean difference of 64×36 grey thumbnails, 0–1: fonts differ a little between systems
 INIT = '"""Blocks copied in by `manimvox add`. They belong to this project now: edit them freely."""\n'
@@ -33,6 +34,7 @@ class Block:
     helpers: tuple[str, ...]
     returns: str
     path: Path
+    kind: str = "manim"  # "manim" (a drawing, the default) or "gpu" (a WGSL layer, experimental; issue #77)
 
     @property
     def module(self) -> str:
@@ -115,13 +117,24 @@ def read_block(d: Path) -> Block:
     if not all(isinstance(t, str) for t in tags) or not (isinstance(helpers, list)
                                                          and all(isinstance(h, str) for h in helpers)):
         raise ValueError(f"{f}: tags and helpers must be lists of strings")
+    kind = data.get("kind", "manim")
+    if kind not in KINDS:
+        raise ValueError(f"{f}: 'kind' must be one of {', '.join(KINDS)}, got {kind!r}")
     return Block(name, need("function", str), need("description", str), tuple(tags), tuple(params),
-                 tuple(helpers), need("returns", str), f.parent)
+                 tuple(helpers), need("returns", str), f.parent, kind)
 
 
 def all_blocks(root: Path | None = None) -> list[Block]:
     root = Path(root) if root else blocks_path()
     return [read_block(d) for d in sorted(root.iterdir()) if (d / "block.json").is_file()]
+
+
+def gpu_shader_file(folder: Path, data: dict) -> Path:
+    """The shader a GPU block's block.json names: one file in the block folder, never a path out of it."""
+    name = data.get("shader", "block.wgsl")
+    if not isinstance(name, str) or Path(name).name != name or not (Path(folder) / name).is_file():
+        raise ValueError(f"block.json: shader {name!r} is not a file in the block folder")
+    return Path(folder) / name
 
 
 def get_block(name: str, root: Path | None = None) -> Block:
@@ -170,6 +183,8 @@ def _where(project_root: Path, source: Path) -> str:
 
 def install_block(project_root: Path, b: Block, force: bool = False) -> Path:
     """Copy the block `b` to <project>/blocks/<module>.py; the header says where it came from if not the bundled registry."""
+    if b.kind == "gpu":
+        raise ValueError(f"block {b.name!r} is a GPU block (experimental): `add` cannot copy its shader yet")
     d = Path(project_root) / "blocks"
     dest = d / f"{b.module}.py"
     if dest.exists() and not force:
@@ -235,8 +250,12 @@ def gallery_markdown(blocks: list[Block], images: str) -> str:
     out = []
     for b in blocks:
         rows = "\n".join(f"| `{p['name']}` | {p['description']} |" for p in b.parameters)
-        out.append(f"### `{b.name}`\n\n![{b.name}]({images}/{b.name}.png)\n\n{b.description}\n\n"
-                   f"```bash\nmanimvox add {b.name}\n```\n\n```python\n{b.import_line}\n```\n\n"
+        gpu = b.kind == "gpu"
+        image = f"![{b.name}]({images}/{b.name}.png)\n\n" if (b.path / "preview.png").is_file() or not gpu else ""
+        # a GPU block cannot be added yet, so it has no import to show either
+        how = ("GPU block (experimental): a WGSL shader layer; `manimvox add` does not copy it yet."
+               if gpu else f"```bash\nmanimvox add {b.name}\n```\n\n```python\n{b.import_line}\n```")
+        out.append(f"### `{b.name}`\n\n{image}{b.description}\n\n{how}\n\n"
                    f"| Parameter | What it is |\n|---|---|\n{rows}\n\n**Returns:** {b.returns}\n")
     return "\n".join(out)
 
@@ -249,9 +268,37 @@ def write_docs(docs: Path, root: Path | None = None) -> list[Block]:
     img = Path(docs) / "assets" / "blocks"
     img.mkdir(parents=True, exist_ok=True)
     for b in blocks:
-        shutil.copyfile(b.path / "preview.png", img / f"{b.name}.png")
+        if (b.path / "preview.png").is_file() or b.kind != "gpu":  # a GPU block may have no preview yet
+            shutil.copyfile(b.path / "preview.png", img / f"{b.name}.png")
     (Path(docs) / "blocks-gallery.md").write_text(gallery_markdown(blocks, "assets/blocks"), encoding="utf-8")
     return blocks
+
+
+def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
+    """Write or compare a GPU block's preview, drawn on the first GPU backend that opens; returns 1 on a problem.
+    With no backend, --write fails and --check says it skipped, never that the preview matches."""
+    from PIL import Image
+
+    from .gpu.backend import BackendUnavailable
+    from .gpu.spike import render_block
+
+    png = b.path / "preview.png"
+    out = png if write else tmp / f"{b.name}.png"
+    try:
+        adapter = render_block(b.name, out, size=PREVIEW_SIZE, root=b.path.parent)
+    except BackendUnavailable as e:
+        print(f"{b.name}: {'cannot write' if write else 'skipped'} (GPU block, {e})")
+        return int(write)
+    if write:
+        print(f"{b.name}: wrote {png} (adapter {adapter})")
+        return 0
+    d = 1.0
+    if png.is_file():
+        with Image.open(png) as want, Image.open(out) as got:
+            d = difference(got, want)
+    ok = d <= PREVIEW_TOLERANCE
+    print(f"{b.name}: {'ok' if ok else 'DIFFERS'} (difference {d:.3f}, adapter {adapter})")
+    return int(not ok)
 
 
 def _main(argv: list[str]) -> int:
@@ -276,6 +323,9 @@ def _main(argv: list[str]) -> int:
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         for b in blocks:
+            if b.kind == "gpu":
+                bad += _gpu_preview(b, a.write, Path(tmp))
+                continue
             mp4, findings = render_demo(b, Path(tmp))
             for x in findings:
                 print(f"{b.name}: {x}")

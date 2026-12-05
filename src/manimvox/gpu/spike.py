@@ -1,0 +1,171 @@
+"""EXPERIMENTAL spike runner (issue #77): `python -m manimvox.gpu.spike`.
+
+Renders one 1280x720 frame on every backend that works here and prints which backends are usable, the adapter, the
+cold and warm time per frame, and whether two renders of the same frame are byte-identical. A backend that cannot run
+is reported with its reason; that is not a failure. Chromium is started and stopped one backend at a time.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+
+from ..kit.theme import Theme
+from .backend import Backend, BackendUnavailable, GpuLayer
+from .chromium_backend import ChromiumBackend
+from .theme import ThemeUniform
+from .wgpu_backend import WgpuBackend
+
+SIZE = (1280, 720)
+WARM_FRAMES = 5
+
+SHADER = """\
+fn shade(uv: vec2<f32>) -> vec4<f32> {
+  let p = uv * vec2<f32>(frame.res.x / frame.res.y, 1.0) * 3.0;
+  let w = 0.5 + 0.5 * sin(p.x * 2.0 + frame.time) * cos(p.y * 2.0 - frame.time * 0.5);
+  let col = mix(theme.bg.rgb, params.tint.rgb, w * params.amount);
+  return vec4<f32>(col, 1.0);
+}
+"""
+
+UNIFORMS = ({"name": "amount", "type": "f32", "default": 0.6}, {"name": "tint", "type": "role", "default": "accent"})
+
+
+def spike_layers() -> list[GpuLayer]:
+    return [GpuLayer(SHADER, "under", UNIFORMS, {}, seed=1)]
+
+
+def block_layer(name: str, root=None) -> GpuLayer:
+    """The layer of a registry GPU block: its block.wgsl, layer and uniforms (defaults for every value)."""
+    from ..blocks import get_block, gpu_shader_file
+
+    b = get_block(name, root)
+    if b.kind != "gpu":
+        raise ValueError(f"block {name!r} is not a GPU block (kind {b.kind!r})")
+    data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
+    shader = gpu_shader_file(b.path, data).read_text(encoding="utf-8")
+    return GpuLayer(shader, data["layer"], tuple(data.get("uniforms", ())), {}, seed=1)
+
+
+def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float = 4.0,
+                 backends: list[str] | None = None, root=None) -> str:
+    """Render one frame of a GPU block to the PNG `out` on the first of `backends` that opens (default wgpu, then
+    chromium) and return its adapter's name. Raises BackendUnavailable naming why each one failed."""
+    from PIL import Image
+
+    layer = block_layer(name, root)
+    theme = ThemeUniform.from_theme(Theme.from_dict({}))
+    reasons = []
+    for be in make_backends(backends):
+        try:
+            adapter = be.open()
+            data = be.render([layer], theme, size, time=time)
+        except BackendUnavailable as e:
+            reasons.append(f"{be.name}: {e}")
+            continue
+        finally:
+            be.close()
+        Image.frombytes("RGBA", size, data).save(out)
+        return adapter
+    raise BackendUnavailable(f"no backend could render: {'; '.join(reasons)}")
+
+
+def make_backends(names: list[str] | None = None) -> list[Backend]:
+    table = {"wgpu": WgpuBackend, "chromium": ChromiumBackend}
+    chosen = names or list(table)
+    unknown = [n for n in chosen if n not in table]
+    if unknown:
+        raise ValueError(f"unknown backend(s) {', '.join(unknown)}; choose from {', '.join(table)}")
+    return [table[n]() for n in chosen]
+
+
+def measure(backend: Backend, size: tuple[int, int] = SIZE, warm: int = WARM_FRAMES) -> dict:
+    """Open, render once cold, `warm` more times, then once more for the identity check. Always closes."""
+    theme = ThemeUniform.from_theme(Theme.from_dict({}))
+    layers = spike_layers()
+    out: dict = {"backend": backend.name}
+    try:
+        t0 = time.perf_counter()
+        out["adapter"] = backend.open()
+        out["open_ms"] = (time.perf_counter() - t0) * 1000
+        t0 = time.perf_counter()
+        first = backend.render(layers, theme, size, time=1.0)
+        out["cold_ms"] = (time.perf_counter() - t0) * 1000
+        laps = []
+        for _ in range(warm):
+            t0 = time.perf_counter()
+            again = backend.render(layers, theme, size, time=1.0)
+            laps.append((time.perf_counter() - t0) * 1000)
+        out["warm_ms"] = sum(laps) / len(laps)
+        out["warm_min_ms"] = min(laps)
+        out["identical"] = first == again
+        out["sha256"] = hashlib.sha256(first).hexdigest()[:16]
+        out["bytes"] = len(first)
+        out["frame"] = first
+    except BackendUnavailable as e:
+        out["unavailable"] = str(e)
+    finally:
+        backend.close()
+    return out
+
+
+def _positive(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {n}")
+    return n
+
+
+def _size(text: str) -> tuple[int, int]:
+    try:
+        w, h = (int(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected WIDTHxHEIGHT such as 854x480, not {text!r}") from None
+    if w < 1 or h < 1:
+        raise argparse.ArgumentTypeError(f"width and height must be at least 1, not {text!r}")
+    return w, h
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m manimvox.gpu.spike", description=__doc__.splitlines()[0])
+    ap.add_argument("--backend", action="append", choices=["wgpu", "chromium"], help="only this backend (repeatable)")
+    ap.add_argument("--frames", type=_positive, default=WARM_FRAMES, help="warm frames to time (default 5)")
+    ap.add_argument("--block", help="render one frame of this registry GPU block (needs --out) instead of measuring")
+    ap.add_argument("--out", help="the PNG file for --block")
+    ap.add_argument("--size", type=_size, default=(854, 480), help="the --block frame as WIDTHxHEIGHT (default 854x480)")
+    ap.add_argument("--time", type=float, default=4.0, help="the time in seconds of the --block frame (default 4)")
+    args = ap.parse_args(argv)
+    if bool(args.block) != bool(args.out):
+        ap.error("--block and --out go together")
+    if args.block:
+        try:
+            adapter = render_block(args.block, args.out, size=args.size, time=args.time, backends=args.backend)
+        except (ValueError, BackendUnavailable) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(f"wrote {args.out} (adapter {adapter})")
+        return 0
+    results = [measure(b, warm=args.frames) for b in make_backends(args.backend)]
+    usable = [r["backend"] for r in results if "unavailable" not in r]
+    print(f"usable backends: {', '.join(usable) or 'none'}")
+    for r in results:
+        if "unavailable" in r:
+            print(f"{r['backend']}: unavailable: {r['unavailable']}")
+            continue
+        print(f"{r['backend']}: adapter {r['adapter']}")
+        print(f"  open {r['open_ms']:.0f} ms, cold frame {r['cold_ms']:.0f} ms, "
+              f"warm frame {r['warm_ms']:.1f} ms mean / {r['warm_min_ms']:.1f} ms min over {args.frames}")
+        print(f"  {SIZE[0]}x{SIZE[1]}, {r['bytes']} bytes, sha256 {r['sha256']}, "
+              f"two renders byte-identical: {'yes' if r['identical'] else 'NO'}")
+    frames = {r["backend"]: r["frame"] for r in results if "frame" in r}
+    if len(frames) == 2:
+        a, b = frames.values()
+        diff = max(abs(x - y) for x, y in zip(a[::97], b[::97], strict=True))
+        print(f"wgpu vs chromium: {'byte-identical' if a == b else f'differ (max sampled channel delta {diff})'}")
+    return 0 if usable else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

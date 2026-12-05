@@ -44,3 +44,11 @@ def test_a_broken_block_json_fails_the_listing_naming_the_file_unless_the_block_
     assert str(broken) in str(e.value)
     assert main(["add", "--list", "--root", str(b)]) == 1
     assert str(broken) in capsys.readouterr().err
+
+
+def test_add_refuses_a_gpu_block_before_copying_any_block(tmp_path, monkeypatch, capsys):
+    d = _project(tmp_path, monkeypatch)
+    assert main(["add", "venn", "nebula-bg"]) == 1
+    assert "GPU block" in capsys.readouterr().err
+    assert not (d / "blocks" / "venn.py").exists()
+    assert not (d / "blocks").exists()

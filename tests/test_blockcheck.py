@@ -583,3 +583,48 @@ def test_render_does_not_run_for_a_block_that_failed_a_check(tmp_path):
 
 def test_render_is_ignored_for_a_single_block_folder(tmp_path):
     assert blockcheck.check_path(make_block(tmp_path, registry=True), render=True).rendered is False
+
+
+# ---------------------------------------------------------------- GPU blocks (experimental, issue #77)
+
+def copy_nebula(tmp_path):
+    reg = tmp_path / "reg"
+    reg.mkdir()
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg", ignore=shutil.ignore_patterns("__pycache__"))
+    return reg
+
+
+def test_the_gpu_block_passes_static_and_dynamic_checks():
+    d = REG / "nebula-bg"
+    assert [f.line() for f in blockcheck.check_static(d, registry=True) if f.level == blockcheck.ERROR] == []
+    assert [f.line() for f in blockcheck.check_dynamic(d) if f.level == blockcheck.ERROR] == []
+
+
+def test_a_gpu_block_needs_its_shader(tmp_path):
+    reg = copy_nebula(tmp_path)
+    (reg / "nebula-bg" / "block.wgsl").unlink()
+    msgs = [f.message for f in blockcheck.check_static(reg / "nebula-bg", registry=True) if f.level == blockcheck.ERROR]
+    assert "block.wgsl is missing" in msgs and any("shader 'block.wgsl' is not a file" in m for m in msgs)
+
+
+def test_a_gpu_block_needs_a_layer_and_valid_uniforms(tmp_path):
+    reg = copy_nebula(tmp_path)
+    f = reg / "nebula-bg" / "block.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    data["layer"] = "middle"
+    data["uniforms"] = [{"name": "Bad", "type": "f32"}]
+    f.write_text(json.dumps(data), encoding="utf-8")
+    msgs = [x.message for x in blockcheck.check_static(reg / "nebula-bg", registry=True) if x.level == blockcheck.ERROR]
+    assert any("layer must be one of" in m for m in msgs) and any("uniform name" in m for m in msgs)
+
+
+def test_a_gpu_block_refuses_an_extra_file(tmp_path):
+    reg = copy_nebula(tmp_path)
+    (reg / "nebula-bg" / "notes.txt").write_text("x", encoding="utf-8")
+    msgs = [f.message for f in blockcheck.check_static(reg / "nebula-bg", registry=True) if f.level == blockcheck.ERROR]
+    assert any("unexpected file notes.txt" in m for m in msgs)
+
+
+def test_render_check_skips_a_gpu_block_with_a_note(tmp_path):
+    found = blockcheck.check_render(REG / "nebula-bg", tmp_path)
+    assert [f.level for f in found] == [blockcheck.NOTE] and "GPU block" in found[0].message
