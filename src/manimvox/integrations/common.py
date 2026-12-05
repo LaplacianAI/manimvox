@@ -59,7 +59,7 @@ def json_tool(fn: Callable) -> Callable[..., str]:
 
 
 PINNED = ("project", "directory")  # the folder argument: `directory` for new_project, `project` for the rest
-NO_PROJECT_YET = {"new_project"}  # the only tool that may run before series.json exists
+NO_PROJECT_YET = {"new_project", "list_blocks"}  # tools that may run before series.json exists
 PATH_SUFFIXES = (".wav", ".onnx")
 
 

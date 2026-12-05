@@ -500,11 +500,17 @@ def list_blocks(root: str | None = None, project: str | None = None) -> BlocksRe
             separator (":" on Linux and macOS, ";" on Windows), the first one winning when a name repeats. Each
             block says which folder it came from. Only name a folder you trust: its blocks are plain Python.
         project: The project folder, or any folder inside it, whose series.json may turn on experimental features.
+            A folder with no project yet is fine: then only MANIMVOX_EXPERIMENTAL counts.
     """
     from .blocks import all_blocks_multi
     from .experimental import enabled
+    from .project import ProjectError, find_project
 
-    gpu = enabled("gpu", _open(project).root if project else None)
+    try:
+        root = find_project(Path(project).expanduser()) if project else None
+    except ProjectError:
+        root = None  # blocks are listed before a project exists
+    gpu = enabled("gpu", root)
     return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind)
                                for b in all_blocks_multi(_roots(root)) if gpu or b.kind != "gpu"])
 

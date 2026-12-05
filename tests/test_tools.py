@@ -179,6 +179,12 @@ def test_list_blocks(monkeypatch):
     assert {b.name: b for b in tools.list_blocks().blocks}["nebula-bg"].kind == "gpu"
 
 
+def test_list_blocks_works_in_a_folder_with_no_project_yet(tmp_path, monkeypatch):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    r = tools.list_blocks(project=str(tmp_path))
+    assert r.ok and "venn" in {b.name for b in r.blocks} and "nebula-bg" not in {b.name for b in r.blocks}
+
+
 def test_list_blocks_shows_gpu_blocks_when_the_project_turns_the_feature_on(project, monkeypatch):
     monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     assert "nebula-bg" not in {b.name for b in tools.list_blocks(project=str(project)).blocks}
