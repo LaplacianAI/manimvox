@@ -175,11 +175,15 @@ def _cmd_join(args) -> int:
 
 def _cmd_add(args) -> int:
     from .blocks import all_blocks_multi, registry_roots
+    from .experimental import enabled, here
     from .tools import _add_blocks
 
     roots = registry_roots(args.root)  # --root, else MANIMVOX_BLOCKS, else the bundled registry (the tools skip the variable)
     if args.list or not args.names:
+        gpu_on = enabled("gpu", here())  # GPU blocks are listed only while the experimental feature is on
         for b in all_blocks_multi(roots):
+            if b.kind == "gpu" and not gpu_on:
+                continue
             gpu = "  GPU block, experimental: add cannot copy it yet" if b.kind == "gpu" else ""
             print(f"{b.name:<18} {b.description}  [{', '.join(b.tags)}]  (from {b.source}){gpu}")
         if not args.list:
@@ -188,6 +192,21 @@ def _cmd_add(args) -> int:
     for b in _add_blocks(str(Path.cwd()), args.names, args.force, "pass --force to replace them", roots).added:
         print(f"added {b.name}: {b.path} (from {b.source})")
         print(f"  in an episode: {b.import_line}")
+    return 0
+
+
+def _cmd_experimental(args) -> int:
+    from .tools import experimental
+
+    if args.action in ("on", "off") and not args.name:
+        print(f"error: manimvox experimental {args.action} needs a feature name", file=sys.stderr)
+        return 2
+    r = experimental(str(Path.cwd()), args.name, args.action == "on" if args.action else None)
+    for f in r.features:
+        state = f"on ({f.where})" if f.on else "off"
+        print(f"{f.name:<8} {state:<36} {f.description}")
+    for n in r.unknown:
+        print(f"{n:<8} {'unknown, ignored':<36} not an experimental feature (any more); remove it from series.json")
     return 0
 
 
@@ -515,6 +534,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=_cmd_voices)
 
     yes = {"action": "store_true", "default": argparse.SUPPRESS, "help": "answer yes to confirmations"}
+    s = p._sub.add_parser("experimental", help="list experimental features, or turn one on or off for this project")
+    s.add_argument("action", nargs="?", choices=["on", "off"], help="on or off (leave out to list)")
+    s.add_argument("name", nargs="?", help="the feature, such as gpu")
+    s.set_defaults(func=_cmd_experimental)
+
     s = p._sub.add_parser("assets", help="fetch a model, scan, dataset or image into research/, with its licence")
     sub = s.add_subparsers(dest="action", metavar="<action>", required=True)
     a = sub.add_parser("add", help="download a file after asking, and record its source, licence and credit")
