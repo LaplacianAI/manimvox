@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from ..confirm import ONLINE_QUESTION  # re-exported: how every online-voice question starts
+
 DEFAULT_VOICE = "kokoro:af_heart"
 
 
@@ -37,6 +39,22 @@ class EngineNotInstalled(VoiceError):
 
 class UnknownEngine(VoiceError):
     pass
+
+
+class OnlineNotAllowed(VoiceError):
+    """An online voice would send the narration text to its service, and nobody agreed to that."""
+
+    def __init__(self, spec: VoiceSpec, service: str):
+        super().__init__(f"narration not sent: {spec} sends the narration text to {service}; ask the user, then "
+                         "rerun with --yes (or set MANIMVOX_ALLOW_ONLINE=1), or choose an offline voice such as "
+                         "kokoro:af_heart")
+        self.spec, self.service = spec, service
+
+
+def agree_online(engine: VoiceEngine, spec: VoiceSpec, confirm) -> None:
+    """Go on only when nothing leaves the machine, or the user agreed to send the narration text to the service."""
+    if engine.online and not confirm(f"{ONLINE_QUESTION} {engine.online} ({spec})?"):
+        raise OnlineNotAllowed(spec, engine.online)
 
 
 @dataclass(frozen=True)

@@ -61,6 +61,7 @@ def json_tool(fn: Callable) -> Callable[..., str]:
 PINNED = ("project", "directory")  # the folder argument: `directory` for new_project, `project` for the rest
 NO_PROJECT_YET = {"new_project"}  # the only tool that may run before series.json exists
 PATH_SUFFIXES = (".wav", ".onnx")
+MEDIA_PATHS = ("path", "files")  # the media tools' file arguments, confined like `output`
 
 
 def _confined(ref: str, root: Path) -> Path | None:
@@ -92,10 +93,12 @@ def bound(fn: Callable, root: str | Path) -> Callable:
     """fn pinned to one folder: its `project` (or new_project's `directory`) is removed and always set to root.
 
     What is confined: the folder argument (a model cannot name another folder or create a project elsewhere), the
-    file tools' paths, join's output, and voice file paths (xtts clone=, piper .onnx), which must resolve inside
-    root. A tool that takes a project, other than new_project, needs root itself to hold series.json, so a folder
-    inside another project cannot reach that project. A refusal is a ToolError, or an "error: ..." string from a
-    function that returns text.
+    file tools' paths, join's output, the media tools' `path` and `files` (probe, transcribe, sync, new_edit), and
+    voice file paths (xtts clone=, piper .onnx), which must resolve inside root. Symbolic links are followed before
+    the check, so a link inside the project to footage kept elsewhere is refused too: copy the file in, or pin the
+    tools to a folder that holds it. A tool that takes a project, other than new_project, needs root itself to hold
+    series.json, so a folder inside another project cannot reach that project. A refusal is a ToolError, or an
+    "error: ..." string from a function that returns text.
 
     What is not confined: paths written inside series.json (episode files, post.music, voice) and the episode Python that
     render and draft run. That is the project's own content, and it runs with the user's permissions.
@@ -122,6 +125,15 @@ def bound(fn: Callable, root: str | Path) -> Callable:
             if out is None:
                 return refuse(f"the output must be inside the project folder {root}")
             given["output"] = str(out)  # the checked path, so the tool cannot read it any other way
+        for name in MEDIA_PATHS:  # media files a tool opens or records: only from inside the project
+            value = given.get(name)
+            refs = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+            checked = [_confined(r, root) if isinstance(r, str) else None for r in refs]
+            if any(c is None for c in checked):
+                bad = next(r for r, c in zip(refs, checked, strict=True) if c is None)
+                return refuse(f"{bad!r} is outside the project folder {root}: copy the file into the project first")
+            if refs:
+                given[name] = str(checked[0]) if isinstance(value, str) else [str(c) for c in checked]
         if given.get("voice"):
             try:
                 ref = _voice_path(given["voice"])

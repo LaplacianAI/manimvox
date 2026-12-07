@@ -86,7 +86,7 @@ def test_a_turn_is_measured(project):
 def test_the_measurement_is_cached(project, monkeypatch):
     path = shaky(project / "footage" / "shake.mp4", jitter(10))
     first = stab.measure(project, path, 0, 1)
-    monkeypatch.setattr(stab.av, "open", lambda *a, **k: pytest.fail("measured again"))
+    monkeypatch.setattr(stab, "open_media", lambda *a, **k: pytest.fail("measured again"))
     again = stab.measure(project, path, 0, 1)
     assert np.allclose(first.x, again.x, atol=1e-6) and np.allclose(first.a, again.a, atol=1e-6)  # stored to 7 places
     assert list((project / "build" / "edit" / "stab").glob("*.json"))

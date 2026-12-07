@@ -19,10 +19,10 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-import av
 import numpy as np
 from PIL import Image as PILImage
 
+from .._media import open_media
 from ..post.encode import decode_video
 from .timeline import Stabilize
 
@@ -117,7 +117,7 @@ def measure(root: Path, path: Path, start: float, end: float, say=lambda line: N
         return CameraPath(*(np.array(d[k]) for k in ("times", "x", "y", "a")), d["aspect"])
     say(f"stabilise: measuring the shake in {path.name} ({end - start:.1f} s) ...")
     times, moves = [], []
-    with av.open(str(path)) as c:
+    with open_media(path) as c:
         s = c.streams.video[0]
         s.thread_type = "AUTO"
         W, H = s.codec_context.width, s.codec_context.height

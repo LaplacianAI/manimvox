@@ -270,7 +270,7 @@ def test_bound_join_treats_an_empty_output_as_none(project):
 def test_arg_docs_reads_the_args_section():
     summary, docs = common.arg_docs(tools.render)
     assert summary.startswith("Render the final 1080p episode")
-    assert set(docs) == {"project", "episode", "voice", "allow_download"}
+    assert set(docs) == {"project", "episode", "voice", "allow_download", "allow_online"}
     assert docs["allow_download"].startswith("True only when the user has agreed")
 
 
@@ -299,3 +299,32 @@ def test_args_model_keeps_types_defaults_and_descriptions(fn):
     assert set(schema.get("required", [])) == {n for n, p in params.items() if p.default is p.empty}
     for name, prop in schema.get("properties", {}).items():
         assert prop["description"], f"{fn.__name__}({name}) has no description"
+
+
+@pytest.mark.parametrize("tool,arg", [("probe_media", "path"), ("transcribe_media", "path"),
+                                       ("sync_media", "files"), ("new_edit", "files")])
+def test_bound_media_tools_refuse_a_file_outside_the_project(project, tmp_path, tool, arg):
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"\x89PNG\r\n\x1a\n")
+    t = by_name(common.json_tools(project))[tool]
+    for ref in (str(outside), "../outside.png", "~nosuchuser_xyz/x.png"):
+        kwargs = {arg: ref if arg == "path" else [ref]}
+        if tool == "new_edit":
+            kwargs["name"] = "cut"
+        out = json.loads(t(**kwargs))
+        assert out["ok"] is False and "outside the project folder" in out["error"], (tool, ref)
+    assert not (project / "edits").exists() or not any((project / "edits").iterdir())
+
+
+def test_bound_media_tools_pass_a_project_file_on_resolved(project):
+    clip = project / "footage" / "a.png"
+    clip.parent.mkdir()
+    clip.write_bytes(b"x")
+    seen = {}
+
+    def fake(project: str, path: str, files: list[str]) -> str:
+        seen.update(path=path, files=files)
+        return "ok"
+
+    assert common.bound(fake, project)(path="footage/a.png", files=["footage/a.png"]) == "ok"
+    assert seen == {"path": str(clip.resolve()), "files": [str(clip.resolve())]}

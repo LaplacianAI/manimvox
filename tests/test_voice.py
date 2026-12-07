@@ -145,3 +145,23 @@ def test_every_engine_states_licence_extra_and_default(name):
     assert e.extra in (None, "kokoro", "piper", "edge", "cloud", "xtts", "f5")
     st = e.status()  # never raises, never touches the network
     assert isinstance(st.ready, bool) and st.detail
+
+
+def test_agree_online_asks_only_for_an_online_engine(monkeypatch):
+    from manimvox import tools
+
+    monkeypatch.delenv("MANIMVOX_ASSUME_YES", raising=False)
+    from manimvox.voice import FakeEngine, OnlineNotAllowed, agree_online, parse_voice
+
+    class Cloud(FakeEngine):
+        online = "Cloudy Inc."
+
+    asked = []
+    agree_online(FakeEngine(), parse_voice("fake:tone"), lambda q: asked.append(q) or False)
+    assert asked == []  # nothing leaves the machine: nothing to ask
+    with pytest.raises(OnlineNotAllowed, match="rerun with --yes"):
+        agree_online(Cloud(), parse_voice("cloudy:tone"), lambda q: asked.append(q) or False)
+    assert asked == ["Send the narration text to Cloudy Inc. (cloudy:tone)?"]
+    agree_online(Cloud(), parse_voice("cloudy:tone"), tools._consent(False, online=True))
+    with pytest.raises(OnlineNotAllowed):
+        agree_online(Cloud(), parse_voice("cloudy:tone"), tools._consent(True, online=False))

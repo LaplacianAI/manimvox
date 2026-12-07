@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image as PILImage
 
 from .._cairo import hex_rgb, surface_rgba
+from .._media import open_media
 from ..post.draw import _face, _rounded
 from ..post.encode import decode_video
 from .timeline import Text
@@ -23,7 +24,7 @@ class Reader:
 
     def __init__(self, path: Path):
         self.path = Path(path)
-        self.c = av.open(str(path))
+        self.c = open_media(path)
         self.s = self.c.streams.video[0]
         self.s.thread_type = "AUTO"
         self.width, self.height = self.s.codec_context.width, self.s.codec_context.height

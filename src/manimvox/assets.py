@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import datetime
 import html
+import http.client as http_client
+import ipaddress
 import json
 import os
 import re
+import socket
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -135,7 +138,7 @@ class Source:
 
 
 def _json(url: str, service: str):
-    body = http.request(service, "GET", url, headers={"Accept": "application/json"}, timeout=30)
+    body = http.request(service, "GET", url, headers={"Accept": "application/json"}, timeout=30, opener=_open)
     try:
         return json.loads(body)
     except ValueError:
@@ -150,8 +153,14 @@ def _artist(text: str) -> str:
     return _strip_html(_TALK.sub("", text or ""))
 
 
+def _one_line(text: str) -> str:
+    """Text on one line: control characters, line breaks and runs of space become one space. Remote metadata and
+    agent arguments end up in FACTS.md, where a line break would start a line the writer did not intend."""
+    return re.sub(r"\s+", " ", "".join(c if c.isprintable() else " " for c in text or "")).strip()
+
+
 def _strip_html(text: str) -> str:
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", text or ""))).strip()
+    return _one_line(html.unescape(re.sub(r"<[^>]+>", " ", text or "")))
 
 
 _ZENODO = re.compile(r"^/(?:records?|api/records)/(\d+)(?:/files/(.+?)(?:/content)?)?/?$")
@@ -179,9 +188,9 @@ def _zenodo(url: str, p: urllib.parse.ParseResult) -> Source | None:
     algo, _, digest = (f.get("checksum") or "").partition(":")
     lic = (meta.get("license") or {}).get("id", "")
     title = _strip_html(meta.get("title", ""))
-    names = [c.get("name", "") for c in meta.get("creators") or [] if c.get("name")]
+    names = [_one_line(c["name"]) for c in meta.get("creators") or [] if _one_line(c.get("name") or "")]
     year = (meta.get("publication_date") or "")[:4]
-    doi = data.get("doi") or meta.get("doi") or ""
+    doi = _one_line(data.get("doi") or meta.get("doi") or "")
     where = f"https://doi.org/{doi}" if doi else f"https://zenodo.org/records/{rec}"
     credit = _credit("; ".join(names) or "Unknown author", title, year, "Zenodo", where)
     return Source(
@@ -232,11 +241,87 @@ def _wikimedia(url: str, p: urllib.parse.ParseResult) -> Source | None:
                   digest=info.get("sha1", ""), licence=lic, title=title, credit=credit, site="Wikimedia Commons")
 
 
-def resolve(url: str) -> Source:
-    """What `url` is: for Zenodo and Wikimedia Commons from their API, otherwise just the URL."""
+# IPv6 ranges that carry an IPv4 address inside them: the embedded address is the one that is reached
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_6TO4 = ipaddress.ip_network("2002::/16")
+
+
+def _ip_public(text: str) -> bool:
+    """Whether an IP address is on the public internet, judging an IPv4 address carried inside IPv6 by itself."""
+    ip = ipaddress.ip_address(text.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _ip_public(str(ip.ipv4_mapped))
+        if ip in _NAT64:
+            return _ip_public(str(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)))
+        if ip.sixtofour is not None:
+            return _ip_public(str(ip.sixtofour))
+    return ip.is_global
+
+
+def _public(host: str | None) -> bool:
+    """Whether host is a public address, or a name whose every address is public. A name that does not resolve is
+    refused. The address actually connected to is checked again (_PublicHTTPSConnection), so a name that resolves
+    differently the second time gains nothing."""
+    if not host:
+        return False
+    try:
+        return _ip_public(host.strip("[]"))
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (OSError, UnicodeError):
+        return False
+    return bool(infos) and all(_ip_public(i[4][0]) for i in infos)
+
+
+def check_url(url: str) -> None:
+    """Assets come only from public https hosts: never plain http, loopback, link-local or a private network."""
     p = urllib.parse.urlparse(url)
     if p.scheme != "https":
         raise AssetError(f"only https URLs are fetched: {url}")
+    if not _public(p.hostname):
+        raise AssetError(f"only public hosts that resolve are fetched, not {p.hostname}: {url}")
+
+
+class _PublicRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to another public https URL, so a redirect cannot get round check_url."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        check_url(urllib.parse.urljoin(req.full_url, newurl))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _PublicHTTPSConnection(http_client.HTTPSConnection):
+    """Checks the address it actually connected to, which is the one that counts: a host name can resolve to a
+    public address for check_url and to a private one a moment later. Through a proxy the user set (HTTPS_PROXY)
+    the proxy makes the connection, and the proxy is trusted."""
+
+    def connect(self):
+        super().connect()
+        if self._tunnel_host:
+            return
+        peer = self.sock.getpeername()[0]
+        if not _ip_public(peer):
+            self.close()
+            raise AssetError(f"only public hosts are fetched: {self.host} connected to {peer}")
+
+
+class _PublicHTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):  # as the standard handler does (Python 3.11 also passes check_hostname)
+        extra = {"check_hostname": self._check_hostname} if hasattr(self, "_check_hostname") else {}
+        return self.do_open(_PublicHTTPSConnection, req, context=self._context, **extra)
+
+
+# every request for an asset, its API metadata included, goes through this opener
+_open = urllib.request.build_opener(_PublicRedirects, _PublicHTTPS).open
+
+
+def resolve(url: str) -> Source:
+    """What `url` is: for Zenodo and Wikimedia Commons from their API, otherwise just the URL."""
+    check_url(url)
+    p = urllib.parse.urlparse(url)
     found = _zenodo(url, p) or _wikimedia(url, p)
     if found:
         return found
@@ -278,7 +363,7 @@ def _megabytes(n: int) -> str:
 def _safe_name(name: str) -> str:
     name = (name or "").strip()
     if (not name or name in (".", "..") or "/" in name or "\\" in name or name.startswith(".")
-            or len(name) > 200 or "\x00" in name):
+            or len(name) > 200 or not name.isprintable()):
         raise AssetError(f"cannot save as {name!r}: pass --name with a plain file name (no folders)")
     return name
 
@@ -315,14 +400,14 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
         present = True
     return Plan(url=url, download_url=src.url, file=rel, size=src.size, licence=lic.id, licence_stated=licence,
                 licence_detected=src.licence, licence_basis=basis,
-                credit=credit.strip() or src.credit or f"{src.page or url} ({lic.id})",
+                credit=_one_line(credit) or src.credit or f"{src.page or url} ({lic.id})",
                 non_commercial=lic.kind == "nc", algo=src.algo, digest=src.digest, page=src.page, present=present)
 
 
 def _stream(url: str, dest: Path) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": http.USER_AGENT})
     try:
-        with http._urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+        with _open(req, timeout=60) as r, open(dest, "wb") as f:
             while chunk := r.read(1 << 20):
                 f.write(chunk)
     except OSError as e:
@@ -345,6 +430,7 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
     if not p.present:
         if not confirm(p.question()):
             raise AssetError(f"not downloaded: {p.question()} Ask the user, then rerun with --yes")
+        check_url(p.download_url)  # the API's file link obeys the same rule as the page the user named
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + ".part")
         try:
@@ -394,8 +480,9 @@ def _facts(root: Path, e: dict) -> None:
     marker = f"`{e['file']}`"
     if marker in text:
         return
-    line = (f"- [EXTERNAL] {marker} — {e['page'] or e['url']}. Licence: {e['licence']} ({e['licence_basis']}). "
-            f"Credit on screen: \"{e['credit']}\". Fetched {e['fetched']}, sha256 {e['sha256'][:12]}.")
+    where, credit = _one_line(e["page"] or e["url"]), _one_line(e["credit"])
+    line = (f"- [EXTERNAL] {marker} — {where}. Licence: {e['licence']} ({e['licence_basis']}). "
+            f"Credit on screen: \"{credit}\". Fetched {e['fetched']}, sha256 {e['sha256'][:12]}.")
     if e["non_commercial"]:
         line += " Non-commercial licence: this video must not be used commercially."
     m = re.search(r"^## Assets\s*$", text, re.MULTILINE)

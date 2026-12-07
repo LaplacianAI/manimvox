@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from .._media import open_media
 from .clip import DEFAULT_WIDTH, MAX_FRAMES, Clip, SceneError, VideoFrames, png
 
 
@@ -72,10 +73,9 @@ def from_video(path, fps: float = 15, start: float = 0.0, end: float | None = No
     clip that speaks. A looped clip is silent."""
     import hashlib
 
-    import av
 
     p = _open(path)
-    with av.open(str(p)) as box:
+    with open_media(p) as box:
         if not box.streams.video:
             raise SceneError(f"{p.name} has no picture")
         stream = box.streams.video[0]
