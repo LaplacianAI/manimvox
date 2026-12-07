@@ -6,6 +6,7 @@ from pathlib import Path
 import av
 from PIL import Image
 
+from .._media import open_media
 from ..post.encode import decode_video
 
 PAD = 6
@@ -13,8 +14,8 @@ PAD = 6
 
 def _samples(video: Path, every: float, width: int) -> list[Image.Image]:
     try:
-        container = av.open(str(video))
-    except (av.error.InvalidDataError, av.error.FFmpegError) as e:
+        container = open_media(video)
+    except (av.error.InvalidDataError, av.error.FFmpegError, OSError) as e:
         raise ValueError(f"no video frames in {video}: {e}") from e
     with container:
         if not container.streams.video:

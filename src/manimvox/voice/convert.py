@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from .._media import open_media
 from .base import VoiceError
 
 
@@ -38,7 +39,7 @@ def to_wav(src: Path, out: Path) -> None:
     chunks: list[np.ndarray] = []
     rate = 0
     try:
-        with av.open(str(src)) as c:
+        with open_media(src) as c:
             if not c.streams.audio:
                 raise VoiceError(f"could not read audio from {src}: no audio stream")
             res = av.AudioResampler(format="s16", layout="mono")
@@ -48,7 +49,7 @@ def to_wav(src: Path, out: Path) -> None:
                     rate = f.sample_rate
             for f in res.resample(None):
                 chunks.append(f.to_ndarray().reshape(-1))
-    except av.error.FFmpegError as e:
+    except (av.error.FFmpegError, OSError) as e:
         raise VoiceError(f"could not read audio from {src}: {e}") from e
     if not chunks or not rate:
         raise VoiceError(f"could not read audio from {src}: it holds no samples")

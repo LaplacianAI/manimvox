@@ -223,9 +223,9 @@ def render_demo(b: Block, work: Path):
 
 
 def last_frame(mp4: Path):
-    import av
+    from ._media import open_media
 
-    with av.open(str(mp4)) as c:
+    with open_media(mp4) as c:
         last = None
         for f in c.decode(video=0):
             last = f

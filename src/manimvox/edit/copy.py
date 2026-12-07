@@ -16,6 +16,7 @@ from pathlib import Path
 import av
 import numpy as np
 
+from .._media import open_media
 from ..post.audio import RATE
 from ..post.encode import FASTSTART
 from .load import source_path
@@ -27,7 +28,7 @@ CHUNK = 30.0  # seconds of sound mixed and written at a time
 
 def _keyframes(path: Path) -> list[float]:
     """The times (seconds of the file) of its video's keyframes, read from the packets without decoding."""
-    with av.open(str(path)) as c:
+    with open_media(path) as c:
         s = c.streams.video[0]
         return sorted(float(p.pts * s.time_base) for p in c.demux(s) if p.size and p.is_keyframe and p.pts is not None)
 
@@ -45,7 +46,7 @@ def copyable(root: Path, tl: Timeline, lengths) -> tuple[Path | None, str]:
     if changed:
         return None, f"the picture is changed ({', '.join(changed)})"
     path = source_path(root, seg)
-    with av.open(str(path)) as c:
+    with open_media(path) as c:
         s = c.streams.video[0]
         name, size = s.codec_context.name, (s.codec_context.width, s.codec_context.height)
         rate = float(s.average_rate or 0)
@@ -72,7 +73,7 @@ def write_copied(r, src: Path, dst: Path, start: float, end: float | None, frame
     True if the copy decodes to exactly `frames` frames; otherwise `dst` is removed and False returned."""
     out = av.open(str(dst), "w", options=FASTSTART)
     try:
-        with av.open(str(src)) as c:
+        with open_media(src) as c:
             vin = c.streams.video[0]
             vout = out.add_stream_from_template(vin)
             aout = out.add_stream("aac", rate=RATE, layout="stereo")

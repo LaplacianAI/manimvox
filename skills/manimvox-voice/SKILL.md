@@ -44,10 +44,10 @@ Add an extra with the command `manimvox doctor` names: `uv tool install --force 
 
 ## Ask before anything leaves the machine or downloads
 
-- Before the first render with an online engine, ask, and say that the narration text is sent to that service. Nothing else is sent.
+- Before the first render with an online engine, ask, and say that the narration text is sent to that service. Nothing else is sent. A render with an online voice stops until you pass `--yes` (`allow_online=true` for the tools, or `MANIMVOX_ALLOW_ONLINE=1`); pass it only after the user agreed. `MANIMVOX_ASSUME_YES=1` does not agree to an online voice.
 - Before a model download, say what it is and its size, and ask. Kokoro and Piper files are verified by hash.
 - Before installing a package (an extra), ask.
-- With the user's go-ahead, pass `--yes` (or set `MANIMVOX_ASSUME_YES=1`) so the prompts do not stop the run. Without it, a declined or unanswered download stops the render.
+- With the user's go-ahead, pass `--yes` (or set `MANIMVOX_ASSUME_YES=1`, which covers downloads only) so the prompts do not stop the run. Without it, a declined or unanswered download stops the render.
 - Name non-commercial engines (`say`, XTTS-v2, F5-TTS) as non-commercial to the user whenever you suggest them.
 
 ## Getting a voice ready

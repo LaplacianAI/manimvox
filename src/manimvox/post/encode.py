@@ -9,6 +9,7 @@ from pathlib import Path
 import av
 import numpy as np
 
+from .._media import open_media
 from .audio import RATE
 from .options import PostError
 
@@ -33,7 +34,7 @@ def decode_video(c, stream) -> Iterator[av.VideoFrame]:
 def video_info(path: Path) -> tuple[int, int, Fraction]:
     """Width, height and frame rate of the first video stream."""
     try:
-        with av.open(str(path)) as c:
+        with open_media(path) as c:
             if not c.streams.video:
                 raise PostError(f"{Path(path).name} has no video")
             s = c.streams.video[0]
@@ -46,7 +47,7 @@ def frame_count(path: Path) -> int:
     """How many frames the first video stream holds, counted from its packets (one frame each), not estimated
     from the container's duration."""
     try:
-        with av.open(str(path)) as c:
+        with open_media(path) as c:
             if not c.streams.video:
                 raise PostError(f"{Path(path).name} has no video")
             return sum(1 for p in c.demux(c.streams.video[0]) if p.size)
@@ -57,7 +58,7 @@ def frame_count(path: Path) -> int:
 def frames(path: Path, size: tuple[int, int] | None = None) -> Iterator[tuple[float, np.ndarray]]:
     """(time in seconds, RGB frame) for every frame of `path`, scaled to `size` if it differs."""
     try:
-        with av.open(str(path)) as c:
+        with open_media(path) as c:
             s = c.streams.video[0]
             for f in decode_video(c, s):
                 t = float(f.pts * s.time_base) if f.pts is not None else 0.0

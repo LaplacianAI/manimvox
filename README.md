@@ -364,7 +364,7 @@ A runnable script for each framework is in [`examples/agents/`](https://github.c
 | `manimvox join [EP ...] [-o OUT.mp4] [--no-cards]` | Join rendered episodes into one video with a title card (each episode keeps its own end card) |
 | `manimvox doctor` | System libraries, fonts and voice engines |
 
-`EP` can be written `ep01`, `1`, or the episode's file stem. Commands exit non-zero on any failed check. Without a terminal, manimvox never prompts: pass `--yes` (or set `MANIMVOX_ASSUME_YES=1`) to allow downloads.
+`EP` can be written `ep01`, `1`, or the episode's file stem. Commands exit non-zero on any failed check. Without a terminal, manimvox never prompts: pass `--yes` (or set `MANIMVOX_ASSUME_YES=1`) to allow downloads, and `--yes` (or `MANIMVOX_ALLOW_ONLINE=1`) to send narration to an online voice.
 
 ### Writing episodes
 
@@ -494,7 +494,9 @@ Optional keys:
 |---|---|
 | `MANIMVOX_VOICE` | Voice used when neither `--voice` nor `series.json` sets one |
 | `MANIMVOX_CACHE` | Where models and voices are stored. Default: `%LOCALAPPDATA%\manimvox` on Windows, `$XDG_CACHE_HOME/manimvox` or `~/.cache/manimvox` elsewhere |
-| `MANIMVOX_ASSUME_YES` | `1` answers yes to download and licence prompts |
+| `MANIMVOX_ASSUME_YES` | `1` answers yes to download and licence prompts (not to online voices) |
+| `MANIMVOX_ALLOW_ONLINE` | `1` agrees to send the narration text to an online voice without asking |
+| `MANIMVOX_NPM_REGISTRY` | npm registry `manimvox skills install` fetches the `skills` CLI from. Default: `https://registry.npmjs.org/`; a project's `.npmrc` is ignored |
 | `MANIMVOX_EXPERIMENTAL` | Experimental features to turn on everywhere, separated by commas, such as `gpu`; adds to a project's `experimental` list |
 | `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, `SARVAM_API_KEY`, `GNANI_API_KEY` | Keys for the online engines |
 

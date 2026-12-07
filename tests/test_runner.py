@@ -93,3 +93,11 @@ def test_failed_draft_leaves_no_stale_layout(tmp_path, monkeypatch):
     with pytest.raises(RenderError):
         render_episode(pr, ep, "draft", None)
     assert not stale.exists()
+
+
+def test_assume_yes_in_the_environment_does_not_agree_to_an_online_voice():
+    online = "Send the narration text to OpenAI (openai:alloy)?"
+    assert make_confirm(False, {"MANIMVOX_ASSUME_YES": "1"}, io.StringIO())(online) is False
+    assert make_confirm(False, {"MANIMVOX_ALLOW_ONLINE": "1"}, io.StringIO())(online) is True
+    assert make_confirm(False, {"MANIMVOX_ALLOW_ONLINE": "1"}, io.StringIO())("Download 300 MB?") is False
+    assert make_confirm(True, {}, io.StringIO())(online) is True  # --yes, given for this command

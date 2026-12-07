@@ -618,12 +618,13 @@ def voice_lines(pr, tl: Timeline, voice: str | None, confirm, say, total: float,
     lines = []
     says = sorted((a for a in tl.audio if isinstance(a, Say)), key=lambda a: a.at)
     if says:
-        from ..voice import get_engine, resolve_voice
+        from ..voice import agree_online, get_engine, resolve_voice
         from ..voice.cache import synth_cached
         from ..voice.pron import spoken_form
 
         spec = resolve_voice(voice, pr.voice, os.environ)
         eng = get_engine(spec.engine)
+        agree_online(eng, spec, confirm)
         eng.prepare(spec.voice, confirm, pr.root)
         if eng.online:
             notes.append(f"note: narration text is sent to {eng.online} ({spec})")
