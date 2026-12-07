@@ -1,8 +1,9 @@
 """Experimental features: off unless turned on, one name per feature, like uv's and ruff's preview mode.
 
 A feature is on when the `MANIMVOX_EXPERIMENTAL` environment variable names it (names separated by commas, for a
-whole machine or one shell) or a project's series.json lists it under "experimental" (for that project). An unknown
-name is ignored, so a config keeps working after its feature graduates and its name is removed from FEATURES.
+whole machine or one shell) or a project's series.json lists it under "experimental" (for that project). Names are
+compared without case. An unknown name is ignored, so a config keeps working after its feature graduates and its
+name is removed from FEATURES.
 Agents ask the user before turning a feature on or off (the manimvox skills say so).
 """
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 ENV = "MANIMVOX_EXPERIMENTAL"
@@ -23,20 +25,27 @@ class ExperimentalOff(ValueError):
     """A command needs an experimental feature that is off; the message says how to turn it on."""
 
 
-def _names(raw: object) -> set[str]:
-    return {n.strip() for n in raw.split(",") if n.strip()} if isinstance(raw, str) else set()
+def _norm(name: str) -> str:
+    return name.strip().lower()
+
+
+def env_features(environ=None) -> set[str]:
+    """The names MANIMVOX_EXPERIMENTAL lists, lowercased."""
+    raw = (os.environ if environ is None else environ).get(ENV)
+    return {_norm(n) for n in raw.split(",") if n.strip()} if isinstance(raw, str) else set()
 
 
 def project_features(root: Path | None) -> set[str]:
-    """The names a project's series.json lists under "experimental" (none when there is no project or no key)."""
+    """The names the series.json at `root` lists under "experimental", lowercased. None when there is no project or
+    no key, or when the value is not a list of names: load_project refuses that file, so the gate must not read
+    part of it as on."""
     if root is None:
         return set()
     try:
         data = json.loads((Path(root) / "series.json").read_text(encoding="utf-8"))
+        return {_norm(n) for n in check_names(data.get(KEY, []) if isinstance(data, dict) else [])}
     except (OSError, ValueError):
         return set()  # load_project reports a broken series.json; the gate only reads it
-    raw = data.get(KEY, []) if isinstance(data, dict) else []
-    return {n for n in raw if isinstance(n, str)} if isinstance(raw, list) else set()
 
 
 def here() -> Path | None:
@@ -51,7 +60,8 @@ def here() -> Path | None:
 
 def enabled(name: str, root: Path | None = None) -> bool:
     """Whether `name` is on: in MANIMVOX_EXPERIMENTAL, or in the series.json of the project at `root`."""
-    return name in _names(os.environ.get(ENV)) or name in project_features(root)
+    name = _norm(name)
+    return name in env_features() or name in project_features(root)
 
 
 def check_names(raw: object) -> list[str]:
@@ -76,14 +86,29 @@ def require(name: str, root: Path | None = None) -> None:
 
 def set_feature(root: Path, name: str, on: bool) -> list[str]:
     """Turn `name` on or off in the series.json at `root`, keeping every other key, and return the new list."""
+    name = _norm(name)
     if name not in FEATURES:
         raise ValueError(f"unknown experimental feature {name!r}; known: {', '.join(FEATURES)}")
     f = Path(root) / "series.json"
     data = json.loads(f.read_text(encoding="utf-8"))
-    names = [n for n in check_names(data.get(KEY, [])) if n != name] + ([name] if on else [])
+    if not isinstance(data, dict):  # a bad file, so ValueError like every other series.json problem
+        raise ValueError(f"{f} must hold a JSON object, got {type(data).__name__}")  # noqa: TRY004
+    names = [n for n in check_names(data.get(KEY, [])) if _norm(n) != name] + ([name] if on else [])
     if names:
         data[KEY] = names
     else:
         data.pop(KEY, None)
-    f.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _write_atomic(f, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return names
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Replace `path` in one step, so a crash mid-write never leaves half a series.json."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text)
+        os.chmod(tmp, path.stat().st_mode & 0o7777)  # mkstemp makes it owner-only; keep the file's own mode
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)

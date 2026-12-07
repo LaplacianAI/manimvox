@@ -513,18 +513,14 @@ def list_blocks(root: str | None = None, project: str | None = None) -> BlocksRe
         root: A registry folder of your own to read instead of the bundled one, or several joined by the path
             separator (":" on Linux and macOS, ";" on Windows), the first one winning when a name repeats. Each
             block says which folder it came from. Only name a folder you trust: its blocks are plain Python.
-        project: The project folder, or any folder inside it, whose series.json may turn on experimental features.
-            A folder with no project yet is fine: then only MANIMVOX_EXPERIMENTAL counts.
+        project: The project folder; its own series.json may turn on experimental features (none without one).
     """
     from .blocks import all_blocks_multi
     from .experimental import enabled
-    from .project import ProjectError, find_project
 
-    try:
-        here = find_project(Path(project).expanduser()) if project else None
-    except ProjectError:
-        here = None  # blocks are listed before a project exists
-    gpu = enabled("gpu", here)
+    # only the folder itself, never a parent: a folder an agent is pinned to must not take a parent project's flags.
+    # Blocks are listed before a project exists, and then only MANIMVOX_EXPERIMENTAL counts.
+    gpu = enabled("gpu", Path(project).expanduser() if project else None)
     return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind)
                                for b in all_blocks_multi(_roots(root)) if gpu or b.kind != "gpu"])
 
@@ -662,7 +658,8 @@ class ExperimentalResult:
 
 
 @_tool
-def experimental(project: str, name: str | None = None, on: bool | None = None) -> ExperimentalResult:
+def experimental(project: str, name: str | None = None, on: bool | None = None,
+                 user_agreed: bool = False) -> ExperimentalResult:
     """List the experimental features and whether each is on, or turn one on or off in the project's series.json.
     Experimental features are off by default and may change or go away. Ask the user before turning one on or off;
     with no way to ask, leave it as it is. The MANIMVOX_EXPERIMENTAL variable also turns features on and is not
@@ -671,16 +668,20 @@ def experimental(project: str, name: str | None = None, on: bool | None = None) 
     Args:
         project: The project folder, or any folder inside it.
         name: A feature to turn on or off, such as "gpu". Leave out to only list.
-        on: True turns `name` on, False turns it off. Required with `name`.
+        on: True turns `name` on, False turns it off. Required with `name`, and only with it.
+        user_agreed: True only when the user has agreed to this change; a change without it is refused.
     """
-    from .experimental import ENV, FEATURES, _names, project_features, set_feature
+    from .experimental import ENV, FEATURES, env_features, project_features, set_feature
 
+    if (name is None) != (on is None):
+        raise ValueError("pass a feature name and on=true or on=false together, or neither to only list")
     pr = _open(project)
     if name is not None:
-        if on is None:
-            raise ValueError("pass on=true or on=false with a feature name")
+        if not user_agreed:
+            raise ToolError(f"turning {name!r} {'on' if on else 'off'} changes series.json: ask the user first, then "
+                            "call this tool again with user_agreed=true")
         set_feature(pr.root, name, on)
-    listed, env = project_features(pr.root), _names(os.environ.get(ENV))
+    listed, env = project_features(pr.root), env_features()
     features = [FeatureInfo(n, d, n in listed or n in env,
                             " and ".join(w for w, hit in (("series.json", n in listed), (ENV, n in env)) if hit))
                 for n, d in FEATURES.items()]

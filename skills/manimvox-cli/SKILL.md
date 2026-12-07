@@ -84,7 +84,7 @@ Experimental features are off by default and may change or go away. Today there 
 - `manimvox experimental` lists each feature, `on` or `off`, and where it is turned on. A name in `series.json` that is no longer a feature is shown as `unknown, ignored`.
 - `manimvox experimental on gpu` and `manimvox experimental off gpu` change the project's `series.json` (`"experimental": ["gpu"]`). `MANIMVOX_EXPERIMENTAL=gpu` (names separated by commas) turns it on for a whole shell or machine instead; the command does not change that variable.
 - **Ask the user before turning a feature on or off**, and say that it is experimental. Turn it off again when the user asks. With no way to ask, leave it as it is and report that the feature is off.
-- Without a shell, the `experimental` tool lists the features; pass `name` and `on` to turn one on or off, after asking. `list_blocks` takes `project`, so a project's `series.json` can show its GPU blocks.
+- Without a shell, the `experimental` tool lists the features; pass `name`, `on` and `user_agreed=true` to turn one on or off, only after the user agreed; without `user_agreed` the change is refused. `list_blocks` takes `project`, so that project's own `series.json` (not a parent's) can show its GPU blocks. Feature names ignore case.
 
 ## Reading the output
 

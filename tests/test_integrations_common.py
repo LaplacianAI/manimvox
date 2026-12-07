@@ -328,3 +328,18 @@ def test_bound_media_tools_pass_a_project_file_on_resolved(project):
 
     assert common.bound(fake, project)(path="footage/a.png", files=["footage/a.png"]) == "ok"
     assert seen == {"path": str(clip.resolve()), "files": [str(clip.resolve())]}
+
+
+def test_bound_drops_a_pinned_args_continuation_lines_from_the_docs(project):
+    doc = common.bound(tools.list_blocks, project).__doc__
+    assert "project:" not in doc and "MANIMVOX_EXPERIMENTAL counts" not in doc
+    assert "root:" in doc and "Only name a folder you trust" in doc  # the next argument's own lines stay
+    assert common._drop_arg_docs("""Do it.
+
+    Args:
+        project: The folder,
+            and more about it.
+
+            Still about it.
+        name: A name.
+    """, ["project"]).split() == ["Do", "it.", "Args:", "name:", "A", "name."]

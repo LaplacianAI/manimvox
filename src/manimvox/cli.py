@@ -201,7 +201,8 @@ def _cmd_experimental(args) -> int:
     if args.action in ("on", "off") and not args.name:
         print(f"error: manimvox experimental {args.action} needs a feature name", file=sys.stderr)
         return 2
-    r = experimental(str(Path.cwd()), args.name, args.action == "on" if args.action else None)
+    # the user typed the command: that is the agreement the tool asks for
+    r = experimental(str(Path.cwd()), args.name, args.action == "on" if args.action else None, user_agreed=True)
     for f in r.features:
         state = f"on ({f.where})" if f.on else "off"
         print(f"{f.name:<8} {state:<36} {f.description}")

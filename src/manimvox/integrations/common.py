@@ -145,11 +145,27 @@ def bound(fn: Callable, root: str | Path) -> Callable:
 
     run.__name__ = run.__qualname__ = fn.__name__
     run.__module__ = fn.__module__
-    drop = re.compile(rf"^\s+({'|'.join(pinned)}): ") if pinned else None
-    run.__doc__ = "\n".join(line for line in (fn.__doc__ or "").splitlines() if not (drop and drop.match(line)))
+    run.__doc__ = _drop_arg_docs(fn.__doc__ or "", pinned)
     run.__annotations__ = {n: hints[n] for n in new_sig.parameters} | {"return": hints["return"]}
     run.__signature__ = new_sig
     return run
+
+
+def _drop_arg_docs(doc: str, names) -> str:
+    """`doc` without the Args entries of `names`, continuation lines included (they are indented deeper)."""
+    drop = re.compile(rf"^(\s+)({'|'.join(names)}): ") if names else None
+    out, cut = [], None
+    for line in doc.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if cut is not None and (not line.strip() or indent > cut):
+            continue  # still the dropped argument's text, blank lines inside it included
+        cut = None
+        m = drop.match(line) if drop else None
+        if m:
+            cut = len(m.group(1))
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 
 def json_tools(project: str | Path | None = None) -> list[Callable[..., str]]:
