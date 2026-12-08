@@ -333,8 +333,9 @@ def test_set_feature_refuses_a_series_json_that_is_not_an_object_and_keeps_the_m
         set_feature(tmp_path, "gpu", True)
     f.write_text(json.dumps({"title": "x"}), encoding="utf-8")
     os.chmod(f, 0o644)
+    mode = stat.S_IMODE(f.stat().st_mode)  # 0o644, or 0o666 on Windows, which has no such bits
     assert set_feature(tmp_path, "gpu", True) == ["gpu"]
-    assert stat.S_IMODE(f.stat().st_mode) == 0o644 and json.loads(f.read_text(encoding="utf-8"))["title"] == "x"
+    assert stat.S_IMODE(f.stat().st_mode) == mode and json.loads(f.read_text(encoding="utf-8"))["title"] == "x"
     assert [p.name for p in tmp_path.iterdir()] == ["series.json"]  # no temporary file left behind
 
 
