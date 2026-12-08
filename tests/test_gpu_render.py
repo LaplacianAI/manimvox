@@ -283,6 +283,7 @@ class _Fake:
 
 
 def test_spike_block_falls_back_to_the_next_backend(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
     made = [_Fake("wgpu", "wgpu found no adapter"), _Fake("chromium")]
     asked = []
     monkeypatch.setattr(spike, "make_backends", lambda names=None: asked.append(names) or made)
@@ -297,6 +298,7 @@ def test_spike_block_falls_back_to_the_next_backend(monkeypatch, tmp_path, capsy
 
 
 def test_spike_block_reports_every_backend_when_none_opens(monkeypatch, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
     made = [_Fake("wgpu", "wgpu is missing"), _Fake("chromium", "chromium is missing")]
     monkeypatch.setattr(spike, "make_backends", lambda names=None: made)
     assert spike.main(["--block", "nebula-bg", "--out", "x.png"]) == 1
@@ -318,6 +320,15 @@ def test_block_layer_refuses_a_shader_outside_the_block(tmp_path):
         (d / "block.json").write_text(json.dumps({**data, "shader": shader}), encoding="utf-8")
         with pytest.raises(ValueError, match="not a file in the block folder"):
             spike.block_layer("nebula-bg", tmp_path / "reg")
+
+
+def test_spike_refuses_while_the_gpu_feature_is_off(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    monkeypatch.chdir(tmp_path)  # outside any project
+    monkeypatch.setattr(spike, "make_backends", lambda names=None: pytest.fail("no backend may open"))
+    assert spike.main(["--block", "nebula-bg", "--out", "x.png"]) == 1
+    assert "set MANIMVOX_EXPERIMENTAL=gpu" in capsys.readouterr().err
+    assert spike.main([]) == 1
 
 
 def test_chromium_sandbox_is_on_unless_root_or_opted_out(monkeypatch):

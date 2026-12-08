@@ -166,14 +166,177 @@ def test_every_command_has_a_tool_or_is_shell_only():
 
     names = {f.__name__ for f in tools.TOOLS}
     assert set(build_parser()._sub.choices) == set(tools.COMMANDS) | tools.SHELL_ONLY
-    assert set(tools.COMMANDS.values()) <= names and len(names) == len(tools.TOOLS) == 23
+    assert set(tools.COMMANDS.values()) <= names and len(names) == len(tools.TOOLS) == 24
 
 
-def test_list_blocks():
+def test_list_blocks(monkeypatch):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     r = tools.list_blocks()
     by = {b.name: b for b in r.blocks}
     assert r.ok and by["bug-grid"].import_line == "from blocks.bug_grid import bug_grid, light"
-    assert by["nebula-bg"].kind == "gpu" and by["bug-grid"].kind == "manim"
+    assert "nebula-bg" not in by and by["bug-grid"].kind == "manim"  # GPU blocks only with the feature on
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    assert {b.name: b for b in tools.list_blocks().blocks}["nebula-bg"].kind == "gpu"
+
+
+def test_list_blocks_works_in_a_folder_with_no_project_yet(tmp_path, monkeypatch):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    r = tools.list_blocks(project=str(tmp_path))
+    assert r.ok and "venn" in {b.name for b in r.blocks} and "nebula-bg" not in {b.name for b in r.blocks}
+
+
+def _turn(project, name, on):
+    from manimvox.experimental import set_feature
+
+    set_feature(project, name, on)  # what `manimvox experimental on|off` does; no agent tool can
+
+
+def test_list_blocks_shows_gpu_blocks_when_the_project_turns_the_feature_on(project, monkeypatch):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    assert "nebula-bg" not in {b.name for b in tools.list_blocks(project=str(project)).blocks}
+    _turn(project, "gpu", True)
+    assert "nebula-bg" in {b.name for b in tools.list_blocks(project=str(project)).blocks}
+
+
+def test_experimental_lists_and_set_feature_toggles_in_series_json(project, monkeypatch):
+    import json
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    f = project / "series.json"
+    before = json.loads(f.read_text(encoding="utf-8"))
+    r = tools.experimental(str(project))
+    assert [(x.name, x.on, x.where) for x in r.features] == [("gpu", False, "")] and r.unknown == []
+    _turn(project, "gpu", True)
+    r = tools.experimental(str(project))
+    assert r.features[0].on and r.features[0].where == "series.json"
+    after = json.loads(f.read_text(encoding="utf-8"))
+    assert after.pop("experimental") == ["gpu"] and after == before  # every other key kept
+    _turn(project, "gpu", True)  # turning it on twice lists it once
+    assert json.loads(f.read_text(encoding="utf-8"))["experimental"] == ["gpu"]
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    assert tools.experimental(str(project)).features[0].where == "series.json and MANIMVOX_EXPERIMENTAL"
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL")
+    _turn(project, "gpu", False)
+    assert not tools.experimental(str(project)).features[0].on
+    assert "experimental" not in json.loads(f.read_text(encoding="utf-8"))  # the key goes when the list is empty
+
+
+def test_the_experimental_tool_can_only_list():
+    import inspect
+
+    assert list(inspect.signature(tools.experimental).parameters) == ["project"]  # no model can flip the gate
+
+
+def test_set_feature_refuses_an_unknown_feature(project):
+    from manimvox.experimental import set_feature
+
+    with pytest.raises(ValueError, match="unknown experimental feature 'warp'"):
+        set_feature(project, "warp", True)
+
+
+def test_experimental_reports_unknown_names_and_a_bad_value(project):
+    import json
+
+    f = project / "series.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    f.write_text(json.dumps({**data, "experimental": ["gpu", "old-thing"]}), encoding="utf-8")
+    assert tools.experimental(str(project)).unknown == ["old-thing"]  # ignored, not an error
+    f.write_text(json.dumps({**data, "experimental": "gpu"}), encoding="utf-8")
+    with pytest.raises(tools.ToolError, match="'experimental' must be a list of feature names"):
+        tools.experimental(str(project))
+
+
+def test_experimental_lists_outside_a_project(tmp_path, monkeypatch):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    for where in (str(tmp_path), None):
+        f = tools.experimental(where).features[0]
+        assert f.on and f.where == "MANIMVOX_EXPERIMENTAL"
+
+
+def test_a_subfolder_sees_its_projects_features_everywhere(project, monkeypatch):
+    """The tools, the CLI and the spike all look the project up the same way: a subfolder sees its project."""
+    from manimvox.experimental import enabled, here
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    _turn(project, "gpu", True)
+    sub = project / "episodes"
+    sub.mkdir(exist_ok=True)
+    monkeypatch.chdir(sub)
+    assert enabled("gpu", here()) and tools.experimental(str(sub)).features[0].on
+    assert "nebula-bg" in {b.name for b in tools.list_blocks(project=str(sub)).blocks}
+
+
+def test_feature_names_ignore_case(project, monkeypatch):
+    import json
+
+    from manimvox.experimental import enabled
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", " GPU ")
+    assert enabled("gpu") and enabled("Gpu")
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL")
+    f = project / "series.json"
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "experimental": ["Gpu"]}), encoding="utf-8")
+    assert enabled("gpu", project) and tools.experimental(str(project)).unknown == []
+    _turn(project, "GPU", False)  # turns off the "Gpu" entry too
+    assert "experimental" not in json.loads(f.read_text(encoding="utf-8"))
+
+
+def test_set_feature_writes_through_a_link_and_waits_for_a_lock(tmp_path):
+    import json
+    import threading
+
+    from manimvox.experimental import set_feature
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "series.json").write_text(json.dumps({"title": "x"}), encoding="utf-8")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    try:
+        (proj / "series.json").symlink_to(shared / "series.json")
+    except OSError:
+        pytest.skip("no symbolic links here")
+    set_feature(proj, "gpu", True)
+    assert (proj / "series.json").is_symlink()  # the link is kept and the shared file changed
+    assert json.loads((shared / "series.json").read_text(encoding="utf-8"))["experimental"] == ["gpu"]
+
+    lock = shared / "series.json.lock"
+    lock.touch()  # another change holds the file
+    threading.Timer(0.3, lock.unlink).start()
+    set_feature(proj, "gpu", False)  # waits for it, then goes on
+    assert "experimental" not in json.loads((shared / "series.json").read_text(encoding="utf-8"))
+    assert not lock.exists()
+
+
+def test_a_list_that_is_not_all_names_turns_nothing_on(project, monkeypatch):
+    import json
+
+    from manimvox.experimental import enabled, project_features
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    f = project / "series.json"
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "experimental": ["gpu", 5]}),
+                 encoding="utf-8")
+    assert project_features(project) == set() and not enabled("gpu", project)  # load_project refuses it too
+
+
+def test_set_feature_refuses_a_series_json_that_is_not_an_object_and_keeps_the_mode(tmp_path):
+    import json
+    import os
+    import stat
+
+    from manimvox.experimental import set_feature
+
+    f = tmp_path / "series.json"
+    f.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="must hold a JSON object"):
+        set_feature(tmp_path, "gpu", True)
+    f.write_text(json.dumps({"title": "x"}), encoding="utf-8")
+    os.chmod(f, 0o644)
+    mode = stat.S_IMODE(f.stat().st_mode)  # 0o644, or 0o666 on Windows, which has no such bits
+    assert set_feature(tmp_path, "gpu", True) == ["gpu"]
+    assert stat.S_IMODE(f.stat().st_mode) == mode and json.loads(f.read_text(encoding="utf-8"))["title"] == "x"
+    assert [p.name for p in tmp_path.iterdir()] == ["series.json"]  # no temporary file left behind
 
 
 def _registry(tmp_path, name):
@@ -297,3 +460,18 @@ def test_doctor_rows():
     assert r.rows and {row.mark for row in r.rows} <= {"ok", "FAIL", "--"}
     assert r.ok == (not any(row.mark == "FAIL" for row in r.rows))
     assert any(row.what.startswith("charts matplotlib") for row in r.rows)
+
+
+def test_experimental_command_lists_and_toggles(project, monkeypatch, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    monkeypatch.chdir(project)
+    assert main(["experimental"]) == 0
+    assert capsys.readouterr().out.startswith("gpu      off")
+    assert main(["experimental", "on", "gpu"]) == 0
+    assert "gpu      on (series.json)" in capsys.readouterr().out
+    assert main(["experimental", "on"]) == 2
+    assert "needs a feature name" in capsys.readouterr().err
+    assert main(["experimental", "off", "gpu"]) == 0
+    assert "gpu      off" in capsys.readouterr().out

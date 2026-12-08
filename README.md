@@ -461,6 +461,8 @@ Install the `matplotlib` or `plotly` extra for them (see the extras table). Plot
 
 `pron` holds pairs of regex and spoken form, applied to what the voice says and never to the subtitles. Common terms such as API, JSON and SQL are already handled.
 
+`experimental` lists experimental features this project turns on, such as `["gpu"]` (GPU shader blocks). They are off by default and may change or go away; `manimvox experimental` lists them and `manimvox experimental on|off NAME` changes this list (only a person, or an agent running that command after asking you, can: the agent tools only list). A name that is no longer a feature is ignored.
+
 ### Themes
 
 Choose a theme for each video from its subject: the product's brand, the paper's figures, or the house style of the channel being emulated. Roles left out fall back to a neutral dark theme, and `check theme` lists them. Here is an example in the spirit of 3Blue1Brown:
@@ -495,6 +497,7 @@ Optional keys:
 | `MANIMVOX_ASSUME_YES` | `1` answers yes to download and licence prompts (not to online voices) |
 | `MANIMVOX_ALLOW_ONLINE` | `1` agrees to send the narration text to an online voice without asking |
 | `MANIMVOX_NPM_REGISTRY` | npm registry `manimvox skills install` fetches the `skills` CLI from. Default: `https://registry.npmjs.org/`; a project's `.npmrc` is ignored |
+| `MANIMVOX_EXPERIMENTAL` | Experimental features to turn on everywhere, separated by commas, such as `gpu`; adds to a project's `experimental` list |
 | `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, `SARVAM_API_KEY`, `GNANI_API_KEY` | Keys for the online engines |
 
 <!-- --8<-- [end:configuration] -->

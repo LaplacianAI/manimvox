@@ -223,3 +223,23 @@ def test_sheets_samples_the_finished_video(project, capsys):
 def test_sheets_refuses_a_bad_interval(project, capsys):
     assert main(["sheets", "ep01", "--every", "0"]) == 2
     assert "--every" in capsys.readouterr().err
+
+
+def test_experimental_on_off_and_list_from_the_cli(project, monkeypatch, capsys):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    assert main(["experimental", "on", "GPU"]) == 0  # a person typed it: the only way to change the gate
+    assert "on (series.json)" in capsys.readouterr().out
+    assert json.loads((project / "series.json").read_text(encoding="utf-8"))["experimental"] == ["gpu"]
+    assert main(["experimental", "off", "gpu"]) == 0 and "off" in capsys.readouterr().out
+    assert main(["experimental", "on"]) == 2
+    assert main(["experimental", "on", "warp"]) == 1
+    assert "unknown experimental feature 'warp'" in capsys.readouterr().err
+
+
+def test_experimental_lists_outside_a_project_and_on_needs_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    assert main(["experimental"]) == 0
+    assert "on (MANIMVOX_EXPERIMENTAL)" in capsys.readouterr().out
+    assert main(["experimental", "on", "gpu"]) == 1
+    assert "run it inside a project" in capsys.readouterr().err

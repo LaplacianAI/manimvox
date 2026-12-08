@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .experimental import check_names
 from .post.options import PostOptions, parse_post
 from .voice.loudness import DEFAULT_LOUDNESS, LOUDNESS_RANGE
 
@@ -70,6 +71,7 @@ class Project:
     theme: dict = field(default_factory=dict)
     post: PostOptions = field(default_factory=PostOptions)
     episodes: list[EpisodeRef] = field(default_factory=list)
+    experimental: list[str] = field(default_factory=list)  # experimental features this project turns on
 
     @property
     def out_dir(self) -> Path:
@@ -145,6 +147,10 @@ def load_project(root: Path) -> Project:
         post = parse_post(data.get("post"))
     except ValueError as e:
         raise ProjectError(f"{f}: {e}") from e
+    try:
+        experimental = check_names(data.get("experimental", []))
+    except ValueError as e:
+        raise ProjectError(f"{f}: {e}") from e
     return Project(
         root=root,
         series=data["series"],
@@ -156,6 +162,7 @@ def load_project(root: Path) -> Project:
         theme=dict(theme),
         post=post,
         episodes=_episodes(f, root, data.get("episodes", [])),
+        experimental=experimental,
     )
 
 

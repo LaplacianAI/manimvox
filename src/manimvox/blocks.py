@@ -276,17 +276,20 @@ def write_docs(docs: Path, root: Path | None = None) -> list[Block]:
 
 def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
     """Write or compare a GPU block's preview, drawn on the first GPU backend that opens; returns 1 on a problem.
-    With no backend, --write fails and --check says it skipped, never that the preview matches."""
+    With no backend, or the experimental feature "gpu" off, --write fails and --check says it skipped, never that
+    the preview matches."""
     from PIL import Image
 
+    from .experimental import ExperimentalOff, here, require
     from .gpu.backend import BackendUnavailable
     from .gpu.spike import render_block
 
     png = b.path / "preview.png"
     out = png if write else tmp / f"{b.name}.png"
     try:
+        require("gpu", here())
         adapter = render_block(b.name, out, size=PREVIEW_SIZE, root=b.path.parent)
-    except BackendUnavailable as e:
+    except (BackendUnavailable, ExperimentalOff) as e:
         print(f"{b.name}: {'cannot write' if write else 'skipped'} (GPU block, {e})")
         return int(write)
     if write:

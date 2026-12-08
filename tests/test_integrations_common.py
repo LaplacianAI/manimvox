@@ -328,3 +328,40 @@ def test_bound_media_tools_pass_a_project_file_on_resolved(project):
 
     assert common.bound(fake, project)(path="footage/a.png", files=["footage/a.png"]) == "ok"
     assert seen == {"path": str(clip.resolve()), "files": [str(clip.resolve())]}
+
+
+def test_bound_drops_a_pinned_args_continuation_lines_from_the_docs(project):
+    doc = common.bound(tools.list_blocks, project).__doc__
+    assert "project:" not in doc and "MANIMVOX_EXPERIMENTAL counts" not in doc
+    assert "root:" in doc and "Only name a folder you trust" in doc  # the next argument's own lines stay
+    doc = common._drop_arg_docs("""Do it. Pass project: in prose.
+
+    Args:
+        project: The folder,
+            and more about it.
+
+            Still about it.
+        name: A name.
+        project: again
+
+    Returns:
+        project: not an argument here
+    """, ["project"])
+    assert doc.splitlines() == ["Do it. Pass project: in prose.", "", "    Args:", "        name: A name.", "",
+                                "    Returns:", "        project: not an argument here", "    "]
+
+
+def test_a_pinned_folder_with_no_project_never_reads_a_parents_features(project, monkeypatch):
+    import json
+
+    from manimvox.experimental import set_feature
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    set_feature(project, "gpu", True)
+    sub = project / "sub"
+    sub.mkdir()
+    tools_ = by_name(common.json_tools(sub))
+    assert json.loads(tools_["experimental"]())["features"][0]["on"] is False
+    assert "nebula-bg" not in {b["name"] for b in json.loads(tools_["list_blocks"]())["blocks"]}
+    pinned = by_name(common.json_tools(project))  # pinned to the project itself: its features count
+    assert json.loads(pinned["experimental"]())["features"][0]["on"] is True

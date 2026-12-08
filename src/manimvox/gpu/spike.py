@@ -12,6 +12,7 @@ import json
 import sys
 import time
 
+from ..experimental import ExperimentalOff, here, require
 from ..kit.theme import Theme
 from .backend import Backend, BackendUnavailable, GpuLayer
 from .chromium_backend import ChromiumBackend
@@ -139,6 +140,11 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if bool(args.block) != bool(args.out):
         ap.error("--block and --out go together")
+    try:
+        require("gpu", here())
+    except ExperimentalOff as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     if args.block:
         try:
             adapter = render_block(args.block, args.out, size=args.size, time=args.time, backends=args.backend)

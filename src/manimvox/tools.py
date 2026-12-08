@@ -504,19 +504,24 @@ def _roots(root: str | None) -> list[Path]:
 
 
 @_tool
-def list_blocks(root: str | None = None) -> BlocksResult:
-    """List the blocks: ready-made charts and diagrams that add_block copies into a project. A block whose kind is
-    "gpu" is an experimental shader layer that add_block cannot copy yet.
+def list_blocks(root: str | None = None, project: str | None = None) -> BlocksResult:
+    """List the blocks: ready-made charts and diagrams that add_block copies into a project. Blocks whose kind is
+    "gpu" (experimental shader layers that add_block cannot copy yet) are listed only while the experimental
+    feature "gpu" is on (see the experimental tool).
 
     Args:
         root: A registry folder of your own to read instead of the bundled one, or several joined by the path
             separator (":" on Linux and macOS, ";" on Windows), the first one winning when a name repeats. Each
             block says which folder it came from. Only name a folder you trust: its blocks are plain Python.
+        project: The project folder, or any folder inside it, whose series.json may turn on experimental features.
+            Blocks are listed before a project exists too: then only MANIMVOX_EXPERIMENTAL counts.
     """
     from .blocks import all_blocks_multi
+    from .experimental import enabled, project_of
 
+    gpu = enabled("gpu", project_of(project))
     return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind)
-                               for b in all_blocks_multi(_roots(root))])
+                               for b in all_blocks_multi(_roots(root)) if gpu or b.kind != "gpu"])
 
 
 def _add_blocks(project: str, names: list[str], force: bool, hint: str, roots: list[Path] | None = None) -> AddResult:
@@ -634,6 +639,43 @@ def package(project: str) -> PackageResult:
                    f"share/{z.stem}/ includes FACTS.md (it cites your sources and code paths); "
                    "remove it before sharing if those are private" if facts else "")
         for z in zips], unrendered(pr))
+
+
+@dataclass(frozen=True)
+class FeatureInfo:
+    name: str
+    description: str
+    on: bool
+    where: str  # "series.json", "MANIMVOX_EXPERIMENTAL", both joined by " and ", or "" when off
+
+
+@dataclass(frozen=True)
+class ExperimentalResult:
+    ok: bool
+    features: list[FeatureInfo]
+    unknown: list[str]  # names in series.json that are not features (any more); they are ignored
+
+
+@_tool
+def experimental(project: str | None = None) -> ExperimentalResult:
+    """List the experimental features and whether each is on. Experimental features are off by default and may change
+    or go away. This tool cannot turn one on or off: ask the user, and with their go-ahead run
+    `manimvox experimental on|off NAME` in the project folder, or ask them to run it.
+
+    Args:
+        project: The project folder, or any folder inside it; leave out, or give a folder with no project, to see
+            only what MANIMVOX_EXPERIMENTAL turns on.
+    """
+    from .experimental import ENV, FEATURES, env_features, project_features, project_of
+
+    root = project_of(project)
+    if root is not None:
+        _open(str(root))  # a broken series.json, a bad "experimental" value included, is reported, not read as off
+    listed, env = project_features(root), env_features()
+    features = [FeatureInfo(n, d, n in listed or n in env,
+                            " and ".join(w for w, hit in (("series.json", n in listed), (ENV, n in env)) if hit))
+                for n, d in FEATURES.items()]
+    return ExperimentalResult(True, features, sorted(listed - set(FEATURES)))
 
 
 @_tool
@@ -1085,9 +1127,9 @@ def export_edit(project: str, name: str, voice: str | None = None, allow_downloa
 
 TOOLS = (new_project, brief_questions, write_brief, draft, render, check, contact_sheet, voices, prepare_voice,
          list_blocks, add_block, join, index, package, doctor, fetch_asset, list_assets, probe_media, new_edit,
-         render_edit, transcribe_media, sync_media, export_edit)
+         render_edit, transcribe_media, sync_media, export_edit, experimental)
 # the tool for each command a skill may name; `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
 COMMANDS = {"new": "new_project", "brief": "write_brief", "draft": "draft", "render": "render", "check": "check", "sheets": "contact_sheet", "voices": "voices",
             "add": "add_block", "join": "join", "index": "index", "package": "package", "doctor": "doctor",
-            "assets": "fetch_asset", "edit": "render_edit"}
+            "assets": "fetch_asset", "edit": "render_edit", "experimental": "experimental"}
 SHELL_ONLY = frozenset({"skills", "blocks"})  # skills installs into coding agents; blocks check runs a folder's code: neither is an agent tool

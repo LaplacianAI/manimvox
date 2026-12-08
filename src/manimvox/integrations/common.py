@@ -59,7 +59,10 @@ def json_tool(fn: Callable) -> Callable[..., str]:
 
 
 PINNED = ("project", "directory")  # the folder argument: `directory` for new_project, `project` for the rest
-NO_PROJECT_YET = {"new_project"}  # the only tool that may run before series.json exists
+# tools that read a project when there is one: pinned to a folder with no series.json they get no project at all,
+# never a parent folder's, so a folder inside another project cannot reach that project's settings
+PROJECT_OPTIONAL = {"list_blocks", "experimental"}
+NO_PROJECT_YET = {"new_project"} | PROJECT_OPTIONAL  # tools that may run before series.json exists
 PATH_SUFFIXES = (".wav", ".onnx")
 MEDIA_PATHS = ("path", "files")  # the media tools' file arguments, confined like `output`
 
@@ -97,7 +100,8 @@ def bound(fn: Callable, root: str | Path) -> Callable:
     voice file paths (xtts clone=, piper .onnx), which must resolve inside root. Symbolic links are followed before
     the check, so a link inside the project to footage kept elsewhere is refused too: copy the file in, or pin the
     tools to a folder that holds it. A tool that takes a project, other than new_project, needs root itself to hold
-    series.json, so a folder inside another project cannot reach that project. A refusal is a ToolError, or an
+    series.json, so a folder inside another project cannot reach that project; list_blocks and experimental run
+    without one, and then see no project at all. A refusal is a ToolError, or an
     "error: ..." string from a function that returns text.
 
     What is not confined: paths written inside series.json (episode files, post.music, voice) and the episode Python that
@@ -141,15 +145,45 @@ def bound(fn: Callable, root: str | Path) -> Callable:
                 return refuse(str(e))
             if ref is not None and _confined(ref, root) is None:
                 return refuse(f"the voice file must be inside the project folder {root}")
-        return fn(**given, **{n: str(root) for n in pinned})
+        here = None if fn.__name__ in PROJECT_OPTIONAL and not (root / SERIES_FILE).is_file() else str(root)
+        return fn(**given, **{n: here for n in pinned})
 
     run.__name__ = run.__qualname__ = fn.__name__
     run.__module__ = fn.__module__
-    drop = re.compile(rf"^\s+({'|'.join(pinned)}): ") if pinned else None
-    run.__doc__ = "\n".join(line for line in (fn.__doc__ or "").splitlines() if not (drop and drop.match(line)))
+    run.__doc__ = _drop_arg_docs(fn.__doc__ or "", pinned)
     run.__annotations__ = {n: hints[n] for n in new_sig.parameters} | {"return": hints["return"]}
     run.__signature__ = new_sig
     return run
+
+
+def _drop_arg_docs(doc: str, names) -> str:
+    """`doc` without the Args entries of `names`, continuation lines included (they are indented deeper). Only lines
+    inside the Args section count, and blank lines that end a dropped entry stay, so the next section keeps its gap."""
+    entry = re.compile(rf"^(\s+)({'|'.join(names)}): ") if names else None
+    out: list[str] = []
+    args = cut = None  # indent of the "Args:" line while inside that section; of the entry being dropped
+    blanks: list[str] = []  # blank lines met while dropping: kept unless the entry goes on after them
+    for line in doc.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if not line.strip():
+            (blanks if cut is not None else out).append(line)
+            continue
+        if cut is not None and indent > cut:
+            blanks = []  # still the dropped entry: its blank lines go with it
+            continue
+        cut = None
+        out += blanks
+        blanks = []
+        if args is not None and indent <= args:
+            args = None  # a line no deeper than "Args:" starts the next section
+        if line.strip() == "Args:":
+            args = indent
+        m = entry.match(line) if entry and args is not None else None
+        if m:
+            cut = len(m.group(1))
+            continue
+        out.append(line)
+    return "\n".join(out + blanks)
 
 
 def json_tools(project: str | Path | None = None) -> list[Callable[..., str]]:
