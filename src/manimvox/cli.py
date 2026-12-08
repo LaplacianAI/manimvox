@@ -196,13 +196,24 @@ def _cmd_add(args) -> int:
 
 
 def _cmd_experimental(args) -> int:
+    from .experimental import here, set_feature
     from .tools import experimental
 
-    if args.action in ("on", "off") and not args.name:
-        print(f"error: manimvox experimental {args.action} needs a feature name", file=sys.stderr)
-        return 2
-    # the user typed the command: that is the agreement the tool asks for
-    r = experimental(str(Path.cwd()), args.name, args.action == "on" if args.action else None, user_agreed=True)
+    if args.action in ("on", "off"):  # only here: the agent tool lists, it never changes the gate
+        if not args.name:
+            print(f"error: manimvox experimental {args.action} needs a feature name", file=sys.stderr)
+            return 2
+        root = here()
+        if root is None:
+            print(f"error: manimvox experimental {args.action} changes a project's series.json; run it inside a "
+                  "project, or set MANIMVOX_EXPERIMENTAL instead", file=sys.stderr)
+            return 1
+        try:
+            set_feature(root, args.name, args.action == "on")
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+    r = experimental(str(Path.cwd()))  # outside a project it lists what MANIMVOX_EXPERIMENTAL turns on
     for f in r.features:
         state = f"on ({f.where})" if f.on else "off"
         print(f"{f.name:<8} {state:<36} {f.description}")

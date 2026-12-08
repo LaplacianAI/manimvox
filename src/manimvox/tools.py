@@ -513,14 +513,13 @@ def list_blocks(root: str | None = None, project: str | None = None) -> BlocksRe
         root: A registry folder of your own to read instead of the bundled one, or several joined by the path
             separator (":" on Linux and macOS, ";" on Windows), the first one winning when a name repeats. Each
             block says which folder it came from. Only name a folder you trust: its blocks are plain Python.
-        project: The project folder; its own series.json may turn on experimental features (none without one).
+        project: The project folder, or any folder inside it, whose series.json may turn on experimental features.
+            Blocks are listed before a project exists too: then only MANIMVOX_EXPERIMENTAL counts.
     """
     from .blocks import all_blocks_multi
-    from .experimental import enabled
+    from .experimental import enabled, project_of
 
-    # only the folder itself, never a parent: a folder an agent is pinned to must not take a parent project's flags.
-    # Blocks are listed before a project exists, and then only MANIMVOX_EXPERIMENTAL counts.
-    gpu = enabled("gpu", Path(project).expanduser() if project else None)
+    gpu = enabled("gpu", project_of(project))
     return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind)
                                for b in all_blocks_multi(_roots(root)) if gpu or b.kind != "gpu"])
 
@@ -658,30 +657,21 @@ class ExperimentalResult:
 
 
 @_tool
-def experimental(project: str, name: str | None = None, on: bool | None = None,
-                 user_agreed: bool = False) -> ExperimentalResult:
-    """List the experimental features and whether each is on, or turn one on or off in the project's series.json.
-    Experimental features are off by default and may change or go away. Ask the user before turning one on or off;
-    with no way to ask, leave it as it is. The MANIMVOX_EXPERIMENTAL variable also turns features on and is not
-    changed here.
+def experimental(project: str | None = None) -> ExperimentalResult:
+    """List the experimental features and whether each is on. Experimental features are off by default and may change
+    or go away. This tool cannot turn one on or off: ask the user, and with their go-ahead run
+    `manimvox experimental on|off NAME` in the project folder, or ask them to run it.
 
     Args:
-        project: The project folder, or any folder inside it.
-        name: A feature to turn on or off, such as "gpu". Leave out to only list.
-        on: True turns `name` on, False turns it off. Required with `name`, and only with it.
-        user_agreed: True only when the user has agreed to this change; a change without it is refused.
+        project: The project folder, or any folder inside it; leave out, or give a folder with no project, to see
+            only what MANIMVOX_EXPERIMENTAL turns on.
     """
-    from .experimental import ENV, FEATURES, env_features, project_features, set_feature
+    from .experimental import ENV, FEATURES, env_features, project_features, project_of
 
-    if (name is None) != (on is None):
-        raise ValueError("pass a feature name and on=true or on=false together, or neither to only list")
-    pr = _open(project)
-    if name is not None:
-        if not user_agreed:
-            raise ToolError(f"turning {name!r} {'on' if on else 'off'} changes series.json: ask the user first, then "
-                            "call this tool again with user_agreed=true")
-        set_feature(pr.root, name, on)
-    listed, env = project_features(pr.root), env_features()
+    root = project_of(project)
+    if root is not None:
+        _open(str(root))  # a broken series.json, a bad "experimental" value included, is reported, not read as off
+    listed, env = project_features(root), env_features()
     features = [FeatureInfo(n, d, n in listed or n in env,
                             " and ".join(w for w, hit in (("series.json", n in listed), (ENV, n in env)) if hit))
                 for n, d in FEATURES.items()]

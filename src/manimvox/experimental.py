@@ -4,14 +4,17 @@ A feature is on when the `MANIMVOX_EXPERIMENTAL` environment variable names it (
 whole machine or one shell) or a project's series.json lists it under "experimental" (for that project). Names are
 compared without case. An unknown name is ignored, so a config keeps working after its feature graduates and its
 name is removed from FEATURES.
-Agents ask the user before turning a feature on or off (the manimvox skills say so).
+A feature is turned on or off only by a person, with `manimvox experimental on|off NAME` or by editing series.json:
+the agent tools can list features but not change them, so no model can turn one on by itself.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ENV = "MANIMVOX_EXPERIMENTAL"
@@ -48,14 +51,22 @@ def project_features(root: Path | None) -> set[str]:
         return set()  # load_project reports a broken series.json; the gate only reads it
 
 
-def here() -> Path | None:
-    """The project the working folder is in, or None outside one (commands like the GPU spike run anywhere)."""
+def project_of(folder: str | Path | None) -> Path | None:
+    """The project `folder` is in (it or a parent holds series.json), or None outside one. Every reader of the gate
+    looks a project up this way, so a subfolder sees the same features from the CLI, the spike and the tools."""
     from .project import ProjectError, find_project
 
+    if folder is None:
+        return None
     try:
-        return find_project(Path.cwd())
+        return find_project(Path(folder).expanduser())
     except ProjectError:
         return None
+
+
+def here() -> Path | None:
+    """The project the working folder is in, or None outside one (commands like the GPU spike run anywhere)."""
+    return project_of(Path.cwd())
 
 
 def enabled(name: str, root: Path | None = None) -> bool:
@@ -89,7 +100,12 @@ def set_feature(root: Path, name: str, on: bool) -> list[str]:
     name = _norm(name)
     if name not in FEATURES:
         raise ValueError(f"unknown experimental feature {name!r}; known: {', '.join(FEATURES)}")
-    f = Path(root) / "series.json"
+    f = (Path(root) / "series.json").resolve()  # through a link to a shared file: write the file itself
+    with _locked(f):
+        return _set(f, name, on)
+
+
+def _set(f: Path, name: str, on: bool) -> list[str]:
     data = json.loads(f.read_text(encoding="utf-8"))
     if not isinstance(data, dict):  # a bad file, so ValueError like every other series.json problem
         raise ValueError(f"{f} must hold a JSON object, got {type(data).__name__}")  # noqa: TRY004
@@ -100,6 +116,25 @@ def set_feature(root: Path, name: str, on: bool) -> list[str]:
         data.pop(KEY, None)
     _write_atomic(f, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return names
+
+
+@contextlib.contextmanager
+def _locked(path: Path, wait: float = 10.0):
+    """Hold `path`.lock while reading and rewriting `path`, so two changes at once cannot lose one."""
+    lock = path.with_name(path.name + ".lock")
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            if time.monotonic() > deadline:
+                raise ValueError(f"{lock} is held by another change; if none is running, delete it") from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
 
 
 def _write_atomic(path: Path, text: str) -> None:

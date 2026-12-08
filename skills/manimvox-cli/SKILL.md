@@ -51,7 +51,7 @@ Ask the user before installing anything: a system package, manimvox itself, or a
 | `manimvox check edit NAME` | none | nothing; prints where each piece of `edits/NAME` lands | 1 on findings (a time past a file's end, a crop or box outside the picture, a hook that does not import) | `check` with `what="edit"` |
 | `manimvox voices [ENGINE]` | `--prepare ENGINE[:VOICE]`, `-y` | model files in the cache | 1 on a voice error | `voices`; `--prepare` is `prepare_voice` |
 | `manimvox add [BLOCK ...]` | `--list`, `--force`, `--root PATH` (repeatable) | `blocks/<block>.py`, `blocks/__init__.py` | 1 on an unknown block or one already in the project without `--force` | `add_block`; `--list` is `list_blocks`; `--root` is their `root` argument; the command also reads `MANIMVOX_BLOCKS`, the tools do not |
-| `manimvox experimental [on\|off NAME]` | none | with `on`/`off`, the `experimental` list in `series.json` | 1 outside a project or on an unknown feature | `experimental` (`name` and `on` to turn one on or off) |
+| `manimvox experimental [on\|off NAME]` | none | with `on`/`off`, the `experimental` list in `series.json` | 1 when `on`/`off` runs outside a project, or on an unknown feature | `experimental` (lists only) |
 | `manimvox blocks check PATH` | `--render` (also render each registry block's `demo.py`; slow, off by default), `--json` | nothing; prints a report (JSON with `--json`) | 1 on any error, 0 on warnings only | no tool; runs a block's code after its static checks pass, so use only folders you trust |
 | `manimvox assets add URL` | `--licence ID`, `--credit TEXT`, `--name FILE`, `--non-commercial`, `-y` / `--yes` | `research/assets/<file>`, `research/assets.json`, an entry under `## Assets` in `FACTS.md` | 1 on a refused licence, a checksum mismatch, a file already there that differs, or no `--yes` with no terminal | `fetch_asset` (downloads only with `yes=true`; without it the result holds what to ask the user) |
 | `manimvox assets list` | none | nothing | 1 outside a project | `list_assets` |
@@ -84,7 +84,7 @@ Experimental features are off by default and may change or go away. Today there 
 - `manimvox experimental` lists each feature, `on` or `off`, and where it is turned on. A name in `series.json` that is no longer a feature is shown as `unknown, ignored`.
 - `manimvox experimental on gpu` and `manimvox experimental off gpu` change the project's `series.json` (`"experimental": ["gpu"]`). `MANIMVOX_EXPERIMENTAL=gpu` (names separated by commas) turns it on for a whole shell or machine instead; the command does not change that variable.
 - **Ask the user before turning a feature on or off**, and say that it is experimental. Turn it off again when the user asks. With no way to ask, leave it as it is and report that the feature is off.
-- Without a shell, the `experimental` tool lists the features; pass `name`, `on` and `user_agreed=true` to turn one on or off, only after the user agreed; without `user_agreed` the change is refused. `list_blocks` takes `project`, so that project's own `series.json` (not a parent's) can show its GPU blocks. Feature names ignore case.
+- The `experimental` tool only lists the features; no tool can turn one on or off. After the user agrees, run `manimvox experimental on|off NAME` in the project folder; without a shell, give the user that command to run. `list_blocks` takes `project` (the project folder or any folder inside it), so that project's `series.json` can show its GPU blocks. Feature names ignore case.
 
 ## Reading the output
 

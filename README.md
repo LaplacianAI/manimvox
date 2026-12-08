@@ -461,7 +461,7 @@ Install the `matplotlib` or `plotly` extra for them (see the extras table). Plot
 
 `pron` holds pairs of regex and spoken form, applied to what the voice says and never to the subtitles. Common terms such as API, JSON and SQL are already handled.
 
-`experimental` lists experimental features this project turns on, such as `["gpu"]` (GPU shader blocks). They are off by default and may change or go away; `manimvox experimental` lists them and `manimvox experimental on|off NAME` changes this list. A name that is no longer a feature is ignored.
+`experimental` lists experimental features this project turns on, such as `["gpu"]` (GPU shader blocks). They are off by default and may change or go away; `manimvox experimental` lists them and `manimvox experimental on|off NAME` changes this list (only a person, or an agent running that command after asking you, can: the agent tools only list). A name that is no longer a feature is ignored.
 
 ### Themes
 
