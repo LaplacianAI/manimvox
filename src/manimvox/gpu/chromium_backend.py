@@ -152,6 +152,8 @@ class ChromiumBackend:
             self.adapter = "chromium WebGPU: " + self._page.evaluate(JS, {"probe": True})["adapter"]
         except Exception as e:
             self.close()
+            if "Executable doesn't exist" in str(e):  # playwright is installed, its browser is not downloaded yet
+                raise BackendUnavailable("Chromium is not downloaded: run `playwright install chromium`") from e
             raise BackendUnavailable(f"chromium WebGPU is not usable: {str(e).splitlines()[0] if str(e) else e!r}") from e
         return self.adapter
 

@@ -1,0 +1,179 @@
+"""EXPERIMENTAL (issue #77, section 7): which GPU renderers work on this machine, and which one to use.
+
+A renderer is one way to run the WGSL layers: wgpu on one adapter, through that adapter's graphics API (Vulkan, Metal,
+D3D12 or OpenGL) on a GPU or on a CPU driver such as Mesa llvmpipe, or headless Chromium's WebGPU (SwiftShader, on the
+CPU). OpenGL is not a renderer of its own: it is wgpu's GL backend, listed when wgpu finds a GL adapter.
+
+`probe()` draws a small test frame on every renderer, so one is called usable only after it has drawn. `select()`
+opens the renderer a name asks for and keeps it open for the render:
+
+- `auto`: wgpu on a GPU (discrete, then integrated, then virtual), then wgpu on the CPU, then Chromium;
+- `wgpu`: the best wgpu adapter; `wgpu:<api>` (wgpu:vulkan, wgpu:metal, wgpu:d3d12, wgpu:gl): the best of that API;
+- `chromium`: headless Chromium.
+
+Nothing here imports `wgpu` or `playwright` until a renderer is probed or selected.
+"""
+from __future__ import annotations
+
+import importlib.util
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+
+from .backend import Backend, BackendUnavailable, GpuLayer
+from .theme import ThemeUniform
+
+AUTO = "auto"
+BACKENDS = ("wgpu", "chromium")
+# wgpu's adapter_type and backend_type, as the probe names them
+DEVICES = {"DiscreteGPU": "discrete", "IntegratedGPU": "integrated", "VirtualGPU": "virtual", "CPU": "cpu"}
+APIS = {"Vulkan": "vulkan", "Metal": "metal", "D3D12": "d3d12", "OpenGL": "gl"}
+RANK = {"discrete": 0, "integrated": 1, "virtual": 2, "unknown": 3, "cpu": 4}  # within one backend; lower first
+TEST_SIZE = (16, 16)
+TEST_SHADER = "fn shade(uv: vec2<f32>) -> vec4<f32> {\n  return vec4<f32>(uv.x, uv.y, theme.bg.b, 1.0);\n}\n"
+
+
+@dataclass(frozen=True)
+class Renderer:
+    """One renderer as the probe found it."""
+
+    id: str  # what `--renderer` takes: wgpu:metal, wgpu:vulkan, wgpu:gl, chromium; or wgpu when wgpu has none
+    backend: str  # wgpu or chromium
+    api: str  # Vulkan, Metal, D3D12, OpenGL, WebGPU, or "" when unknown
+    adapter: str  # the device's name, or "" before it opened
+    device: str  # discrete, integrated, virtual, cpu or unknown
+    hardware: bool  # a GPU, not a CPU driver
+    usable: bool  # it drew the test frame
+    reason: str = ""  # why it is not usable
+    test_ms: float | None = None  # how long opening it and drawing the test frame took
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    renderer: Renderer  # what is known before trying it
+    make: Callable[[], Backend]
+
+
+def _missing(backend: str, reason: str) -> Renderer:
+    return Renderer(backend, backend, "", "", "unknown", False, False, reason)
+
+
+def _wgpu_candidates() -> tuple[list[_Candidate], list[Renderer]]:
+    from .wgpu_backend import WgpuBackend
+
+    try:
+        import wgpu
+    except ImportError:
+        return [], [_missing("wgpu", "wgpu is not installed (pip install 'manimvox[gpu]')")]
+    try:
+        adapters = wgpu.gpu.enumerate_adapters_sync()
+    except Exception as e:  # noqa: BLE001 - wgpu raises several types when no driver loads
+        return [], [_missing("wgpu", f"wgpu could not list adapters: {e}")]
+    if not adapters:
+        return [], [_missing("wgpu", "wgpu found no adapter: no GPU driver, and no CPU driver such as Mesa llvmpipe")]
+    found = []
+    for a in adapters:
+        info = a.info
+        api, device = info.get("backend_type", ""), DEVICES.get(info.get("adapter_type", ""), "unknown")
+        r = Renderer(f"wgpu:{APIS.get(api, api.lower() or 'unknown')}", "wgpu", api, info.get("device", ""), device,
+                     device in ("discrete", "integrated", "virtual"), False)
+        found.append(_Candidate(r, lambda a=a: WgpuBackend(a)))
+    return found, []
+
+
+def _chromium_candidates() -> tuple[list[_Candidate], list[Renderer]]:
+    from .chromium_backend import ChromiumBackend
+
+    if importlib.util.find_spec("playwright") is None:
+        return [], [_missing("chromium", "playwright is not installed (pip install 'manimvox[gpu]', then "
+                                         "playwright install chromium)")]
+    r = Renderer("chromium", "chromium", "WebGPU", "", "cpu", False, False)  # SwiftShader: WebGPU on the CPU
+    return [_Candidate(r, ChromiumBackend)], []
+
+
+FINDERS: dict[str, Callable[[], tuple[list[_Candidate], list[Renderer]]]] = {
+    "wgpu": _wgpu_candidates, "chromium": _chromium_candidates}
+
+
+def _rank(r: Renderer) -> tuple[int, int]:
+    return BACKENDS.index(r.backend), RANK.get(r.device, RANK["unknown"])
+
+
+def _try(c: _Candidate) -> tuple[Renderer, Backend | None]:
+    """Open the candidate and draw the test frame. On success the backend stays open, for the caller to use or close."""
+    from ..kit.theme import Theme
+
+    be = c.make()
+    t0 = time.perf_counter()
+    try:
+        adapter = be.open()
+        be.render([GpuLayer(TEST_SHADER)], ThemeUniform.from_theme(Theme.from_dict({})), TEST_SIZE, time=1.0)
+    except Exception as e:  # noqa: BLE001 - a renderer that fails in any way is reported, never raised
+        be.close()
+        reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
+        return replace(c.renderer, reason=reason), None
+    ms = (time.perf_counter() - t0) * 1000
+    return replace(c.renderer, adapter=c.renderer.adapter or adapter, usable=True, test_ms=round(ms, 1)), be
+
+
+def probe(backends: tuple[str, ...] = BACKENDS) -> list[Renderer]:
+    """Every renderer of `backends`, best first by the `auto` order, each tried with a test frame and closed again.
+    A renderer that cannot run is listed with its reason; that is not an error."""
+    out: list[Renderer] = []
+    for name in backends:
+        candidates, missing = FINDERS[name]()
+        out += missing
+        for c in candidates:
+            r, be = _try(c)
+            if be is not None:
+                be.close()
+            out.append(r)
+    return sorted(out, key=lambda r: (not r.usable, _rank(r)))
+
+
+def _wanted(spec: str) -> Callable[[Renderer], bool]:
+    if spec == AUTO:
+        return lambda r: True
+    if spec in BACKENDS:
+        return lambda r: r.backend == spec
+    if spec.startswith("wgpu:") and spec != "wgpu:":
+        return lambda r: r.id == spec
+    raise ValueError(f"unknown renderer {spec!r}: use auto, wgpu, wgpu:<api> (wgpu:vulkan, wgpu:metal, wgpu:d3d12, "
+                     "wgpu:gl) or chromium")
+
+
+def choose(renderers: list[Renderer], spec: str = AUTO) -> Renderer:
+    """The renderer `spec` picks from probed `renderers` (see the module docstring for the order)."""
+    spec = (spec or AUTO).strip().lower()
+    want = _wanted(spec)
+    pool = sorted((r for r in renderers if r.usable and want(r)), key=_rank)
+    if pool:
+        return pool[0]
+    raise BackendUnavailable(_none_message(spec, [r for r in renderers if want(r)], renderers))
+
+
+def _none_message(spec: str, tried: list[Renderer], everything: list[Renderer]) -> str:
+    why = "; ".join(f"{r.id}: {r.reason}" for r in tried if r.reason) or "no such renderer here"
+    usable = sorted({r.id for r in everything if r.usable})
+    tail = f"; usable here: {', '.join(usable)}" if usable else "; `manimvox gpu status` lists what works here"
+    return f"no usable renderer for {spec} ({why}){tail}"
+
+
+def select(spec: str = AUTO) -> tuple[Renderer, Backend]:
+    """Open the renderer `spec` names and return it with its backend, open; the caller closes it. Tries the
+    candidates in the `auto` order and stops at the first that draws the test frame, so Chromium starts only when no
+    wgpu adapter works. Raises BackendUnavailable naming why each candidate failed."""
+    spec = (spec or AUTO).strip().lower()
+    want = _wanted(spec)
+    tried: list[Renderer] = []
+    for name in BACKENDS:
+        if spec not in (AUTO, name) and not spec.startswith(f"{name}:"):
+            continue
+        candidates, missing = FINDERS[name]()
+        tried += missing
+        for c in sorted((c for c in candidates if want(c.renderer)), key=lambda c: _rank(c.renderer)):
+            r, be = _try(c)
+            if be is not None:
+                return r, be
+            tried.append(r)
+    raise BackendUnavailable(_none_message(spec, tried, tried))

@@ -16,6 +16,7 @@ from ..experimental import ExperimentalOff, here, require
 from ..kit.theme import Theme
 from .backend import Backend, BackendUnavailable, GpuLayer
 from .chromium_backend import ChromiumBackend
+from .probe import AUTO, select
 from .theme import ThemeUniform
 from .wgpu_backend import WgpuBackend
 
@@ -50,27 +51,22 @@ def block_layer(name: str, root=None) -> GpuLayer:
     return GpuLayer(shader, data["layer"], tuple(data.get("uniforms", ())), {}, seed=1)
 
 
-def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float = 4.0,
-                 backends: list[str] | None = None, root=None) -> str:
-    """Render one frame of a GPU block to the PNG `out` on the first of `backends` that opens (default wgpu, then
-    chromium) and return its adapter's name. Raises BackendUnavailable naming why each one failed."""
+def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float = 4.0, renderer: str = AUTO,
+                 root=None) -> str:
+    """Render one frame of a GPU block to the PNG `out` on the renderer `renderer` picks (`manimvox.gpu.probe`:
+    auto, wgpu, wgpu:<api> or chromium) and return its adapter's name. Raises BackendUnavailable naming why each
+    candidate failed."""
     from PIL import Image
 
     layer = block_layer(name, root)
     theme = ThemeUniform.from_theme(Theme.from_dict({}))
-    reasons = []
-    for be in make_backends(backends):
-        try:
-            adapter = be.open()
-            data = be.render([layer], theme, size, time=time)
-        except BackendUnavailable as e:
-            reasons.append(f"{be.name}: {e}")
-            continue
-        finally:
-            be.close()
-        Image.frombytes("RGBA", size, data).save(out)
-        return adapter
-    raise BackendUnavailable(f"no backend could render: {'; '.join(reasons)}")
+    found, be = select(renderer)
+    try:
+        data = be.render([layer], theme, size, time=time)
+    finally:
+        be.close()
+    Image.frombytes("RGBA", size, data).save(out)
+    return f"{found.adapter} via {found.id}"
 
 
 def make_backends(names: list[str] | None = None) -> list[Backend]:
@@ -131,7 +127,10 @@ def _size(text: str) -> tuple[int, int]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m manimvox.gpu.spike", description=__doc__.splitlines()[0])
-    ap.add_argument("--backend", action="append", choices=["wgpu", "chromium"], help="only this backend (repeatable)")
+    ap.add_argument("--backend", action="append", choices=["wgpu", "chromium"],
+                    help="measure only this backend (repeatable)")
+    ap.add_argument("--renderer", default=AUTO, help="the renderer for --block: auto (default), wgpu, wgpu:<api> "
+                                                       "such as wgpu:vulkan, or chromium (see `manimvox gpu status`)")
     ap.add_argument("--frames", type=_positive, default=WARM_FRAMES, help="warm frames to time (default 5)")
     ap.add_argument("--block", help="render one frame of this registry GPU block (needs --out) instead of measuring")
     ap.add_argument("--out", help="the PNG file for --block")
@@ -147,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.block:
         try:
-            adapter = render_block(args.block, args.out, size=args.size, time=args.time, backends=args.backend)
+            adapter = render_block(args.block, args.out, size=args.size, time=args.time, renderer=args.renderer)
         except (ValueError, BackendUnavailable) as e:
             print(f"error: {e}", file=sys.stderr)
             return 1

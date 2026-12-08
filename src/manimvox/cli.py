@@ -222,6 +222,32 @@ def _cmd_experimental(args) -> int:
     return 0
 
 
+def _cmd_gpu(args) -> int:
+    import json
+    from dataclasses import asdict
+
+    from .tools import ToolError, gpu_status
+
+    try:
+        r = gpu_status(str(Path.cwd()))
+    except ToolError as e:  # the "gpu" feature is off: the message says how to turn it on
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(asdict(r), indent=2))
+        return 0 if r.ok else 1
+    for x in r.renderers:
+        state = f"ok, test frame {x.test_ms:.0f} ms" if x.usable else f"unusable: {x.reason}"
+        kind = "GPU" if x.hardware else ("CPU" if x.device == "cpu" else x.device)
+        name = f"{x.adapter} ({kind})" if x.adapter else ""
+        print(f"{x.id:<12} {name:<36} {state}")
+    if r.ok:
+        print(f"auto picks: {r.auto}")
+    else:
+        print(f"error: {r.hint}", file=sys.stderr)
+    return 0 if r.ok else 1
+
+
 def _cmd_assets(args) -> int:
     from . import assets
     from .project import find_project
@@ -550,6 +576,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("action", nargs="?", choices=["on", "off"], help="on or off (leave out to list)")
     s.add_argument("name", nargs="?", help="the feature, such as gpu")
     s.set_defaults(func=_cmd_experimental)
+
+    s = p._sub.add_parser("gpu", help="experimental GPU layers: which renderers work here (needs the gpu feature)")
+    g = s.add_subparsers(dest="gpu_command", required=True)
+    st = g.add_parser("status", help="try every GPU renderer with a test frame and say which one auto picks")
+    st.add_argument("--json", action="store_true", help="print the report as JSON")
+    st.set_defaults(func=_cmd_gpu)
 
     s = p._sub.add_parser("assets", help="fetch a model, scan, dataset or image into research/, with its licence")
     sub = s.add_subparsers(dest="action", metavar="<action>", required=True)

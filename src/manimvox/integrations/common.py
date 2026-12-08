@@ -61,7 +61,7 @@ def json_tool(fn: Callable) -> Callable[..., str]:
 PINNED = ("project", "directory")  # the folder argument: `directory` for new_project, `project` for the rest
 # tools that read a project when there is one: pinned to a folder with no series.json they get no project at all,
 # never a parent folder's, so a folder inside another project cannot reach that project's settings
-PROJECT_OPTIONAL = {"list_blocks", "experimental"}
+PROJECT_OPTIONAL = {"list_blocks", "experimental", "gpu_status"}
 NO_PROJECT_YET = {"new_project"} | PROJECT_OPTIONAL  # tools that may run before series.json exists
 PATH_SUFFIXES = (".wav", ".onnx")
 MEDIA_PATHS = ("path", "files")  # the media tools' file arguments, confined like `output`
@@ -100,8 +100,8 @@ def bound(fn: Callable, root: str | Path) -> Callable:
     voice file paths (xtts clone=, piper .onnx), which must resolve inside root. Symbolic links are followed before
     the check, so a link inside the project to footage kept elsewhere is refused too: copy the file in, or pin the
     tools to a folder that holds it. A tool that takes a project, other than new_project, needs root itself to hold
-    series.json, so a folder inside another project cannot reach that project; list_blocks and experimental run
-    without one, and then see no project at all. A refusal is a ToolError, or an
+    series.json, so a folder inside another project cannot reach that project; list_blocks, experimental and
+    gpu_status run without one, and then see no project at all. A refusal is a ToolError, or an
     "error: ..." string from a function that returns text.
 
     What is not confined: paths written inside series.json (episode files, post.music, voice) and the episode Python that

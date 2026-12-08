@@ -7,10 +7,17 @@ from .theme import ThemeUniform
 FORMAT = "rgba8unorm"
 
 
+def describe(info) -> str:
+    """An adapter's name as the probe and the spike print it: device, type and graphics API."""
+    return f"{info['device']} ({info['adapter_type']}, {info['backend_type']})"
+
+
 class WgpuBackend:
     name = "wgpu"
 
-    def __init__(self) -> None:
+    def __init__(self, adapter=None) -> None:
+        """`adapter`: a wgpu adapter the probe chose (`manimvox.gpu.probe`); None lets wgpu pick one."""
+        self._chosen = adapter
         self._wgpu = None
         self._device = None
         self._pipes: dict[str, tuple] = {}
@@ -21,16 +28,20 @@ class WgpuBackend:
             import wgpu
         except ImportError as e:
             raise BackendUnavailable("wgpu is not installed (pip install 'manimvox[gpu]')") from e
-        try:
-            adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
-        except Exception as e:  # wgpu raises RuntimeError and others when no adapter exists
-            raise BackendUnavailable(f"wgpu found no adapter: {e}") from e
+        adapter = self._chosen
+        if adapter is None:
+            try:
+                adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
+            except Exception as e:  # wgpu raises RuntimeError and others when no adapter exists
+                raise BackendUnavailable(f"wgpu found no adapter: {e}") from e
         if adapter is None:
             raise BackendUnavailable("wgpu found no adapter")
+        try:
+            self._device = adapter.request_device_sync()
+        except Exception as e:  # an adapter that is listed but cannot give a device (a broken GL driver)
+            raise BackendUnavailable(f"wgpu could not open {describe(adapter.info)}: {e}") from e
         self._wgpu = wgpu
-        self._device = adapter.request_device_sync()
-        info = adapter.info
-        self.adapter = f"{info['device']} ({info['adapter_type']}, {info['backend_type']})"
+        self.adapter = describe(adapter.info)
         return self.adapter
 
     def close(self) -> None:

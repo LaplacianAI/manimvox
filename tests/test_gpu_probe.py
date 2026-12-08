@@ -1,0 +1,167 @@
+"""GPU renderer probe and selection: ordering, names and failures need no adapter; the real probe is marked `gpu`."""
+import json
+from typing import ClassVar
+
+import pytest
+
+from manimvox.gpu import probe as gp
+from manimvox.gpu.backend import BackendUnavailable
+
+
+class Fake:
+    """A backend that opens and draws, or fails with `fails`; it records what happened to it."""
+
+    log: ClassVar[list] = []
+
+    def __init__(self, label, fails=None, adapter=None):
+        self.label, self.fails, self.adapter = label, fails, adapter or f"{label} device"
+        self.closed = False
+
+    def open(self):
+        Fake.log.append(("open", self.label))
+        if self.fails:
+            raise BackendUnavailable(self.fails)
+        return self.adapter
+
+    def render(self, layers, theme, size, time=0.0):
+        return bytes(size[0] * size[1] * 4)
+
+    def close(self):
+        self.closed = True
+        Fake.log.append(("close", self.label))
+
+
+def wgpu_adapter(api, device, name, fails=None):
+    hardware = device in ("discrete", "integrated", "virtual")
+    r = gp.Renderer(f"wgpu:{gp.APIS.get(api, api.lower())}", "wgpu", api, name, device, hardware, False)
+    return gp._Candidate(r, lambda: Fake(name, fails, name))
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    """Replace both finders: set["wgpu"] and set["chromium"] to (candidates, missing)."""
+    Fake.log = []
+    found = {"wgpu": ([], [gp._missing("wgpu", "wgpu is not installed")]),
+             "chromium": ([], [gp._missing("chromium", "playwright is not installed")])}
+    monkeypatch.setitem(gp.FINDERS, "wgpu", lambda: found["wgpu"])
+    monkeypatch.setitem(gp.FINDERS, "chromium", lambda: found["chromium"])
+    return found
+
+
+def chromium(fails=None):
+    r = gp.Renderer("chromium", "chromium", "WebGPU", "", "cpu", False, False)
+    return gp._Candidate(r, lambda: Fake("chromium", fails, "SwiftShader"))
+
+
+def test_auto_prefers_a_gpu_then_a_cpu_driver_then_chromium(machine):
+    machine["wgpu"] = ([wgpu_adapter("Vulkan", "cpu", "llvmpipe"), wgpu_adapter("OpenGL", "integrated", "Intel"),
+                        wgpu_adapter("Vulkan", "discrete", "RTX")], [])
+    machine["chromium"] = ([chromium()], [])
+    found = gp.probe()
+    assert [r.adapter for r in found] == ["RTX", "Intel", "llvmpipe", "SwiftShader"]
+    assert [r.id for r in found] == ["wgpu:vulkan", "wgpu:gl", "wgpu:vulkan", "chromium"]
+    assert all(r.usable and r.test_ms is not None for r in found)
+    assert gp.choose(found).adapter == "RTX"
+    assert gp.choose(found, "wgpu:gl").adapter == "Intel"
+    assert gp.choose(found, " Chromium ").adapter == "SwiftShader"
+    opened = [x for e, x in Fake.log if e == "open"]
+    assert "chromium" in opened and sorted(opened) == sorted(x for e, x in Fake.log if e == "close")  # all closed
+
+
+def test_an_adapter_that_fails_is_listed_with_its_reason_and_skipped(machine):
+    machine["wgpu"] = ([wgpu_adapter("Vulkan", "discrete", "RTX", fails="driver too old"),
+                        wgpu_adapter("Vulkan", "cpu", "llvmpipe")], [])
+    found = gp.probe(("wgpu",))
+    assert [(r.adapter, r.usable) for r in found] == [("llvmpipe", True), ("RTX", False)]  # usable first
+    assert found[1].reason == "driver too old"
+    assert gp.choose(found).adapter == "llvmpipe"
+    with pytest.raises(BackendUnavailable, match="no usable renderer for chromium"):
+        gp.choose(found, "chromium")
+
+
+def test_select_keeps_the_chosen_renderer_open_and_starts_chromium_only_when_wgpu_fails(machine):
+    machine["wgpu"] = ([wgpu_adapter("Metal", "integrated", "M1")], [])
+    machine["chromium"] = ([chromium()], [])
+    r, be = gp.select()
+    assert r.id == "wgpu:metal" and r.adapter == "M1" and not be.closed
+    assert ("open", "chromium") not in Fake.log  # no browser started while a GPU works
+    be.close()
+
+    Fake.log = []
+    machine["wgpu"] = ([wgpu_adapter("Metal", "integrated", "M1", fails="lost device")], [])
+    r, be = gp.select("auto")
+    assert r.id == "chromium" and ("close", "M1") in Fake.log
+    be.close()
+
+
+def test_select_names_every_failure_and_points_at_gpu_status(machine):
+    machine["wgpu"] = ([wgpu_adapter("Vulkan", "discrete", "RTX", fails="no device")], [])
+    with pytest.raises(BackendUnavailable) as e:
+        gp.select()
+    text = str(e.value)
+    assert "wgpu:vulkan: no device" in text and "chromium: playwright is not installed" in text
+    assert "manimvox gpu status" in text
+    with pytest.raises(BackendUnavailable, match="no usable renderer for wgpu:d3d12"):
+        gp.select("wgpu:d3d12")
+
+
+@pytest.mark.parametrize("spec", ["opengl", "wgpu:", "cuda", "wgpu-vulkan"])
+def test_an_unknown_renderer_name_is_refused(machine, spec):
+    with pytest.raises(ValueError, match="unknown renderer"):
+        gp.select(spec)
+
+
+def test_nothing_installed_is_reported_not_raised(machine):
+    found = gp.probe()
+    assert [(r.id, r.usable, r.reason) for r in found] == [("wgpu", False, "wgpu is not installed"),
+                                                         ("chromium", False, "playwright is not installed")]
+
+
+def test_the_tool_and_command_need_the_gpu_feature(machine, monkeypatch, tmp_path, capsys):
+    from manimvox import tools
+    from manimvox.cli import main
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(tools.ToolError, match="set MANIMVOX_EXPERIMENTAL=gpu"):
+        tools.gpu_status()
+    assert main(["gpu", "status"]) == 1 and "experimental and off" in capsys.readouterr().err
+
+
+def test_the_command_lists_renderers_and_what_auto_picks(machine, monkeypatch, tmp_path, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.chdir(tmp_path)
+    machine["wgpu"] = ([wgpu_adapter("Vulkan", "cpu", "llvmpipe")], [])
+    assert main(["gpu", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "wgpu:vulkan" in out and "llvmpipe (CPU)" in out and "auto picks: wgpu:vulkan" in out
+    assert "chromium" in out and "playwright is not installed" in out
+    assert main(["gpu", "status", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] and report["auto"] == "wgpu:vulkan" and report["renderers"][0]["device"] == "cpu"
+
+
+def test_no_renderer_is_exit_1_with_a_hint(machine, monkeypatch, tmp_path, capsys):
+    from manimvox import tools
+    from manimvox.cli import main
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.chdir(tmp_path)
+    r = tools.gpu_status()
+    assert not r.ok and r.auto == "" and "manimvox[gpu]" in r.hint
+    assert main(["gpu", "status"]) == 1 and "no renderer works here" in capsys.readouterr().err
+
+
+@pytest.mark.gpu
+def test_the_real_probe_lists_something_and_auto_draws():
+    found = gp.probe()
+    assert found and all(r.usable or r.reason for r in found)
+    if not any(r.usable for r in found):
+        pytest.skip("no WebGPU renderer here: " + "; ".join(f"{r.id}: {r.reason}" for r in found))
+    r, be = gp.select()
+    try:
+        assert r.usable and r.id == gp.choose(found).id
+    finally:
+        be.close()
