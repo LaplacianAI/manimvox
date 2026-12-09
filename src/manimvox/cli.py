@@ -226,10 +226,11 @@ def _cmd_gpu(args) -> int:
     import json
     from dataclasses import asdict
 
+    from .gpu.probe import NOT_TRIED
     from .tools import ToolError, gpu_status
 
     try:
-        r = gpu_status(str(Path.cwd()))
+        r = gpu_status(str(Path.cwd()), all_renderers=args.all)
     except ToolError as e:  # the "gpu" feature is off: the message says how to turn it on
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -237,7 +238,8 @@ def _cmd_gpu(args) -> int:
         print(json.dumps(asdict(r), indent=2))
         return 0 if r.ok else 1
     for x in r.renderers:
-        state = f"ok, test frame {x.test_ms:.0f} ms" if x.usable else f"unusable: {x.reason}"
+        state = (f"ok, test frame {x.test_ms:.0f} ms" if x.usable
+                 else x.reason if x.reason == NOT_TRIED else f"unusable: {x.reason}")
         kind = "GPU" if x.hardware else {"cpu": "CPU", "virtual": "virtual GPU"}.get(x.device, x.device)
         name = f"{x.adapter} ({kind})" if x.adapter else ""
         print(f"{x.id:<12} {name:<36} {state}")
@@ -581,6 +583,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_subparsers(dest="gpu_command", required=True)
     st = g.add_parser("status", help="try every GPU renderer with a test frame and say which one auto picks")
     st.add_argument("--json", action="store_true", help="print the report as JSON")
+    st.add_argument("--all", action="store_true", help="also start Chromium when a wgpu renderer already works")
     st.set_defaults(func=_cmd_gpu)
 
     s = p._sub.add_parser("assets", help="fetch a model, scan, dataset or image into research/, with its licence")

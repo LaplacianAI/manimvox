@@ -57,7 +57,7 @@ def test_auto_prefers_a_gpu_then_a_cpu_driver_then_chromium(machine):
     machine["wgpu"] = (gp._number([wgpu_adapter("Vulkan", "cpu", "llvmpipe"), wgpu_adapter("OpenGL", "integrated", "Intel"),
                                    wgpu_adapter("Vulkan", "discrete", "RTX")]), [])
     machine["chromium"] = ([chromium()], [])
-    found = gp.probe()
+    found = gp.probe(everything=True)  # Chromium too, though wgpu works
     assert [r.adapter for r in found] == ["RTX", "Intel", "llvmpipe", "SwiftShader"]
     assert [r.id for r in found] == ["wgpu:vulkan", "wgpu:gl", "wgpu:vulkan#2", "chromium"]  # one id each
     assert all(r.usable and r.test_ms is not None for r in found)
@@ -200,3 +200,41 @@ def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch
     machine["chromium"] = ([], [gp._missing("chromium", "playwright is not installed")])
     with pytest.raises(BackendUnavailable, match="wgpu:gl: nebula-bg: RuntimeError: shader rejected"):
         spike.render_block("nebula-bg", out, size=(8, 8))
+
+
+def test_a_backend_that_fails_to_build_or_close_is_reported_not_raised(machine):
+    def broken():
+        raise ImportError("libvulkan.so.1: cannot open shared object file")
+
+    class BadClose(Fake):
+        def close(self):
+            raise RuntimeError("browser already gone")
+
+    r = gp.Renderer("wgpu:vulkan", "wgpu", "Vulkan", "RTX", "discrete", True, False)
+    machine["wgpu"] = ([gp._Candidate(r, broken)], [])
+    cr = gp.Renderer("chromium", "chromium", "WebGPU", "", "cpu", False, False)
+    machine["chromium"] = ([gp._Candidate(cr, lambda: BadClose("chromium", "page crashed"))], [])
+    found = {x.id: x for x in gp.probe()}
+    assert found["wgpu:vulkan"].reason == "ImportError: libvulkan.so.1: cannot open shared object file"
+    assert found["chromium"].reason == "page crashed"  # the open error, not the close error
+    with pytest.raises(BackendUnavailable, match="page crashed"):
+        gp.select()
+
+
+def test_chromium_starts_only_when_no_wgpu_works_unless_all(machine, monkeypatch, tmp_path, capsys):
+    from manimvox.cli import main
+
+    machine["wgpu"] = ([wgpu_adapter("Metal", "integrated", "M1")], [])
+    machine["chromium"] = ([chromium()], [])
+    found = gp.probe()
+    assert ("open", "chromium") not in Fake.log and found[-1].reason == gp.NOT_TRIED
+    assert gp.choose(found).id == "wgpu:metal"
+    assert all(r.usable for r in gp.probe(everything=True))
+    assert ("open", "chromium") in Fake.log
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.chdir(tmp_path)
+    Fake.log = []
+    assert main(["gpu", "status"]) == 0
+    assert "not tried" in capsys.readouterr().out and ("open", "chromium") not in Fake.log
+    assert main(["gpu", "status", "--all"]) == 0 and ("open", "chromium") in Fake.log

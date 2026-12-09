@@ -16,6 +16,7 @@ Nothing here imports `wgpu` or `playwright` until a renderer is probed or select
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import time
 from collections.abc import Callable, Iterator
@@ -114,30 +115,45 @@ def _try(c: _Candidate) -> tuple[Renderer, Backend | None]:
     """Open the candidate and draw the test frame. On success the backend stays open, for the caller to use or close."""
     from ..kit.theme import Theme
 
-    be = c.make()
+    be = None
     t0 = time.perf_counter()
     try:
+        be = c.make()  # inside the try: a constructor that fails is a reason too
         adapter = be.open()
         be.render([GpuLayer(TEST_SHADER)], ThemeUniform.from_theme(Theme.from_dict({})), TEST_SIZE, time=1.0)
     except Exception as e:  # noqa: BLE001 - a renderer that fails in any way is reported, never raised
-        be.close()
+        _close(be)
         reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
         return replace(c.renderer, reason=reason), None
     ms = (time.perf_counter() - t0) * 1000
     return replace(c.renderer, adapter=c.renderer.adapter or adapter, usable=True, test_ms=round(ms, 1)), be
 
 
-def probe(backends: tuple[str, ...] = BACKENDS) -> list[Renderer]:
+def _close(be: Backend | None) -> None:
+    """Close a backend that may be half open; a failure here must never hide why it was being closed."""
+    if be is not None:
+        with contextlib.suppress(Exception):
+            be.close()
+
+
+NOT_TRIED = "not tried: a wgpu renderer works here, and auto never gets to Chromium (try it with --all)"
+
+
+def probe(backends: tuple[str, ...] = BACKENDS, everything: bool = False) -> list[Renderer]:
     """Every renderer of `backends`, best first by the `auto` order, each tried with a test frame and closed again.
-    A renderer that cannot run is listed with its reason; that is not an error."""
+    A renderer that cannot run is listed with its reason; that is not an error. Chromium takes a second or more to
+    start, so it is tried only when no wgpu renderer works, as `auto` would, unless `everything`; skipped, it is
+    listed with the reason NOT_TRIED."""
     out: list[Renderer] = []
     for name in backends:
         candidates, missing = FINDERS[name]()
         out += missing
+        if name == "chromium" and not everything and any(r.usable for r in out if r.backend == "wgpu"):
+            out += [replace(c.renderer, reason=NOT_TRIED) for c in candidates]
+            continue
         for c in candidates:
             r, be = _try(c)
-            if be is not None:
-                be.close()
+            _close(be)
             out.append(r)
     return sorted(out, key=lambda r: (not r.usable, _rank(r)))
 

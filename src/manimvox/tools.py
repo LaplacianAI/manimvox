@@ -700,7 +700,7 @@ class GpuStatusResult:
 
 
 @_tool
-def gpu_status(project: str | None = None) -> GpuStatusResult:
+def gpu_status(project: str | None = None, all_renderers: bool = False) -> GpuStatusResult:
     """EXPERIMENTAL: which GPU renderers work on this machine, and which one `auto` picks. Each renderer (wgpu on one
     adapter through Vulkan, Metal, D3D12 or OpenGL, on a GPU or a CPU driver; or headless Chromium) draws a small test
     frame first, so `usable` means it really drew. Call it before rendering a GPU block and pass the `id` you choose
@@ -710,6 +710,8 @@ def gpu_status(project: str | None = None) -> GpuStatusResult:
     Args:
         project: The project folder, or any folder inside it, whose series.json may turn the "gpu" feature on;
             leave out to go by MANIMVOX_EXPERIMENTAL alone.
+        all_renderers: True also starts Chromium when a wgpu renderer already works (slower); by default it is
+            listed as not tried, since auto would never reach it.
     """
     from dataclasses import asdict
 
@@ -718,7 +720,7 @@ def gpu_status(project: str | None = None) -> GpuStatusResult:
     from .gpu.probe import choose, probe
 
     require("gpu", project_of(project))
-    found = probe()
+    found = probe(everything=all_renderers)
     try:
         auto = choose(found).id
     except BackendUnavailable:
