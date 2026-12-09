@@ -512,7 +512,7 @@ def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="cannot create the lock") as e, ex._locked(tmp_path / "x.json", wait=0.3):
         pass
     assert time.monotonic() - t0 >= 0.3 and isinstance(e.value.__cause__, PermissionError)
-    assert len(asked) == 1  # the folder is asked once, not on every poll
+    assert len(asked) == 1  # within a second the folder is asked once, not on every 50 ms poll
 
     (tmp_path / "left.json.lock").write_text("")  # left by a crash (read-only, so creating it is refused): at once
     t0 = time.monotonic()

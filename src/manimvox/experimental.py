@@ -134,7 +134,7 @@ def _locked(path: Path, wait: float = 10.0):
     """Hold `path`.lock while reading and rewriting `path`, so two changes at once cannot lose one."""
     lock = path.with_name(path.name + ".lock")
     start = time.monotonic()
-    writable: bool | None = None  # asked once, the first time it matters
+    writable, asked = False, None  # whether the folder takes files, asked at most once a second
     while True:
         try:
             os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
@@ -150,7 +150,8 @@ def _locked(path: Path, wait: float = 10.0):
             left = os.path.exists(lock)
             busy = False
             if os.name == "nt" and not left:
-                writable = _writable(lock.parent) if writable is None else writable
+                if asked is None or time.monotonic() - asked > 1.0:  # its permissions may change while we wait
+                    writable, asked = _writable(lock.parent), time.monotonic()
                 busy = writable
             if not busy or time.monotonic() - start > wait:
                 hint = "; it is left over from a change that stopped: if none is running, delete it" if left else ""

@@ -177,7 +177,7 @@ class ChromiumBackend:
             return base64.b64decode(self._page.evaluate(JS, job))
         except PageError as e:
             first = str(e).splitlines()[0] if str(e) else repr(e)
-            if "WGSL: " in first:  # thrown above from the module's compilation messages: the WGSL did not compile
+            if "WGSL: " in str(e):  # thrown above from the module's compilation messages, wherever the line lands
                 raise FrameRejected(f"chromium rejected the shader: {first}") from e
             raise BackendUnavailable(f"chromium failed: {first}") from e  # a crashed browser, a closed page
 

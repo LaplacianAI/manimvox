@@ -246,7 +246,7 @@ def _cmd_gpu(args) -> int:
         state = (f"ok, test frame {x.test_ms:.0f} ms" if x.usable
                  else x.reason if not x.tried else f"unusable: {x.reason}")
         kind = "GPU" if x.hardware else {"cpu": "CPU", "virtual": "virtual GPU"}.get(x.device, x.device)
-        name = f"{x.adapter} ({kind})" if x.adapter else ""
+        name = f"{x.adapter} [{kind}]" if x.adapter else ""
         print(f"{x.id:<{width}} {name:<36} {state}")
     print(f"auto picks: {r.auto}" if r.ok else "auto picks: none (no renderer works here)")
     if not r.ok:

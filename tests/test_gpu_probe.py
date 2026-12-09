@@ -139,7 +139,7 @@ def test_the_command_lists_renderers_and_what_auto_picks(machine, monkeypatch, t
     machine["wgpu"] = ([wgpu_adapter("Vulkan", "cpu", "llvmpipe")], [])
     assert main(["gpu", "status"]) == 0
     out = capsys.readouterr().out
-    assert "wgpu:vulkan" in out and "llvmpipe (CPU)" in out and "auto picks: wgpu:vulkan" in out
+    assert "wgpu:vulkan" in out and "llvmpipe [CPU]" in out and "auto picks: wgpu:vulkan" in out
     assert "chromium" in out and "playwright is not installed" in out
     assert main(["gpu", "status", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -178,7 +178,7 @@ def test_a_virtual_gpu_is_not_called_hardware(machine, monkeypatch, tmp_path, ca
     machine["wgpu"] = ([wgpu_adapter("Vulkan", "virtual", "virtio-gpu")], [])
     found = gp.probe(("wgpu",))
     assert found[0].device == "virtual" and not found[0].hardware
-    assert main(["gpu", "status"]) == 0 and "virtio-gpu (virtual GPU)" in capsys.readouterr().out
+    assert main(["gpu", "status"]) == 0 and "virtio-gpu [virtual GPU]" in capsys.readouterr().out
 
 
 def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch, tmp_path):
@@ -342,7 +342,7 @@ def test_the_status_table_fits_the_longest_id(machine, monkeypatch, tmp_path, ca
                                    wgpu_adapter("Vulkan", "cpu", "llvmpipe")]), [])
     assert main(["gpu", "status"]) == 0
     rows = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("wgpu")]
-    assert len({ln.index(f" {name} (") for ln, name in zip(rows, ("RTX", "llvmpipe"), strict=True)}) == 1  # aligned
+    assert len({ln.index(f" {name} [") for ln, name in zip(rows, ("RTX", "llvmpipe"), strict=True)}) == 1  # aligned
 
 
 def test_probe_refuses_an_unknown_backend():
@@ -545,3 +545,35 @@ def test_status_json_exits_1_when_no_renderer_works_and_still_prints_the_report(
     assert main(["gpu", "status", "--json"]) == 1  # as the text mode, and as blocks check --json
     report = json.loads(capsys.readouterr().out)
     assert report["ok"] is False and report["renderers"] and "manimvox[gpu]" in report["hint"]
+
+
+def test_the_probe_names_an_adapter_as_the_backend_does(machine):
+    """gpu status and a block preview print the same adapter text: the backend's own (device, type and API)."""
+    machine["wgpu"] = ([gp._Candidate(gp.Renderer("wgpu:metal", "wgpu", "Metal", "Apple M1", "integrated", True, False),
+                                      lambda: Fake("M1", None, "Apple M1 (IntegratedGPU, Metal)"))], [])
+    assert gp.probe(("wgpu",))[0].adapter == "Apple M1 (IntegratedGPU, Metal)"
+
+
+def test_chromium_waits_for_wgpu_whatever_order_backends_are_given_in(machine):
+    machine["wgpu"] = ([wgpu_adapter("Metal", "integrated", "M1")], [])
+    machine["chromium"] = ([chromium()], [])
+    found = gp.probe(("chromium", "wgpu"))
+    assert ("open", "chromium") not in Fake.log and any(r.reason == gp.NOT_TRIED for r in found)
+
+
+def test_chromium_finds_wgsl_anywhere_in_the_page_error(monkeypatch):
+    pytest.importorskip("playwright")
+    from playwright.sync_api import Error as PageError
+
+    from manimvox.gpu.chromium_backend import ChromiumBackend
+    from manimvox.gpu.theme import ThemeUniform
+    from manimvox.kit.theme import Theme
+
+    class Page:
+        def evaluate(self, js, job):
+            raise PageError("Page.evaluate: Error\n    at line 3\nWGSL: 2:7 unresolved identifier 'nope'")
+
+    be = ChromiumBackend()
+    be._page = Page()
+    with pytest.raises(FrameRejected):
+        be.render([gp.GpuLayer(gp.TEST_SHADER)], ThemeUniform.from_theme(Theme.from_dict({})), (4, 4))

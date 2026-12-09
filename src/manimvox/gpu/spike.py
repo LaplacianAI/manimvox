@@ -209,12 +209,12 @@ def main(argv: list[str] | None = None) -> int:
         for choice in choices:  # each --backend in turn, as before --renderer; one choice otherwise
             try:
                 adapter = render_block(args.block, args.out, size=args.size, time=args.time, renderer=choice)
-            except BlockFailed as e:  # this backend reached the block and could not draw it: a result, final
+            except BlockRejected as e:  # every renderer here refused the shader: another backend is no excuse
                 for earlier in errors:
                     print(f"warning: tried first: {earlier}", file=sys.stderr)
                 print(f"error: --backend {choice}: {e}" if len(choices) > 1 else f"error: {e}", file=sys.stderr)
                 return 1
-            except BackendUnavailable as e:  # this backend cannot run here: the next one may
+            except BackendUnavailable as e:  # cannot run here, or broke on the block (BlockFailed): the next may
                 errors.append(f"--backend {choice}: {e}" if len(choices) > 1 else str(e))  # which one said it
                 continue
             except ValueError as e:

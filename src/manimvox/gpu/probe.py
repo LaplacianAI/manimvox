@@ -157,7 +157,8 @@ def _try(c: _Candidate) -> tuple[Renderer, Backend | None]:
         reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
         return replace(c.renderer, reason=reason), None
     ms = (time.perf_counter() - t0) * 1000
-    return replace(c.renderer, adapter=c.renderer.adapter or adapter, usable=True, test_ms=round(ms, 1)), be
+    # the backend's own name (device, type and API), the same text a block preview prints
+    return replace(c.renderer, adapter=adapter or c.renderer.adapter, usable=True, test_ms=round(ms, 1)), be
 
 
 def close_quietly(be: Backend | None) -> None:
@@ -180,7 +181,7 @@ def probe(backends: tuple[str, ...] = BACKENDS, everything: bool = False) -> lis
     if unknown:
         raise ValueError(f"unknown backend(s) {', '.join(map(repr, unknown))}; choose from {', '.join(BACKENDS)}")
     out: list[Renderer] = []
-    for name in backends:
+    for name in (b for b in BACKENDS if b in backends):  # wgpu first, whatever order they were given in
         candidates, missing = FINDERS[name]()
         out += missing
         if name == "chromium" and not everything and any(r.usable for r in out if r.backend == "wgpu"):

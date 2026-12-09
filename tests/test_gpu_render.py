@@ -485,3 +485,20 @@ def test_spike_prints_the_fallbacks_of_a_block_it_drew(monkeypatch, tmp_path, ca
         "SwiftShader", "chromium", ("wgpu:metal failed: wgpu rejected the shader: bad",)))
     assert spike.main(["--block", "nebula-bg", "--out", str(tmp_path / "x.png")]) == 0
     assert "warning: wgpu:metal failed: wgpu rejected the shader" in capsys.readouterr().err
+
+
+def test_spike_goes_on_to_the_next_backend_when_one_broke_on_the_block(monkeypatch, tmp_path, capsys):
+    """A lost device or crashed browser (BlockFailed) is not the shader's fault: the next --backend is tried."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    calls = []
+
+    def draw(name, out, size, time, renderer):
+        calls.append(renderer)
+        if renderer == "wgpu":
+            raise spike.BlockFailed("nebula-bg: failed on every renderer that reached it: wgpu:metal: device lost")
+        return spike.Drawn("SwiftShader", "chromium")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    args = ["--block", "nebula-bg", "--out", str(tmp_path / "x.png"), "--backend", "wgpu", "--backend", "chromium"]
+    assert spike.main(args) == 0 and calls == ["wgpu", "chromium"]
+    assert "warning: tried first: --backend wgpu: nebula-bg: failed" in capsys.readouterr().err
