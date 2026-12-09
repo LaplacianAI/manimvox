@@ -763,7 +763,7 @@ def test_gpu_preview_compares_with_the_tolerance(tmp_path, monkeypatch, capsys):
 
     def draw(name, out, size, root):
         Image.new("RGBA", size, colour[0]).save(out)
-        return "fake"
+        return spike.Drawn("fake", "wgpu:x")
 
     monkeypatch.setattr(spike, "render_block", draw)
     assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 0
@@ -823,3 +823,31 @@ def test_docs_command_runs_without_pillow(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "PIL", None)  # the docs workflow has only the standard library
     assert _main(["docs", "--out", str(tmp_path), "--root", str(REG)]) == 0
     assert (tmp_path / "blocks-gallery.md").is_file()
+
+
+def test_gpu_preview_is_not_written_after_a_fallback(tmp_path, monkeypatch, capsys):
+    """A preview drawn only after a renderer rejected the shader would become the baseline every machine is checked
+    against: --write refuses it, and --check prints each rejection on its own line."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from PIL import Image
+
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+    png = reg / "nebula-bg" / "preview.png"
+    Image.new("RGB", (854, 480), "black").save(png)
+    before = png.read_bytes()
+
+    def draw(name, out, size, root):
+        Image.new("RGBA", size, "black").save(out)
+        return spike.Drawn("SwiftShader", "chromium", ("wgpu:metal failed: nebula-bg: RuntimeError: rejected",))
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    assert _main(["preview", "--write", "nebula-bg", "--root", str(reg)]) == 1
+    out = capsys.readouterr().out
+    assert "nebula-bg: warning: wgpu:metal failed" in out and "not written" in out and png.read_bytes() == before
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 0
+    out = capsys.readouterr().out
+    assert "nebula-bg: warning: wgpu:metal failed" in out and "nebula-bg: ok" in out

@@ -9,7 +9,9 @@ FORMAT = "rgba8unorm"
 
 def describe(info) -> str:
     """An adapter's name as the probe and the spike print it: device, type and graphics API."""
-    return f"{info['device']} ({info['adapter_type']}, {info['backend_type']})"
+    get = info.get if hasattr(info, "get") else (lambda k, d="": d)  # a name must never fail a renderer
+    return f"{get('device') or 'unknown device'} ({get('adapter_type') or 'unknown type'}, " \
+           f"{get('backend_type') or 'unknown API'})"
 
 
 class WgpuBackend:

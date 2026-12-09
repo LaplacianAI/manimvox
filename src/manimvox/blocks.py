@@ -279,8 +279,11 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
     CPU driver, then Chromium); returns 1 on a problem. The adapter may differ between the machine that wrote the
     preview and the one checking it; that stays well inside PREVIEW_TOLERANCE (wgpu on llvmpipe and Chromium on
     SwiftShader differ by at most 1/255 a channel, and Metal matched a committed preview exactly), and the report
-    names the renderer used. With no renderer, or the experimental feature "gpu" off, --write fails and --check says
-    it skipped, never that the preview matches."""
+    names the renderer used. A preview drawn only after a renderer rejected the shader is not written (--write fails,
+    naming why), and --check prints each rejection on its own line. With no renderer, or the experimental feature
+    "gpu" off, --write fails and --check says it skipped, never that the preview matches."""
+    import shutil
+
     from PIL import Image
 
     from .experimental import ExperimentalOff, here, require
@@ -288,14 +291,22 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
     from .gpu.spike import render_block
 
     png = b.path / "preview.png"
-    out = png if write else tmp / f"{b.name}.png"
+    out = tmp / f"{b.name}.png"  # drawn aside first: a preview drawn after a fallback is never written
     try:
         require("gpu", here())
-        adapter = render_block(b.name, out, size=PREVIEW_SIZE, root=b.path.parent)
+        drawn = render_block(b.name, out, size=PREVIEW_SIZE, root=b.path.parent)
     except (BackendUnavailable, ExperimentalOff) as e:
         print(f"{b.name}: {'cannot write' if write else 'skipped'} (GPU block, {e})")
         return int(write)
+    adapter = f"{drawn.adapter} via {drawn.renderer}"
+    for f in drawn.fallbacks:  # each on its own line: a renderer rejected this block's shader
+        print(f"{b.name}: warning: {f}")
     if write:
+        if drawn.fallbacks:
+            print(f"{b.name}: not written: drawn on {adapter} only after the renderer(s) above rejected the shader; "
+                  "fix the shader, or write the preview on a machine where the first renderer draws it")
+            return 1
+        shutil.copyfile(out, png)
         print(f"{b.name}: wrote {png} (adapter {adapter})")
         return 0
     d = 1.0

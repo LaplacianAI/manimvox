@@ -501,10 +501,10 @@ def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch
 
     monkeypatch.setattr(ex.os, "open", denied)
     t0 = __import__("time").monotonic()
-    with pytest.raises(ValueError, match="cannot create .*Permission denied; is the folder writable"), \
+    with pytest.raises(ValueError, match="cannot create the lock .*Permission denied"), \
             ex._locked(tmp_path / "series.json", deleting=0.2):
         pass
     assert __import__("time").monotonic() - t0 < 2  # not the 10 s a held lock waits
     monkeypatch.setattr(ex.os, "name", "posix")
-    with pytest.raises(ValueError, match="is the folder writable"), ex._locked(tmp_path / "series.json"):
+    with pytest.raises(ValueError, match="cannot create the lock"), ex._locked(tmp_path / "series.json"):
         pass

@@ -711,7 +711,7 @@ def gpu_status(project: str | None = None, all_renderers: bool = False) -> GpuSt
         project: The project folder, or any folder inside it, whose series.json may turn the "gpu" feature on;
             leave out to go by MANIMVOX_EXPERIMENTAL alone.
         all_renderers: True also starts Chromium when a wgpu renderer already works (slower); by default it is
-            listed as not tried, since auto would never reach it.
+            listed as not tried, since auto reaches it only if every wgpu renderer fails.
     """
     from dataclasses import asdict
 

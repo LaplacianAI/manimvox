@@ -11,7 +11,7 @@ import hashlib
 import json
 import sys
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ..experimental import ExperimentalOff, here, require
 from ..kit.theme import Theme
@@ -52,13 +52,27 @@ def block_layer(name: str, root=None) -> GpuLayer:
     return GpuLayer(shader, data["layer"], tuple(data.get("uniforms", ())), {}, seed=1)
 
 
+@dataclass(frozen=True)
+class Drawn:
+    """Where render_block drew a block: the adapter (device, type and API), the renderer id, and each renderer that
+    rejected the block's shader first ("id failed: reason"). Prints as one line."""
+
+    adapter: str
+    renderer: str
+    fallbacks: tuple[str, ...] = ()
+
+    def __str__(self) -> str:
+        text = f"{self.adapter} via {self.renderer}"
+        return text + (f"; fell back after {'; '.join(self.fallbacks)}" if self.fallbacks else "")
+
+
 def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float = 4.0, renderer: str = AUTO,
-                 root=None) -> str:
+                 root=None) -> Drawn:
     """Render one frame of a GPU block to the PNG `out` on the renderer `renderer` picks (`manimvox.gpu.probe`:
-    auto, wgpu, wgpu:<api> or chromium) and return its adapter (device, type and API) and renderer id. Raises
+    auto, wgpu, wgpu:<api> or chromium) and return where it drew (`Drawn`). Raises
     BackendUnavailable naming why each candidate failed, and ValueError for a renderer name it does not know. A
     renderer that passes the test frame but fails on this block's shader is closed and the next one is tried, so a
-    block one adapter rejects still renders on another; the returned text then says which rejected it and why, so a
+    block one adapter rejects still renders on another; `Drawn.fallbacks` then says which rejected it and why, so a
     shader or driver bug is never hidden behind the fallback."""
     from PIL import Image
 
@@ -80,10 +94,9 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
         finally:
             close_quietly(be)  # a failing close must not hide the render's own result or stop the fallback
         Image.frombytes("RGBA", size, data).save(out)
-        used = f"{getattr(be, 'adapter', '') or found.adapter} via {found.id}"  # the backend's name has type and API
-        if rejected:
-            used += "; fell back after " + "; ".join(f"{r.id} failed: {r.reason}" for r in rejected)
-        return used
+        # the backend's own name has the device type and API
+        return Drawn(getattr(be, "adapter", "") or found.adapter, found.id,
+                     tuple(f"{r.id} failed: {r.reason}" for r in rejected))
     raise none_left(renderer, tried)
 
 

@@ -194,7 +194,7 @@ def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch
     machine["wgpu"] = ([gp._Candidate(r, lambda: Picky("GL", None, "GL"))], [])
     machine["chromium"] = ([chromium()], [])
     out = tmp_path / "n.png"
-    used = spike.render_block("nebula-bg", out, size=(8, 8))
+    used = str(spike.render_block("nebula-bg", out, size=(8, 8)))
     assert used.startswith("SwiftShader via chromium; fell back after wgpu:gl failed: nebula-bg: RuntimeError: "
                            "shader rejected by this driver") and out.is_file()  # the fallback is never silent
     assert ("close", "GL") in Fake.log
@@ -259,7 +259,7 @@ def test_a_close_that_fails_after_a_rejected_block_does_not_stop_the_fallback(ma
     machine["wgpu"] = ([gp._Candidate(r, lambda: Rejects("GL", None, "GL"))], [])
     machine["chromium"] = ([chromium()], [])
     out = tmp_path / "n.png"
-    used = spike.render_block("nebula-bg", out, size=(8, 8))
+    used = str(spike.render_block("nebula-bg", out, size=(8, 8)))
     assert used.startswith("SwiftShader via chromium; fell back after wgpu:gl") and out.is_file()
 
 
@@ -275,7 +275,7 @@ def test_render_block_names_the_adapter_as_the_backend_does(machine, tmp_path):
 
     r = gp.Renderer("wgpu:metal", "wgpu", "Metal", "Apple M1", "integrated", True, False)
     machine["wgpu"] = ([gp._Candidate(r, lambda: Fake("M1", None, "Apple M1 (IntegratedGPU, Metal)"))], [])
-    assert spike.render_block("nebula-bg", tmp_path / "n.png", size=(8, 8)) == \
+    assert str(spike.render_block("nebula-bg", tmp_path / "n.png", size=(8, 8))) == \
         "Apple M1 (IntegratedGPU, Metal) via wgpu:metal"
 
 
@@ -338,3 +338,17 @@ def test_the_status_table_fits_the_longest_id(machine, monkeypatch, tmp_path, ca
     assert main(["gpu", "status"]) == 0
     rows = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("wgpu")]
     assert len({ln.index(name) for ln, name in zip(rows, ("RTX", "llvmpipe"), strict=True)}) == 1  # one column
+
+
+def test_probe_refuses_an_unknown_backend():
+    with pytest.raises(ValueError, match="unknown backend.*'gl'.*choose from wgpu, chromium"):
+        gp.probe(("gl",))
+
+
+def test_an_adapter_name_never_fails_a_renderer():
+    from manimvox.gpu.wgpu_backend import describe
+
+    assert describe({"device": "M1", "adapter_type": "IntegratedGPU", "backend_type": "Metal"}) == \
+        "M1 (IntegratedGPU, Metal)"
+    assert describe({}) == "unknown device (unknown type, unknown API)"
+    assert describe({"device": ""}).startswith("unknown device")

@@ -140,7 +140,8 @@ def close_quietly(be: Backend | None) -> None:
             be.close()
 
 
-NOT_TRIED = "not tried: a wgpu renderer works here, and auto never gets to Chromium (try it with --all)"
+NOT_TRIED = ("not tried: a wgpu renderer works here, and auto reaches Chromium only if every wgpu renderer fails "
+             "(try it now with --all)")
 
 
 def probe(backends: tuple[str, ...] = BACKENDS, everything: bool = False) -> list[Renderer]:
@@ -148,6 +149,9 @@ def probe(backends: tuple[str, ...] = BACKENDS, everything: bool = False) -> lis
     A renderer that cannot run is listed with its reason; that is not an error. Chromium takes a second or more to
     start, so it is tried only when no wgpu renderer works, as `auto` would, unless `everything`; skipped, it is
     listed with the reason NOT_TRIED."""
+    unknown = [n for n in backends if n not in FINDERS]
+    if unknown:
+        raise ValueError(f"unknown backend(s) {', '.join(map(repr, unknown))}; choose from {', '.join(BACKENDS)}")
     out: list[Renderer] = []
     for name in backends:
         candidates, missing = FINDERS[name]()

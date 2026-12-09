@@ -134,7 +134,7 @@ def _locked(path: Path, wait: float = 10.0, deleting: float = 1.0):
             # Windows refuses to create a file that is still being deleted, for a moment; a folder that cannot be
             # written to refuses for good, so that is reported after a short wait, as is every PermissionError elsewhere
             if os.name != "nt" or time.monotonic() - start > deleting:
-                raise ValueError(f"cannot create {lock}: {e.strerror or e}; is the folder writable?") from None
+                raise ValueError(f"cannot create the lock {lock}: {e.strerror or e}") from None
         time.sleep(0.05)
     try:
         yield
