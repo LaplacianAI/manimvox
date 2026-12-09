@@ -52,9 +52,13 @@ def shader_fault(message: str) -> bool:
     """Whether a validation error is about the shader itself (WGSL that does not parse or validate, a shader module
     or entry point), not a limit of one adapter, whose message names a limit even when it mentions shaders."""
     m = message.lower()
+    # what a compile or shader-validation error says about itself, checked first: its message may quote the
+    # shader's own source, where a word such as `limit` or `max_steps` means nothing
+    if any(k in m for k in ("wgsl", "parsing error", "createshadermodule", "shader module", "entry point")):
+        return True
     if "limit" in m or "exceed" in m or "maximum" in m:  # maxBindingsPerShaderStage, "exceeds the limit"
         return False
-    return "wgsl" in m or "shader" in m
+    return "shader" in m
 
 
 class Backend(Protocol):

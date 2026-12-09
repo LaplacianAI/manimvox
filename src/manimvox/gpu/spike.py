@@ -209,6 +209,8 @@ def main(argv: list[str] | None = None) -> int:
                 errors.append(str(e))
                 continue
             except ValueError as e:
+                for earlier in errors:  # a --backend tried first: said, never dropped
+                    print(f"warning: tried first: {earlier}", file=sys.stderr)
                 print(f"error: {e}", file=sys.stderr)
                 return 1
             print(f"wrote {args.out} (drawn on {adapter})")

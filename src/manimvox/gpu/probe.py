@@ -9,8 +9,8 @@ opens the renderer a name asks for and keeps it open for the render:
 
 - `auto`: wgpu on a GPU (discrete, then integrated, then virtual), then wgpu on the CPU, then Chromium;
 - `wgpu`: the best wgpu adapter, falling back to the next; `wgpu:<api>` (wgpu:vulkan, wgpu:metal, wgpu:d3d12,
-  wgpu:gl): one adapter, never another. When several adapters share an API, the best keeps `wgpu:<api>` and the
-  others are `wgpu:<api>#2`, `#3`;
+  wgpu:gl): one adapter, never another. When several adapters share an API, the best keeps `wgpu:<api>` and each
+  other one is `wgpu:<api>#<device>`, named after its device;
 - `chromium`: headless Chromium.
 
 Nothing here imports `wgpu` or `playwright` until a renderer is probed or selected.
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import re
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -87,15 +88,30 @@ def _wgpu_candidates() -> tuple[list[_Candidate], list[Renderer]]:
     return _number(found), []
 
 
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "adapter"
+
+
 def _number(found: list[_Candidate]) -> list[_Candidate]:
-    """Give adapters that share an API distinct ids: the best keeps `wgpu:<api>`, the next are `#2`, `#3`. Ties in
-    rank go by device name, not by the order wgpu lists them, so the ids stay put while the adapters do; a new
-    adapter, or a driver that renames one, can still shift them, so read `gpu status` before naming a `#n`."""
+    """Give adapters that share an API distinct ids: the best keeps `wgpu:<api>`, each other one is named after its
+    device, `wgpu:<api>#<device>` (`wgpu:vulkan#llvmpipe-lavapipe`; `-2`, `-3` only for identical devices). A name
+    stays with its device whatever else is attached, and a device that is renamed or gone makes its id fail, never
+    pick another adapter."""
     seen: dict[str, int] = {}
+    taken: set[str] = set()
     out = []
     for c in sorted(found, key=lambda c: (_rank(c.renderer), c.renderer.adapter)):
-        n = seen[c.renderer.id] = seen.get(c.renderer.id, 0) + 1
-        out.append(c if n == 1 else _Candidate(replace(c.renderer, id=f"{c.renderer.id}#{n}"), c.make))
+        base = c.renderer.id
+        seen[base] = seen.get(base, 0) + 1
+        if seen[base] == 1:
+            out.append(c)
+            continue
+        rid, n = f"{base}#{_slug(c.renderer.adapter)}", 1
+        while rid in taken:
+            n += 1
+            rid = f"{base}#{_slug(c.renderer.adapter)}-{n}"
+        taken.add(rid)
+        out.append(_Candidate(replace(c.renderer, id=rid), c.make))
     return out
 
 

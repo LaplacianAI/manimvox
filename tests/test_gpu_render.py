@@ -443,3 +443,20 @@ def test_wgpu_close_destroys_the_device_and_render_then_says_open():
     b.close()
     with pytest.raises(BackendUnavailable, match="open"):
         b.render([GpuLayer(SHADE)], _theme(), SMALL)
+
+
+def test_spike_keeps_earlier_backend_errors_when_a_later_one_raises(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    calls = []
+
+    def draw(name, out, size, time, renderer):
+        calls.append(renderer)
+        if renderer == "wgpu":
+            raise BackendUnavailable("wgpu: shader refused")
+        raise ValueError("bad frame")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    args = ["--block", "nebula-bg", "--out", str(tmp_path / "x.png"), "--backend", "wgpu", "--backend", "chromium"]
+    assert spike.main(args) == 1 and calls == ["wgpu", "chromium"]
+    err = capsys.readouterr().err
+    assert "warning: tried first: wgpu: shader refused" in err and "error: bad frame" in err

@@ -60,12 +60,12 @@ def test_auto_prefers_a_gpu_then_a_cpu_driver_then_chromium(machine):
     machine["chromium"] = ([chromium()], [])
     found = gp.probe(everything=True)  # Chromium too, though wgpu works
     assert [r.adapter for r in found] == ["RTX", "Intel", "llvmpipe", "SwiftShader"]
-    assert [r.id for r in found] == ["wgpu:vulkan", "wgpu:gl", "wgpu:vulkan#2", "chromium"]  # one id each
+    assert [r.id for r in found] == ["wgpu:vulkan", "wgpu:gl", "wgpu:vulkan#llvmpipe", "chromium"]  # one id each
     assert all(r.usable and r.test_ms is not None for r in found)
     assert gp.choose(found).adapter == "RTX"
     assert gp.choose(found, "wgpu:gl").adapter == "Intel"
     assert gp.choose(found, "wgpu:vulkan").adapter == "RTX"  # the best of that API keeps the plain id
-    assert gp.choose(found, "wgpu:vulkan#2").adapter == "llvmpipe"  # exactly that adapter
+    assert gp.choose(found, "wgpu:vulkan#llvmpipe").adapter == "llvmpipe"  # exactly that adapter
     assert gp.choose(found, " Chromium ").adapter == "SwiftShader"
     opened = [x for e, x in Fake.log if e == "open"]
     assert "chromium" in opened and sorted(opened) == sorted(x for e, x in Fake.log if e == "close")  # all closed
@@ -304,7 +304,7 @@ def test_choose_keeps_the_reason_a_whole_backend_is_missing(machine):
 
 
 def test_a_named_adapter_never_runs_on_another(machine, tmp_path):
-    """wgpu:vulkan is one adapter: when it fails, wgpu:vulkan#2 is not used in its place; wgpu and auto fall back."""
+    """wgpu:vulkan is one adapter: when it fails, wgpu:vulkan#intel is not used in its place; wgpu and auto fall back."""
     from manimvox.gpu import spike
 
     machine["wgpu"] = (gp._number([wgpu_adapter("Vulkan", "discrete", "RTX", fails="device lost"),
@@ -313,7 +313,7 @@ def test_a_named_adapter_never_runs_on_another(machine, tmp_path):
         gp.select("wgpu:vulkan")
     with pytest.raises(BackendUnavailable):
         spike.render_block("nebula-bg", tmp_path / "n.png", size=(8, 8), renderer="wgpu:vulkan")
-    assert gp.select("wgpu:vulkan#2")[0].adapter == "Intel"
+    assert gp.select("wgpu:vulkan#intel")[0].adapter == "Intel"
     assert gp.select("wgpu")[0].adapter == "Intel"
 
 
@@ -342,7 +342,7 @@ def test_the_status_table_fits_the_longest_id(machine, monkeypatch, tmp_path, ca
                                    wgpu_adapter("Vulkan", "cpu", "llvmpipe")]), [])
     assert main(["gpu", "status"]) == 0
     rows = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("wgpu")]
-    assert len({ln.index(name) for ln, name in zip(rows, ("RTX", "llvmpipe"), strict=True)}) == 1  # one column
+    assert len({ln.index(f" {name} (") for ln, name in zip(rows, ("RTX", "llvmpipe"), strict=True)}) == 1  # aligned
 
 
 def test_probe_refuses_an_unknown_backend():
@@ -388,11 +388,24 @@ def test_the_status_json_says_chromium_was_skipped(machine, monkeypatch, tmp_pat
     assert rows["chromium"]["tried"] is False and rows["wgpu:metal"]["tried"] is True
 
 
-def test_ids_for_tied_adapters_follow_the_device_name_not_the_listing_order(machine):
-    a = [wgpu_adapter("Vulkan", "discrete", "Zeta"), wgpu_adapter("Vulkan", "discrete", "Alpha")]
+def test_ids_for_other_adapters_are_their_device_names(machine):
+    """The extra ids follow the device, not a position: listing order changes nothing, and two identical devices are
+    told apart; a renamed or missing device makes its id match nothing rather than another adapter."""
+    a = [wgpu_adapter("Vulkan", "discrete", "GeForce RTX 4090"), wgpu_adapter("Vulkan", "discrete", "Alpha"),
+         wgpu_adapter("Vulkan", "cpu", "llvmpipe (LLVM 17)"), wgpu_adapter("Vulkan", "cpu", "llvmpipe (LLVM 17)")]
     for order in (a, a[::-1]):
-        assert {c.renderer.id: c.renderer.adapter for c in gp._number(order)} == {
-            "wgpu:vulkan": "Alpha", "wgpu:vulkan#2": "Zeta"}
+        assert sorted(c.renderer.id for c in gp._number(order)) == sorted([
+            "wgpu:vulkan", "wgpu:vulkan#geforce-rtx-4090", "wgpu:vulkan#llvmpipe-llvm-17",
+            "wgpu:vulkan#llvmpipe-llvm-17-2"])
+    found = [c.renderer for c in gp._number(a)]
+    with pytest.raises(BackendUnavailable):
+        gp.choose([replace_usable(r) for r in found], "wgpu:vulkan#old-name")
+
+
+def replace_usable(r):
+    from dataclasses import replace
+
+    return replace(r, usable=True)
 
 
 def test_status_json_with_the_feature_off_is_still_json(monkeypatch, tmp_path, capsys):
@@ -481,3 +494,27 @@ def test_only_a_shader_validation_error_is_the_shaders_fault():
     assert not shader_fault("Texture width 9000 exceeds maxTextureDimension2D 8192")
     assert not shader_fault("Exceeded limit maxBindingsPerShaderStage")  # a limit, though it says shader
     assert not shader_fault("Shader stage uses more than the maximum inter-stage components")
+    # a compile error that quotes source with `limit` or `max_steps` in it is still the shader's
+    assert shader_fault("Shader '' parsing error: let limit = max_steps; type mismatch")
+    assert shader_fault("WGSL: 4:5 cannot exceed the maximum in `let limit = 4.0`")
+
+
+@pytest.mark.gpu
+def test_bad_wgsl_on_real_wgpu_is_a_frame_rejected():
+    """Shader module and pipeline creation sit inside WgpuBackend.render's guard, and a WGSL error comes out as
+    FrameRejected, so a broken block is called a shader fault on real hardware too."""
+    from manimvox.gpu.theme import ThemeUniform
+    from manimvox.gpu.wgpu_backend import WgpuBackend
+    from manimvox.kit.theme import Theme
+
+    be = WgpuBackend()
+    try:
+        be.open()
+    except BackendUnavailable as e:
+        pytest.skip(f"no WebGPU adapter for wgpu: {e}")
+    try:
+        with pytest.raises(FrameRejected, match="(?i)shader"):
+            be.render([gp.GpuLayer("fn shade(uv: vec2<f32>) -> vec4<f32> { return nope; }\n")],
+                      ThemeUniform.from_theme(Theme.from_dict({})), (8, 8))
+    finally:
+        be.close()
