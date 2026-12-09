@@ -368,11 +368,17 @@ def test_spike_refuses_a_renderer_without_block(capsys):
     assert "--backend" in capsys.readouterr().err
 
 
-def test_spike_refuses_backend_with_block(capsys):
-    """--backend picks what to measure; with --block it would be ignored, so it is refused and --renderer named."""
-    with pytest.raises(SystemExit):
-        spike.main(["--block", "nebula-bg", "--out", "x.png", "--backend", "chromium"])
-    assert "--renderer" in capsys.readouterr().err
+def test_spike_takes_one_backend_with_block_as_the_renderer(monkeypatch, tmp_path, capsys, renderers):
+    """--backend chromium --block worked before --renderer existed; it still does, and means --renderer chromium."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    renderers()
+    out = tmp_path / "x.png"
+    assert spike.main(["--block", "nebula-bg", "--out", str(out), "--size", "8x8", "--backend", "chromium"]) == 0
+    assert "via chromium" in capsys.readouterr().out
+    for extra in (["--backend", "chromium", "--backend", "wgpu"], ["--backend", "chromium", "--renderer", "wgpu"]):
+        with pytest.raises(SystemExit):
+            spike.main(["--block", "nebula-bg", "--out", str(out), *extra])
+        assert "give one renderer" in capsys.readouterr().err
 
 
 def test_chromium_sandbox_is_on_unless_root_or_opted_out(monkeypatch):

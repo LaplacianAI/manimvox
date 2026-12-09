@@ -289,3 +289,33 @@ def test_chromium_that_was_never_downloaded_is_known_without_a_launch(monkeypatc
     assert [c.renderer.id for c in candidates] == ["chromium"] and not missing
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")  # inside the package: cannot tell, so the launch decides
     assert gp._chromium_downloaded()
+
+
+def test_a_bad_size_or_uniform_raises_before_any_renderer_opens(machine, tmp_path):
+    from manimvox.gpu import spike
+
+    machine["wgpu"] = ([wgpu_adapter("Metal", "integrated", "M1")], [])
+    machine["chromium"] = ([chromium()], [])
+    with pytest.raises(ValueError, match="width and height of at least 1"):
+        spike.render_block("nebula-bg", tmp_path / "n.png", size=(0, 0), renderer="wgpu:metal")
+    assert Fake.log == []  # no renderer opened, none blamed
+
+
+@pytest.mark.parametrize("platform,var,home_part", [("linux", "XDG_CACHE_HOME", (".cache",)),
+                                                    ("win32", "LOCALAPPDATA", ("AppData", "Local"))])
+def test_an_empty_cache_variable_means_the_default_folder(monkeypatch, platform, var, home_part):
+    from pathlib import Path
+
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.setattr(gp.sys, "platform", platform)
+    monkeypatch.setenv(var, "")  # set but empty: playwright treats it as unset
+    assert gp._browsers_dir() == Path.home().joinpath(*home_part) / "ms-playwright"
+
+
+def test_choose_keeps_the_reason_a_whole_backend_is_missing(machine):
+    found = gp.probe()
+    with pytest.raises(BackendUnavailable, match="wgpu: wgpu is not installed"):
+        gp.choose(found, "wgpu:vulkan")
+    with pytest.raises(BackendUnavailable) as e:
+        gp.choose(found, "chromium")
+    assert "playwright is not installed" in str(e.value) and "wgpu is not installed" not in str(e.value)

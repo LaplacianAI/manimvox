@@ -62,6 +62,8 @@ def check_manim(manim: bytes | None, size: tuple[int, int]) -> None:
 def prepare(layers: list[GpuLayer], theme: ThemeUniform, size: tuple[int, int], time: float, dt: float,
             manim: bytes | None) -> list[Pass]:
     """One `Pass` per layer. The first pass has an input texture only when a Manim frame is given."""
+    if len(size) != 2 or min(size) < 1:
+        raise ValueError(f"a frame needs a width and height of at least 1, not {size}")
     check_manim(manim, size)
     if not layers:
         raise ValueError("no layers to render")

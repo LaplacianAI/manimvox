@@ -117,10 +117,10 @@ def _browsers_dir() -> Path | None:
     if env:
         return Path(env).expanduser()
     if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "ms-playwright"
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "ms-playwright"
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Caches" / "ms-playwright"
-    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ms-playwright"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright"  # empty means unset
 
 
 def _chromium_downloaded() -> bool:
@@ -205,7 +205,12 @@ def choose(renderers: list[Renderer], spec: str = AUTO) -> Renderer:
     pool = sorted((r for r in renderers if r.usable and want(r)), key=_rank)
     if pool:
         return pool[0]
-    raise BackendUnavailable(_none_message(spec, [r for r in renderers if want(r)], renderers))
+    # a backend that is missing altogether is listed under its plain name (wgpu, chromium): its reason belongs to
+    # every spec of that backend, so `wgpu:vulkan` without wgpu says "wgpu is not installed", as select does
+    whole = [r for r in renderers if not r.usable and r.id in BACKENDS
+             and (spec == AUTO or spec == r.id or spec.startswith(f"{r.id}:"))]
+    raise BackendUnavailable(_none_message(spec, whole + [r for r in renderers if want(r) and r not in whole],
+                                           renderers))
 
 
 def _none_message(spec: str, tried: list[Renderer], everything: list[Renderer]) -> str:

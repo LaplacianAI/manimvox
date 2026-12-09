@@ -15,7 +15,7 @@ from dataclasses import replace
 
 from ..experimental import ExperimentalOff, here, require
 from ..kit.theme import Theme
-from .backend import Backend, BackendUnavailable, GpuLayer
+from .backend import Backend, BackendUnavailable, GpuLayer, prepare
 from .chromium_backend import ChromiumBackend
 from .probe import AUTO, Renderer, close_quietly, none_left, opened
 from .theme import ThemeUniform
@@ -64,12 +64,15 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
 
     layer = block_layer(name, root)
     theme = ThemeUniform.from_theme(Theme.from_dict({}))
+    # the caller's own mistakes (a size, a uniform) raise here, once, and are never blamed on a renderer
+    prepare([layer], theme, size, time, 1 / 30, None)
     tried: list[Renderer] = []
     rejected: list[Renderer] = []  # passed the test frame, failed on this block
     for found, be in opened(renderer, tried):
         try:
             data = be.render([layer], theme, size, time=time)
-        except Exception as e:  # noqa: BLE001 - wgpu and Chromium raise many types for a shader they reject
+        except Exception as e:  # noqa: BLE001 - inputs are checked above, so this is the renderer: wgpu and
+            # Chromium raise many types for a shader or driver failure
             reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
             rejected.append(replace(found, usable=False, reason=f"{name}: {reason}"))
             tried.append(rejected[-1])
@@ -143,7 +146,7 @@ def _size(text: str) -> tuple[int, int]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m manimvox.gpu.spike", description=__doc__.splitlines()[0])
     ap.add_argument("--backend", action="append", choices=["wgpu", "chromium"],
-                    help="measure only this backend (repeatable)")
+                    help="measure only this backend (repeatable); with --block, the same as --renderer")
     ap.add_argument("--renderer", default=AUTO, help="the renderer for --block: auto (default), wgpu, wgpu:<api> "
                                                        "such as wgpu:vulkan, or chromium (see `manimvox gpu status`)")
     ap.add_argument("--frames", type=_positive, default=WARM_FRAMES, help="warm frames to time (default 5)")
@@ -152,9 +155,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--size", type=_size, default=(854, 480), help="the --block frame as WIDTHxHEIGHT (default 854x480)")
     ap.add_argument("--time", type=float, default=4.0, help="the time in seconds of the --block frame (default 4)")
     args = ap.parse_args(argv)
-    if args.block and args.backend:
-        ap.error("--backend chooses what to measure; with --block, choose the renderer with --renderer "
-                 "(such as --renderer chromium)")
+    if args.block and args.backend:  # the older way to pick the block's backend: still works, as --renderer
+        if len(args.backend) > 1 or args.renderer.strip().lower() != AUTO:
+            ap.error("with --block, give one renderer: --renderer (or a single --backend, the older spelling)")
+        args.renderer = args.backend[0]
     if not args.block and args.renderer.strip().lower() != AUTO:
         ap.error("--renderer chooses where --block draws; to measure one backend, use --backend")
     if bool(args.block) != bool(args.out):
