@@ -375,10 +375,19 @@ def test_spike_takes_one_backend_with_block_as_the_renderer(monkeypatch, tmp_pat
     out = tmp_path / "x.png"
     assert spike.main(["--block", "nebula-bg", "--out", str(out), "--size", "8x8", "--backend", "chromium"]) == 0
     assert "via chromium" in capsys.readouterr().out
-    for extra in (["--backend", "chromium", "--backend", "wgpu"], ["--backend", "chromium", "--renderer", "wgpu"]):
-        with pytest.raises(SystemExit):
-            spike.main(["--block", "nebula-bg", "--out", str(out), *extra])
-        assert "give one renderer" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        spike.main(["--block", "nebula-bg", "--out", str(out), "--backend", "chromium", "--renderer", "wgpu"])
+    assert "not both" in capsys.readouterr().err
+
+
+def test_spike_tries_repeated_backends_with_block_in_order(monkeypatch, tmp_path, capsys, renderers):
+    """--backend wgpu --backend chromium --block: wgpu first, then chromium, as before --renderer existed."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    renderers(wgpu="no adapter")
+    out = tmp_path / "x.png"
+    args = ["--block", "nebula-bg", "--out", str(out), "--size", "8x8", "--backend", "wgpu", "--backend", "chromium"]
+    assert spike.main(args) == 0
+    assert "via chromium" in capsys.readouterr().out
 
 
 def test_chromium_sandbox_is_on_unless_root_or_opted_out(monkeypatch):

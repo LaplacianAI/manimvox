@@ -915,3 +915,20 @@ def test_gpu_preview_check_fails_a_block_every_renderer_refuses(tmp_path, monkey
         assert _main(["preview", mode, "nebula-bg", "--root", str(reg)]) == 1
         out = capsys.readouterr().out
         assert "nebula-bg: error (GPU block, nebula-bg: every renderer" in out and "skipped" not in out
+
+
+def test_gpu_preview_check_fails_a_block_a_renderer_reached_but_none_drew(tmp_path, monkeypatch, capsys):
+    """A renderer that drew the test frame and then broke on the block (a lost device) is not "no GPU here"."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+
+    def broke(*a, **k):
+        raise spike.BlockFailed("nebula-bg: failed on every renderer that reached it: wgpu:metal: device lost")
+
+    monkeypatch.setattr(spike, "render_block", broke)
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1
+    assert "nebula-bg: error (GPU block" in capsys.readouterr().out

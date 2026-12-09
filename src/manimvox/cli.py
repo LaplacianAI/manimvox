@@ -238,9 +238,9 @@ def _cmd_gpu(args) -> int:
         else:
             print(f"error: {e}", file=sys.stderr)
         return 1
-    if args.json:
+    if args.json:  # the report says ok or not; the exit code says only whether there is a report
         print(json.dumps(asdict(r), indent=2))
-        return 0 if r.ok else 1
+        return 0
     width = max((len(x.id) for x in r.renderers), default=0) + 1
     for x in r.renderers:
         state = (f"ok, test frame {x.test_ms:.0f} ms" if x.usable
@@ -248,9 +248,8 @@ def _cmd_gpu(args) -> int:
         kind = "GPU" if x.hardware else {"cpu": "CPU", "virtual": "virtual GPU"}.get(x.device, x.device)
         name = f"{x.adapter} ({kind})" if x.adapter else ""
         print(f"{x.id:<{width}} {name:<36} {state}")
-    if r.ok:
-        print(f"auto picks: {r.auto}")
-    else:
+    print(f"auto picks: {r.auto}" if r.ok else "auto picks: none (no renderer works here)")
+    if not r.ok:
         print(f"error: {r.hint}", file=sys.stderr)
     return 0 if r.ok else 1
 
@@ -587,7 +586,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = p._sub.add_parser("gpu", help="experimental GPU layers: which renderers work here (needs the gpu feature)")
     g = s.add_subparsers(dest="gpu_command", required=True)
     st = g.add_parser("status", help="try every GPU renderer with a test frame and say which one auto picks")
-    st.add_argument("--json", action="store_true", help="print the report as JSON")
+    st.add_argument("--json", action="store_true",
+                    help="print the report as JSON and exit 0 (its ok field says whether a renderer works)")
     st.add_argument("--all", action="store_true", help="also start Chromium when a wgpu renderer already works")
     st.set_defaults(func=_cmd_gpu)
 

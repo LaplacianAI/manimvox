@@ -52,8 +52,13 @@ def block_layer(name: str, root=None) -> GpuLayer:
     return GpuLayer(shader, data["layer"], tuple(data.get("uniforms", ())), {}, seed=1)
 
 
-class BlockRejected(BackendUnavailable):
-    """Every renderer that works here refused the block's frame: the block (its shader) is at fault, not the machine."""
+class BlockFailed(BackendUnavailable):
+    """At least one renderer opened and drew the test frame, then failed on the block: a failure to report, never a
+    "no GPU here" to skip."""
+
+
+class BlockRejected(BlockFailed):
+    """Every renderer that works here refused the block's shader: the block is at fault, not the machine."""
 
 
 @dataclass(frozen=True)
@@ -91,9 +96,11 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
         adapter = getattr(be, "adapter", "") or found.adapter  # the backend's own name: device, type and API
         try:
             data = be.render([layer], theme, size, time=time)
-        except BackendUnavailable as e:  # each backend turns its own library's errors into this; anything else
-            # (a bug, memory) is not the renderer's fault and is raised as it is
-            failed.append(replace(found, usable=False, reason=str(e)))
+        except Exception as e:  # noqa: BLE001 - one renderer failing must not stop the next. Only a FrameRejected
+            # (the GPU refused the shader) is ever called a shader fault; anything else keeps its type in the reason,
+            # so a bug shows as the bug it is
+            reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
+            failed.append(replace(found, usable=False, reason=reason))
             if isinstance(e, FrameRejected):
                 rejected.append(failed[-1])
             continue
@@ -101,13 +108,14 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
             close_quietly(be)  # a failing close must not hide the render's own result or stop the fallback
         Image.frombytes("RGBA", size, data).save(out)
         return Drawn(adapter, found.id, tuple(f"{r.id} failed: {r.reason}" for r in failed))
-    if rejected and len(rejected) == len(failed):  # every renderer that works refused this frame: the block
-        others = [r for r in tried if r not in failed]
-        raise BlockRejected(
-            f"{name}: every renderer that works here refused the block, so its shader is the likely cause: "
-            + "; ".join(f"{r.id}: {r.reason}" for r in rejected)
-            + (f" (unusable here: {'; '.join(f'{r.id}: {r.reason}' for r in others)})" if others else ""))
-    raise none_left(renderer, tried + failed)
+    if failed:  # a renderer reached the block and none drew it: the block's failure, not a missing GPU
+        others = f" (unusable here: {'; '.join(f'{r.id}: {r.reason}' for r in tried)})" if tried else ""
+        reasons = "; ".join(f"{r.id}: {r.reason}" for r in failed)
+        if len(rejected) == len(failed):
+            raise BlockRejected(f"{name}: every renderer that works here refused the block's shader, so the shader "
+                                f"is the likely cause: {reasons}{others}")
+        raise BlockFailed(f"{name}: failed on every renderer that reached it: {reasons}{others}")
+    raise none_left(renderer, tried)
 
 
 def make_backends(names: list[str] | None = None) -> list[Backend]:
@@ -169,7 +177,7 @@ def _size(text: str) -> tuple[int, int]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m manimvox.gpu.spike", description=__doc__.splitlines()[0])
     ap.add_argument("--backend", action="append", choices=["wgpu", "chromium"],
-                    help="measure only this backend (repeatable); with --block, the same as --renderer")
+                    help="measure only this backend (repeatable); with --block, the renderers to try in order")
     ap.add_argument("--renderer", default=AUTO, help="the renderer for --block: auto (default), wgpu, wgpu:<api> "
                                                        "such as wgpu:vulkan, or chromium (see `manimvox gpu status`)")
     ap.add_argument("--frames", type=_positive, default=WARM_FRAMES, help="warm frames to time (default 5)")
@@ -178,10 +186,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--size", type=_size, default=(854, 480), help="the --block frame as WIDTHxHEIGHT (default 854x480)")
     ap.add_argument("--time", type=float, default=4.0, help="the time in seconds of the --block frame (default 4)")
     args = ap.parse_args(argv)
-    if args.block and args.backend:  # the older way to pick the block's backend: still works, as --renderer
-        if len(args.backend) > 1 or args.renderer.strip().lower() != AUTO:
-            ap.error("with --block, give one renderer: --renderer (or a single --backend, the older spelling)")
-        args.renderer = args.backend[0]
+    choices = [args.renderer]
+    if args.block and args.backend:  # the older way to pick the block's backends, in order: still works
+        if args.renderer.strip().lower() != AUTO:
+            ap.error("with --block, give --renderer or --backend (the older spelling), not both")
+        choices = args.backend
     if not args.block and args.renderer.strip().lower() != AUTO:
         ap.error("--renderer chooses where --block draws; to measure one backend, use --backend")
     if bool(args.block) != bool(args.out):
@@ -192,13 +201,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     if args.block:
-        try:
-            adapter = render_block(args.block, args.out, size=args.size, time=args.time, renderer=args.renderer)
-        except (ValueError, BackendUnavailable) as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 1
-        print(f"wrote {args.out} (drawn on {adapter})")
-        return 0
+        errors = []
+        for choice in choices:  # each --backend in turn, as before --renderer; one choice otherwise
+            try:
+                adapter = render_block(args.block, args.out, size=args.size, time=args.time, renderer=choice)
+            except BackendUnavailable as e:
+                errors.append(str(e))
+                continue
+            except ValueError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+            print(f"wrote {args.out} (drawn on {adapter})")
+            return 0
+        print(f"error: {'; '.join(errors)}", file=sys.stderr)
+        return 1
     results = [measure(b, warm=args.frames) for b in make_backends(args.backend)]
     usable = [r["backend"] for r in results if "unavailable" not in r]
     print(f"usable backends: {', '.join(usable) or 'none'}")

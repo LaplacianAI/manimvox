@@ -43,8 +43,15 @@ class BackendUnavailable(RuntimeError):
 
 
 class FrameRejected(BackendUnavailable):
-    """The backend ran and its validation refused this frame: the WGSL, a binding or a limit. Not a broken renderer:
-    the same layers would likely be refused anywhere."""
+    """The backend ran and its validation refused the frame's shader (WGSL that does not compile or fit the
+    pipeline). Not a broken renderer: the same shader would likely be refused anywhere. A limit of one adapter is a
+    plain BackendUnavailable."""
+
+
+def shader_fault(message: str) -> bool:
+    """Whether a validation error is about the shader (WGSL, a shader module or entry point), not a limit."""
+    m = message.lower()
+    return "wgsl" in m or "shader" in m
 
 
 class Backend(Protocol):
