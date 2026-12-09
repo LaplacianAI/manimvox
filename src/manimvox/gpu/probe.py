@@ -8,8 +8,9 @@ CPU). OpenGL is not a renderer of its own: it is wgpu's GL backend, listed when 
 opens the renderer a name asks for and keeps it open for the render:
 
 - `auto`: wgpu on a GPU (discrete, then integrated, then virtual), then wgpu on the CPU, then Chromium;
-- `wgpu`: the best wgpu adapter; `wgpu:<api>` (wgpu:vulkan, wgpu:metal, wgpu:d3d12, wgpu:gl): the best of that API;
-  when several adapters share an API, the second and later are `wgpu:<api>#2`, `#3` (best first), to pick exactly;
+- `wgpu`: the best wgpu adapter, falling back to the next; `wgpu:<api>` (wgpu:vulkan, wgpu:metal, wgpu:d3d12,
+  wgpu:gl): one adapter, never another. When several adapters share an API, the best keeps `wgpu:<api>` and the
+  others are `wgpu:<api>#2`, `#3`;
 - `chromium`: headless Chromium.
 
 Nothing here imports `wgpu` or `playwright` until a renderer is probed or selected.
@@ -18,12 +19,9 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
-import os
-import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from pathlib import Path
 
 from .backend import Backend, BackendUnavailable, GpuLayer
 from .theme import ThemeUniform
@@ -102,32 +100,11 @@ def _chromium_candidates() -> tuple[list[_Candidate], list[Renderer]]:
     if importlib.util.find_spec("playwright") is None:
         return [], [_missing("chromium", "playwright is not installed (pip install 'manimvox[gpu]', then "
                                          "playwright install chromium)")]
-    if not _chromium_downloaded():  # known without starting playwright's driver and a browser
-        return [], [_missing("chromium", "Chromium is not downloaded: run `playwright install chromium`")]
+    # whether the browser was downloaded is left to the launch (ChromiumBackend.open says to run `playwright install
+    # chromium`): playwright may keep it anywhere, and a guess here could hide the last renderer that works. The
+    # launch costs a second, and happens only when no wgpu adapter works, or with --all
     r = Renderer("chromium", "chromium", "WebGPU", "", "cpu", False, False)  # SwiftShader: WebGPU on the CPU
     return [_Candidate(r, ChromiumBackend)], []
-
-
-def _browsers_dir() -> Path | None:
-    """Where playwright keeps its browsers: PLAYWRIGHT_BROWSERS_PATH, or its per-user default. None for "0" (inside
-    the playwright package), where the probe cannot tell and lets the launch decide."""
-    env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
-    if env == "0":
-        return None
-    if env:
-        return Path(env).expanduser()
-    if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "ms-playwright"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "ms-playwright"
-    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright"  # empty means unset
-
-
-def _chromium_downloaded() -> bool:
-    """Whether `playwright install chromium` has run: a chromium* folder (the browser or its headless shell) in the
-    browsers folder. When that folder cannot be known, say yes and let the launch report it."""
-    where = _browsers_dir()
-    return where is None or any(where.glob("chromium*"))
 
 
 FINDERS: dict[str, Callable[[], tuple[list[_Candidate], list[Renderer]]]] = {
@@ -191,9 +168,7 @@ def _wanted(spec: str) -> Callable[[Renderer], bool]:
     if spec in BACKENDS:
         return lambda r: r.backend == spec
     if spec.startswith("wgpu:") and spec != "wgpu:":
-        if "#" in spec:
-            return lambda r: r.id == spec  # one adapter exactly
-        return lambda r: r.id.split("#")[0] == spec  # the best adapter of that API
+        return lambda r: r.id == spec  # one adapter exactly: asking for it never runs on another
     raise ValueError(f"unknown renderer {spec!r}: use auto, wgpu, wgpu:<api> (wgpu:vulkan, wgpu:metal, wgpu:d3d12, "
                      "wgpu:gl) or chromium")
 

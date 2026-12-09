@@ -237,12 +237,13 @@ def _cmd_gpu(args) -> int:
     if args.json:
         print(json.dumps(asdict(r), indent=2))
         return 0 if r.ok else 1
+    width = max((len(x.id) for x in r.renderers), default=0) + 1
     for x in r.renderers:
         state = (f"ok, test frame {x.test_ms:.0f} ms" if x.usable
                  else x.reason if x.reason == NOT_TRIED else f"unusable: {x.reason}")
         kind = "GPU" if x.hardware else {"cpu": "CPU", "virtual": "virtual GPU"}.get(x.device, x.device)
         name = f"{x.adapter} ({kind})" if x.adapter else ""
-        print(f"{x.id:<12} {name:<36} {state}")
+        print(f"{x.id:<{width}} {name:<36} {state}")
     if r.ok:
         print(f"auto picks: {r.auto}")
     else:

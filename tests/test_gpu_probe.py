@@ -63,7 +63,7 @@ def test_auto_prefers_a_gpu_then_a_cpu_driver_then_chromium(machine):
     assert all(r.usable and r.test_ms is not None for r in found)
     assert gp.choose(found).adapter == "RTX"
     assert gp.choose(found, "wgpu:gl").adapter == "Intel"
-    assert gp.choose(found, "wgpu:vulkan").adapter == "RTX"  # the best of that API
+    assert gp.choose(found, "wgpu:vulkan").adapter == "RTX"  # the best of that API keeps the plain id
     assert gp.choose(found, "wgpu:vulkan#2").adapter == "llvmpipe"  # exactly that adapter
     assert gp.choose(found, " Chromium ").adapter == "SwiftShader"
     opened = [x for e, x in Fake.log if e == "open"]
@@ -279,18 +279,6 @@ def test_render_block_names_the_adapter_as_the_backend_does(machine, tmp_path):
         "Apple M1 (IntegratedGPU, Metal) via wgpu:metal"
 
 
-def test_chromium_that_was_never_downloaded_is_known_without_a_launch(monkeypatch, tmp_path):
-    monkeypatch.setattr(gp.importlib.util, "find_spec", lambda name: object())  # playwright is installed
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
-    candidates, missing = gp._chromium_candidates()
-    assert not candidates and "playwright install chromium" in missing[0].reason
-    (tmp_path / "chromium_headless_shell-1255").mkdir()
-    candidates, missing = gp._chromium_candidates()
-    assert [c.renderer.id for c in candidates] == ["chromium"] and not missing
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")  # inside the package: cannot tell, so the launch decides
-    assert gp._chromium_downloaded()
-
-
 def test_a_bad_size_or_uniform_raises_before_any_renderer_opens(machine, tmp_path):
     from manimvox.gpu import spike
 
@@ -301,17 +289,6 @@ def test_a_bad_size_or_uniform_raises_before_any_renderer_opens(machine, tmp_pat
     assert Fake.log == []  # no renderer opened, none blamed
 
 
-@pytest.mark.parametrize("platform,var,home_part", [("linux", "XDG_CACHE_HOME", (".cache",)),
-                                                    ("win32", "LOCALAPPDATA", ("AppData", "Local"))])
-def test_an_empty_cache_variable_means_the_default_folder(monkeypatch, platform, var, home_part):
-    from pathlib import Path
-
-    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
-    monkeypatch.setattr(gp.sys, "platform", platform)
-    monkeypatch.setenv(var, "")  # set but empty: playwright treats it as unset
-    assert gp._browsers_dir() == Path.home().joinpath(*home_part) / "ms-playwright"
-
-
 def test_choose_keeps_the_reason_a_whole_backend_is_missing(machine):
     found = gp.probe()
     with pytest.raises(BackendUnavailable, match="wgpu: wgpu is not installed"):
@@ -319,3 +296,45 @@ def test_choose_keeps_the_reason_a_whole_backend_is_missing(machine):
     with pytest.raises(BackendUnavailable) as e:
         gp.choose(found, "chromium")
     assert "playwright is not installed" in str(e.value) and "wgpu is not installed" not in str(e.value)
+
+
+def test_a_named_adapter_never_runs_on_another(machine, tmp_path):
+    """wgpu:vulkan is one adapter: when it fails, wgpu:vulkan#2 is not used in its place; wgpu and auto fall back."""
+    from manimvox.gpu import spike
+
+    machine["wgpu"] = (gp._number([wgpu_adapter("Vulkan", "discrete", "RTX", fails="device lost"),
+                                   wgpu_adapter("Vulkan", "integrated", "Intel")]), [])
+    with pytest.raises(BackendUnavailable, match="wgpu:vulkan: device lost"):
+        gp.select("wgpu:vulkan")
+    with pytest.raises(BackendUnavailable):
+        spike.render_block("nebula-bg", tmp_path / "n.png", size=(8, 8), renderer="wgpu:vulkan")
+    assert gp.select("wgpu:vulkan#2")[0].adapter == "Intel"
+    assert gp.select("wgpu")[0].adapter == "Intel"
+
+
+def test_chromium_is_offered_whenever_playwright_is_installed(monkeypatch):
+    """Whether the browser was downloaded is the launch's to say: a folder guess could hide the last renderer."""
+    monkeypatch.setattr(gp.importlib.util, "find_spec", lambda name: object())
+    candidates, missing = gp._chromium_candidates()
+    assert [c.renderer.id for c in candidates] == ["chromium"] and not missing
+
+
+def test_a_frame_larger_than_every_adapter_takes_raises_before_any_renderer(machine, tmp_path):
+    from manimvox.gpu import spike
+
+    machine["wgpu"] = ([wgpu_adapter("Metal", "integrated", "M1")], [])
+    with pytest.raises(ValueError, match="at most 8192 pixels a side"):
+        spike.render_block("nebula-bg", tmp_path / "n.png", size=(20000, 20000))
+    assert Fake.log == []
+
+
+def test_the_status_table_fits_the_longest_id(machine, monkeypatch, tmp_path, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.chdir(tmp_path)
+    machine["wgpu"] = (gp._number([wgpu_adapter("Vulkan", "discrete", "RTX"),
+                                   wgpu_adapter("Vulkan", "cpu", "llvmpipe")]), [])
+    assert main(["gpu", "status"]) == 0
+    rows = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("wgpu")]
+    assert len({ln.index(name) for ln, name in zip(rows, ("RTX", "llvmpipe"), strict=True)}) == 1  # one column

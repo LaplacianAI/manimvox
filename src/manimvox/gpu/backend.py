@@ -13,6 +13,8 @@ from typing import Protocol
 from .header import build_shader, pack_frame, pack_params
 from .theme import ThemeUniform, stage_rect
 
+MAX_SIDE = 8192  # WebGPU's default maxTextureDimension2D: every adapter takes at least this, so it is the same on all
+
 
 @dataclass(frozen=True)
 class GpuLayer:
@@ -64,6 +66,9 @@ def prepare(layers: list[GpuLayer], theme: ThemeUniform, size: tuple[int, int], 
     """One `Pass` per layer. The first pass has an input texture only when a Manim frame is given."""
     if len(size) != 2 or min(size) < 1:
         raise ValueError(f"a frame needs a width and height of at least 1, not {size}")
+    if max(size) > MAX_SIDE:
+        raise ValueError(f"a frame is at most {MAX_SIDE} pixels a side, the size every WebGPU adapter supports, "
+                         f"not {size[0]}x{size[1]}")
     check_manim(manim, size)
     if not layers:
         raise ValueError("no layers to render")
