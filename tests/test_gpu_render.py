@@ -355,9 +355,17 @@ def test_spike_refuses_while_the_gpu_feature_is_off(monkeypatch, tmp_path, capsy
     monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     monkeypatch.chdir(tmp_path)  # outside any project
     monkeypatch.setattr(spike, "make_backends", lambda names=None: pytest.fail("no backend may open"))
+    monkeypatch.setattr(spike, "render_block", lambda *a, **k: pytest.fail("no block may render"))  # the --block path
     assert spike.main(["--block", "nebula-bg", "--out", "x.png"]) == 1
     assert "set MANIMVOX_EXPERIMENTAL=gpu" in capsys.readouterr().err
     assert spike.main([]) == 1
+
+
+def test_spike_refuses_backend_with_block(capsys):
+    """--backend picks what to measure; with --block it would be ignored, so it is refused and --renderer named."""
+    with pytest.raises(SystemExit):
+        spike.main(["--block", "nebula-bg", "--out", "x.png", "--backend", "chromium"])
+    assert "--renderer" in capsys.readouterr().err
 
 
 def test_chromium_sandbox_is_on_unless_root_or_opted_out(monkeypatch):

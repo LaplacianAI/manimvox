@@ -122,14 +122,14 @@ def _try(c: _Candidate) -> tuple[Renderer, Backend | None]:
         adapter = be.open()
         be.render([GpuLayer(TEST_SHADER)], ThemeUniform.from_theme(Theme.from_dict({})), TEST_SIZE, time=1.0)
     except Exception as e:  # noqa: BLE001 - a renderer that fails in any way is reported, never raised
-        _close(be)
+        close_quietly(be)
         reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
         return replace(c.renderer, reason=reason), None
     ms = (time.perf_counter() - t0) * 1000
     return replace(c.renderer, adapter=c.renderer.adapter or adapter, usable=True, test_ms=round(ms, 1)), be
 
 
-def _close(be: Backend | None) -> None:
+def close_quietly(be: Backend | None) -> None:
     """Close a backend that may be half open; a failure here must never hide why it was being closed."""
     if be is not None:
         with contextlib.suppress(Exception):
@@ -153,7 +153,7 @@ def probe(backends: tuple[str, ...] = BACKENDS, everything: bool = False) -> lis
             continue
         for c in candidates:
             r, be = _try(c)
-            _close(be)
+            close_quietly(be)
             out.append(r)
     return sorted(out, key=lambda r: (not r.usable, _rank(r)))
 
@@ -191,10 +191,14 @@ def _none_message(spec: str, tried: list[Renderer], everything: list[Renderer]) 
 def opened(spec: str = AUTO, tried: list[Renderer] | None = None) -> Iterator[tuple[Renderer, Backend]]:
     """Each renderer `spec` allows, in the `auto` order, opened and past the test frame. The caller uses the backend,
     closes it, and asks for the next one only when its own work failed there. Candidates are found lazily, so
-    Chromium starts only once every wgpu adapter has been used up. Those that fail to open are added to `tried`."""
+    Chromium starts only once every wgpu adapter has been used up. Those that fail to open are added to `tried`.
+    An unknown `spec` raises ValueError here, at the call, not at the first step of the loop."""
     spec = (spec or AUTO).strip().lower()
     want = _wanted(spec)
-    tried = [] if tried is None else tried
+    return _opened(spec, want, [] if tried is None else tried)
+
+
+def _opened(spec: str, want: Callable[[Renderer], bool], tried: list[Renderer]) -> Iterator[tuple[Renderer, Backend]]:
     for name in BACKENDS:
         if spec not in (AUTO, name) and not spec.startswith(f"{name}:"):
             continue
@@ -210,7 +214,8 @@ def opened(spec: str = AUTO, tried: list[Renderer] | None = None) -> Iterator[tu
 
 def select(spec: str = AUTO) -> tuple[Renderer, Backend]:
     """Open the renderer `spec` names and return it with its backend, open; the caller closes it. The first in the
-    `auto` order that draws the test frame wins. Raises BackendUnavailable naming why each candidate failed."""
+    `auto` order that draws the test frame wins. Raises BackendUnavailable naming why each candidate failed, and
+    ValueError for a name it does not know (`choose` too)."""
     tried: list[Renderer] = []
     for found in opened(spec, tried):
         return found

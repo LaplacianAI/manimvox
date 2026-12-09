@@ -238,3 +238,29 @@ def test_chromium_starts_only_when_no_wgpu_works_unless_all(machine, monkeypatch
     assert main(["gpu", "status"]) == 0
     assert "not tried" in capsys.readouterr().out and ("open", "chromium") not in Fake.log
     assert main(["gpu", "status", "--all"]) == 0 and ("open", "chromium") in Fake.log
+
+
+def test_a_close_that_fails_after_a_rejected_block_does_not_stop_the_fallback(machine, tmp_path):
+    from manimvox.gpu import spike
+
+    class Rejects(Fake):
+        def render(self, layers, theme, size, time=0.0):
+            if layers[0].shader != gp.TEST_SHADER:
+                raise RuntimeError("shader rejected")
+            return super().render(layers, theme, size, time)
+
+        def close(self):
+            super().close()
+            raise RuntimeError("device lost while closing")
+
+    r = gp.Renderer("wgpu:gl", "wgpu", "OpenGL", "GL", "integrated", True, False)
+    machine["wgpu"] = ([gp._Candidate(r, lambda: Rejects("GL", None, "GL"))], [])
+    machine["chromium"] = ([chromium()], [])
+    out = tmp_path / "n.png"
+    assert spike.render_block("nebula-bg", out, size=(8, 8)) == "SwiftShader via chromium" and out.is_file()
+
+
+@pytest.mark.parametrize("spec", ["wgpu:", "foo"])
+def test_an_unknown_name_is_refused_at_the_call(machine, spec):
+    with pytest.raises(ValueError, match="unknown renderer"):
+        gp.opened(spec)  # not deferred to the first step of the loop

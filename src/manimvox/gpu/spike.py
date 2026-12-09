@@ -17,7 +17,7 @@ from ..experimental import ExperimentalOff, here, require
 from ..kit.theme import Theme
 from .backend import Backend, BackendUnavailable, GpuLayer
 from .chromium_backend import ChromiumBackend
-from .probe import AUTO, Renderer, none_left, opened
+from .probe import AUTO, Renderer, close_quietly, none_left, opened
 from .theme import ThemeUniform
 from .wgpu_backend import WgpuBackend
 
@@ -56,8 +56,9 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
                  root=None) -> str:
     """Render one frame of a GPU block to the PNG `out` on the renderer `renderer` picks (`manimvox.gpu.probe`:
     auto, wgpu, wgpu:<api> or chromium) and return its adapter's name. Raises BackendUnavailable naming why each
-    candidate failed. A renderer that passes the test frame but fails on this block's shader is closed and the next
-    one is tried, so a block one adapter rejects still renders on another."""
+    candidate failed, and ValueError for a renderer name it does not know. A renderer that passes the test frame but
+    fails on this block's shader is closed and the next one is tried, so a block one adapter rejects still renders on
+    another."""
     from PIL import Image
 
     layer = block_layer(name, root)
@@ -71,7 +72,7 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
             tried.append(replace(found, usable=False, reason=f"{name}: {reason}"))
             continue
         finally:
-            be.close()
+            close_quietly(be)  # a failing close must not hide the render's own result or stop the fallback
         Image.frombytes("RGBA", size, data).save(out)
         return f"{found.adapter} via {found.id}"
     raise none_left(renderer, tried)
@@ -145,6 +146,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--size", type=_size, default=(854, 480), help="the --block frame as WIDTHxHEIGHT (default 854x480)")
     ap.add_argument("--time", type=float, default=4.0, help="the time in seconds of the --block frame (default 4)")
     args = ap.parse_args(argv)
+    if args.block and args.backend:
+        ap.error("--backend chooses what to measure; with --block, choose the renderer with --renderer "
+                 "(such as --renderer chromium)")
     if bool(args.block) != bool(args.out):
         ap.error("--block and --out go together")
     try:
