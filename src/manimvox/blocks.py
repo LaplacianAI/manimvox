@@ -306,12 +306,12 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
         print(f"{b.name}: error (GPU block, {e})")
         return 1
     adapter = f"{drawn.adapter} via {drawn.renderer}"
-    for f in drawn.fallbacks:  # each on its own line: a renderer rejected this block's shader
+    for f in drawn.fallbacks:  # each on its own line: a renderer failed on this block (its reason says how)
         print(f"{b.name}: warning: {f}")
     if write:
         if drawn.fallbacks:
-            print(f"{b.name}: not written: a renderer rejected the shader (above); fix the shader, or write the "
-                  "preview on a machine where the first renderer draws it")
+            print(f"{b.name}: not written: a renderer failed on this block (above); fix what its reason names (the "
+                  "shader, or this machine), or write the preview where the first renderer draws it")
             return 1
         part = png.with_name(png.name + ".part")  # copied beside it, then swapped in: never half a baseline
         try:
@@ -325,7 +325,7 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
         print(f"{b.name}: wrote {png} (adapter {adapter})")
         return 0
     if drawn.fallbacks:  # whatever it looks like, only a renderer after one that rejected the shader drew it
-        print(f"{b.name}: FELL BACK (adapter {adapter}): a renderer rejected the shader (above)")
+        print(f"{b.name}: FELL BACK (adapter {adapter}): a renderer failed on this block (above)")
         return 1
     if not png.is_file():
         print(f"{b.name}: no preview.png to compare with; write one with --write (adapter {adapter})")

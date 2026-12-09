@@ -506,11 +506,19 @@ def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch
         assert len(calls) == 3  # waited for the lock, as for one that is held
 
     monkeypatch.setattr(ex.os, "open", denied)
-    monkeypatch.setattr(ex, "_writable", lambda folder: True)  # a lock that stays busy: waits the full time
+    asked = []
+    monkeypatch.setattr(ex, "_writable", lambda folder: asked.append(folder) or True)  # stays busy: full wait
     t0 = time.monotonic()
     with pytest.raises(ValueError, match="cannot create the lock") as e, ex._locked(tmp_path / "x.json", wait=0.3):
         pass
     assert time.monotonic() - t0 >= 0.3 and isinstance(e.value.__cause__, PermissionError)
+    assert len(asked) == 1  # the folder is asked once, not on every poll
+
+    (tmp_path / "left.json.lock").write_text("")  # left by a crash (read-only, so creating it is refused): at once
+    t0 = time.monotonic()
+    with pytest.raises(ValueError, match="left over from a change that stopped"), ex._locked(tmp_path / "left.json"):
+        pass
+    assert time.monotonic() - t0 < 1
 
     monkeypatch.setattr(ex, "_writable", lambda folder: False)  # nothing can be made there: at once
     t0 = time.monotonic()

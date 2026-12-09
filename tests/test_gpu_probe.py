@@ -451,6 +451,8 @@ def test_a_renderer_that_breaks_is_not_called_a_shader_fault(machine, tmp_path):
 @pytest.mark.parametrize("message,kind", [("Error: WGSL: 3:9 unresolved identifier", FrameRejected),
                                           ("Error: validation: shader entry point fs_main is missing", FrameRejected),
                                           ("Error: validation: binding size too small", BackendUnavailable),
+                                          ("Error: validation: Exceeded limit maxBindingsPerShaderStage",
+                                           BackendUnavailable),
                                           ("Target page, context or browser has been closed", BackendUnavailable)])
 def test_chromium_tells_a_refused_frame_from_a_broken_page(monkeypatch, message, kind):
     pytest.importorskip("playwright")
@@ -477,3 +479,5 @@ def test_only_a_shader_validation_error_is_the_shaders_fault():
     assert shader_fault("Shader '' parsing error: no definition in scope for identifier")
     assert shader_fault("In wgpuDeviceCreateShaderModule") and shader_fault("WGSL: 3:9 bad")
     assert not shader_fault("Texture width 9000 exceeds maxTextureDimension2D 8192")
+    assert not shader_fault("Exceeded limit maxBindingsPerShaderStage")  # a limit, though it says shader
+    assert not shader_fault("Shader stage uses more than the maximum inter-stage components")

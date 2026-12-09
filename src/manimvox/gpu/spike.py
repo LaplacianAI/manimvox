@@ -212,6 +212,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {e}", file=sys.stderr)
                 return 1
             print(f"wrote {args.out} (drawn on {adapter})")
+            for earlier in errors:  # a --backend tried first failed: said, never dropped
+                print(f"warning: tried first: {earlier}", file=sys.stderr)
             return 0
         print(f"error: {'; '.join(errors)}", file=sys.stderr)
         return 1

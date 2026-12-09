@@ -387,7 +387,8 @@ def test_spike_tries_repeated_backends_with_block_in_order(monkeypatch, tmp_path
     out = tmp_path / "x.png"
     args = ["--block", "nebula-bg", "--out", str(out), "--size", "8x8", "--backend", "wgpu", "--backend", "chromium"]
     assert spike.main(args) == 0
-    assert "via chromium" in capsys.readouterr().out
+    got = capsys.readouterr()
+    assert "via chromium" in got.out and "warning: tried first:" in got.err and "no adapter" in got.err
 
 
 def test_chromium_sandbox_is_on_unless_root_or_opted_out(monkeypatch):

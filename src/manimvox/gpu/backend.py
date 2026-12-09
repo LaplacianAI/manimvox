@@ -49,8 +49,11 @@ class FrameRejected(BackendUnavailable):
 
 
 def shader_fault(message: str) -> bool:
-    """Whether a validation error is about the shader (WGSL, a shader module or entry point), not a limit."""
+    """Whether a validation error is about the shader itself (WGSL that does not parse or validate, a shader module
+    or entry point), not a limit of one adapter, whose message names a limit even when it mentions shaders."""
     m = message.lower()
+    if "limit" in m or "exceed" in m or "maximum" in m:  # maxBindingsPerShaderStage, "exceeds the limit"
+        return False
     return "wgsl" in m or "shader" in m
 
 

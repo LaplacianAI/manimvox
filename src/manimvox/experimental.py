@@ -134,6 +134,7 @@ def _locked(path: Path, wait: float = 10.0):
     """Hold `path`.lock while reading and rewriting `path`, so two changes at once cannot lose one."""
     lock = path.with_name(path.name + ".lock")
     start = time.monotonic()
+    writable: bool | None = None  # asked once, the first time it matters
     while True:
         try:
             os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
@@ -143,11 +144,17 @@ def _locked(path: Path, wait: float = 10.0):
                 raise ValueError(f"{lock} is held by another change; if none is running, delete it") from None
         except PermissionError as e:
             # Windows refuses to create a file that is still being deleted (by the last change, an antivirus or an
-            # indexer, for however long it holds it). If another file can be made beside it, that is a busy lock and
-            # is waited for like one; if not, or on any other system, the refusal is real and is reported at once.
-            busy = os.name == "nt" and _writable(lock.parent)
+            # indexer, for however long it holds it); such a file cannot even be looked at, so it does not "exist".
+            # Then, if another file can be made beside it, the lock is busy and is waited for like one. A lock that
+            # does exist (left read-only by a crash), a folder that refuses files, or any other system: real, at once.
+            left = os.path.exists(lock)
+            busy = False
+            if os.name == "nt" and not left:
+                writable = _writable(lock.parent) if writable is None else writable
+                busy = writable
             if not busy or time.monotonic() - start > wait:
-                raise ValueError(f"cannot create the lock {lock}: {e.strerror or e}") from e
+                hint = "; it is left over from a change that stopped: if none is running, delete it" if left else ""
+                raise ValueError(f"cannot create the lock {lock}: {e.strerror or e}{hint}") from e
         time.sleep(0.05)
     try:
         yield

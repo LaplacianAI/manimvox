@@ -177,7 +177,7 @@ class ChromiumBackend:
             return base64.b64decode(self._page.evaluate(JS, job))
         except PageError as e:
             first = str(e).splitlines()[0] if str(e) else repr(e)
-            if ("WGSL: " in first or "validation: " in first) and shader_fault(first):  # the page's WebGPU refused it
+            if shader_fault(first):  # the same rule as wgpu: the page's WebGPU refused the shader itself
                 raise FrameRejected(f"chromium rejected the shader: {first}") from e
             raise BackendUnavailable(f"chromium failed: {first}") from e  # a crashed browser, a closed page
 
