@@ -849,6 +849,22 @@ def test_gpu_preview_is_not_written_after_a_fallback(tmp_path, monkeypatch, caps
     out = capsys.readouterr().out
     assert "nebula-bg: warning: wgpu:metal failed" in out and "not written" in out and png.read_bytes() == before
     assert not list(png.parent.glob("*.part"))
-    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 0
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1  # CI sees the rejection
     out = capsys.readouterr().out
-    assert "nebula-bg: warning: wgpu:metal failed" in out and "nebula-bg: ok" in out
+    assert "nebula-bg: warning: wgpu:metal failed" in out and "nebula-bg: FELL BACK" in out
+
+
+def test_a_broken_gpu_block_is_reported_and_the_rest_go_on(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+
+    def bad(*a, **k):
+        raise ValueError("uniform 'amount' must be a number")
+
+    monkeypatch.setattr(spike, "render_block", bad)
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1  # no traceback
+    assert "nebula-bg: error (GPU block, uniform 'amount' must be a number)" in capsys.readouterr().out

@@ -200,7 +200,9 @@ def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch
     assert ("close", "GL") in Fake.log
 
     machine["chromium"] = ([], [gp._missing("chromium", "playwright is not installed")])
-    with pytest.raises(BackendUnavailable, match="wgpu:gl: nebula-bg: RuntimeError: shader rejected"):
+    with pytest.raises(BackendUnavailable, match=r"nebula-bg: the block failed on every renderer that works here, "
+                                                 r"so the shader is the likely cause: wgpu:gl: RuntimeError: shader "
+                                                 r"rejected.*\(unusable here: chromium: playwright is not installed"):
         spike.render_block("nebula-bg", out, size=(8, 8))
 
 
@@ -382,3 +384,20 @@ def test_the_status_json_says_chromium_was_skipped(machine, monkeypatch, tmp_pat
     assert main(["gpu", "status", "--json"]) == 0
     rows = {r["id"]: r for r in _json.loads(capsys.readouterr().out)["renderers"]}
     assert rows["chromium"]["tried"] is False and rows["wgpu:metal"]["tried"] is True
+
+
+def test_ids_for_tied_adapters_follow_the_device_name_not_the_listing_order(machine):
+    a = [wgpu_adapter("Vulkan", "discrete", "Zeta"), wgpu_adapter("Vulkan", "discrete", "Alpha")]
+    for order in (a, a[::-1]):
+        assert {c.renderer.id: c.renderer.adapter for c in gp._number(order)} == {
+            "wgpu:vulkan": "Alpha", "wgpu:vulkan#2": "Zeta"}
+
+
+def test_status_json_with_the_feature_off_is_still_json(monkeypatch, tmp_path, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert main(["gpu", "status", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is False and "MANIMVOX_EXPERIMENTAL=gpu" in report["error"]

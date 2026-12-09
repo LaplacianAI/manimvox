@@ -280,7 +280,7 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
     preview and the one checking it; that stays well inside PREVIEW_TOLERANCE (wgpu on llvmpipe and Chromium on
     SwiftShader differ by at most 1/255 a channel, and Metal matched a committed preview exactly), and the report
     names the renderer used. A preview drawn only after a renderer rejected the shader is not written (--write fails,
-    naming why), and --check prints each rejection on its own line. With no renderer, or the experimental feature
+    naming why), and --check prints each rejection on its own line and fails (FELL BACK). With no renderer, or the experimental feature
     "gpu" off, --write fails and --check says it skipped, never that the preview matches."""
     import shutil
 
@@ -298,6 +298,9 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
     except (BackendUnavailable, ExperimentalOff) as e:
         print(f"{b.name}: {'cannot write' if write else 'skipped'} (GPU block, {e})")
         return int(write)
+    except ValueError as e:  # the block itself (a uniform, its shader file): report it and go on to the next block
+        print(f"{b.name}: error (GPU block, {e})")
+        return 1
     adapter = f"{drawn.adapter} via {drawn.renderer}"
     for f in drawn.fallbacks:  # each on its own line: a renderer rejected this block's shader
         print(f"{b.name}: warning: {f}")
@@ -319,6 +322,9 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
         with Image.open(png) as want, Image.open(out) as got:
             d = difference(got, want)
     ok = d <= PREVIEW_TOLERANCE
+    if drawn.fallbacks:  # it matched, but only on a renderer after one that rejected the shader: CI must see that
+        print(f"{b.name}: FELL BACK (difference {d:.3f}, adapter {adapter}): a renderer rejected the shader (above)")
+        return 1
     print(f"{b.name}: {'ok' if ok else 'DIFFERS'} (difference {d:.3f}, adapter {adapter})")
     return int(not ok)
 

@@ -97,6 +97,12 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
         # the backend's own name has the device type and API
         return Drawn(getattr(be, "adapter", "") or found.adapter, found.id,
                      tuple(f"{r.id} failed: {r.reason}" for r in rejected))
+    if rejected:  # every renderer that works drew the test frame and then failed on this block: the shader's fault
+        others = [r for r in tried if r not in rejected]
+        raise BackendUnavailable(
+            f"{name}: the block failed on every renderer that works here, so the shader is the likely cause: "
+            + "; ".join(f"{r.id}: {r.reason.removeprefix(name + ': ')}" for r in rejected)
+            + (f" (unusable here: {'; '.join(f'{r.id}: {r.reason}' for r in others)})" if others else ""))
     raise none_left(renderer, tried)
 
 

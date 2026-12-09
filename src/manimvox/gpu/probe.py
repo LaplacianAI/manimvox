@@ -88,10 +88,12 @@ def _wgpu_candidates() -> tuple[list[_Candidate], list[Renderer]]:
 
 
 def _number(found: list[_Candidate]) -> list[_Candidate]:
-    """Give adapters that share an API distinct ids: the best keeps `wgpu:<api>`, the next are `#2`, `#3`."""
+    """Give adapters that share an API distinct ids: the best keeps `wgpu:<api>`, the next are `#2`, `#3`. Ties in
+    rank go by device name, not by the order wgpu lists them, so the ids stay put while the adapters do; a new
+    adapter, or a driver that renames one, can still shift them, so read `gpu status` before naming a `#n`."""
     seen: dict[str, int] = {}
     out = []
-    for c in sorted(found, key=lambda c: _rank(c.renderer)):  # sorted is stable: wgpu's own order breaks ties
+    for c in sorted(found, key=lambda c: (_rank(c.renderer), c.renderer.adapter)):
         n = seen[c.renderer.id] = seen.get(c.renderer.id, 0) + 1
         out.append(c if n == 1 else _Candidate(replace(c.renderer, id=f"{c.renderer.id}#{n}"), c.make))
     return out
