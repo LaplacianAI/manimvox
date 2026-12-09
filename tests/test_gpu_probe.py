@@ -194,7 +194,9 @@ def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch
     machine["wgpu"] = ([gp._Candidate(r, lambda: Picky("GL", None, "GL"))], [])
     machine["chromium"] = ([chromium()], [])
     out = tmp_path / "n.png"
-    assert spike.render_block("nebula-bg", out, size=(8, 8)) == "SwiftShader via chromium" and out.is_file()
+    used = spike.render_block("nebula-bg", out, size=(8, 8))
+    assert used.startswith("SwiftShader via chromium; fell back after wgpu:gl failed: nebula-bg: RuntimeError: "
+                           "shader rejected by this driver") and out.is_file()  # the fallback is never silent
     assert ("close", "GL") in Fake.log
 
     machine["chromium"] = ([], [gp._missing("chromium", "playwright is not installed")])
@@ -257,10 +259,33 @@ def test_a_close_that_fails_after_a_rejected_block_does_not_stop_the_fallback(ma
     machine["wgpu"] = ([gp._Candidate(r, lambda: Rejects("GL", None, "GL"))], [])
     machine["chromium"] = ([chromium()], [])
     out = tmp_path / "n.png"
-    assert spike.render_block("nebula-bg", out, size=(8, 8)) == "SwiftShader via chromium" and out.is_file()
+    used = spike.render_block("nebula-bg", out, size=(8, 8))
+    assert used.startswith("SwiftShader via chromium; fell back after wgpu:gl") and out.is_file()
 
 
 @pytest.mark.parametrize("spec", ["wgpu:", "foo"])
 def test_an_unknown_name_is_refused_at_the_call(machine, spec):
     with pytest.raises(ValueError, match="unknown renderer"):
         gp.opened(spec)  # not deferred to the first step of the loop
+
+
+def test_render_block_names_the_adapter_as_the_backend_does(machine, tmp_path):
+    """The backend's name carries the device type and API, as `gpu status` shows them; no fallback, no note."""
+    from manimvox.gpu import spike
+
+    r = gp.Renderer("wgpu:metal", "wgpu", "Metal", "Apple M1", "integrated", True, False)
+    machine["wgpu"] = ([gp._Candidate(r, lambda: Fake("M1", None, "Apple M1 (IntegratedGPU, Metal)"))], [])
+    assert spike.render_block("nebula-bg", tmp_path / "n.png", size=(8, 8)) == \
+        "Apple M1 (IntegratedGPU, Metal) via wgpu:metal"
+
+
+def test_chromium_that_was_never_downloaded_is_known_without_a_launch(monkeypatch, tmp_path):
+    monkeypatch.setattr(gp.importlib.util, "find_spec", lambda name: object())  # playwright is installed
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    candidates, missing = gp._chromium_candidates()
+    assert not candidates and "playwright install chromium" in missing[0].reason
+    (tmp_path / "chromium_headless_shell-1255").mkdir()
+    candidates, missing = gp._chromium_candidates()
+    assert [c.renderer.id for c in candidates] == ["chromium"] and not missing
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")  # inside the package: cannot tell, so the launch decides
+    assert gp._chromium_downloaded()

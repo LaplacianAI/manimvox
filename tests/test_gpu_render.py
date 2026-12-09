@@ -361,6 +361,13 @@ def test_spike_refuses_while_the_gpu_feature_is_off(monkeypatch, tmp_path, capsy
     assert spike.main([]) == 1
 
 
+def test_spike_refuses_a_renderer_without_block(capsys):
+    """--renderer chooses where --block draws; measuring would ignore it, so it is refused and --backend named."""
+    with pytest.raises(SystemExit):
+        spike.main(["--renderer", "wgpu:vulkan"])
+    assert "--backend" in capsys.readouterr().err
+
+
 def test_spike_refuses_backend_with_block(capsys):
     """--backend picks what to measure; with --block it would be ignored, so it is refused and --renderer named."""
     with pytest.raises(SystemExit):

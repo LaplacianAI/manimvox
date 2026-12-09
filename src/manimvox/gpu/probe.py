@@ -18,9 +18,12 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import os
+import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from .backend import Backend, BackendUnavailable, GpuLayer
 from .theme import ThemeUniform
@@ -99,8 +102,32 @@ def _chromium_candidates() -> tuple[list[_Candidate], list[Renderer]]:
     if importlib.util.find_spec("playwright") is None:
         return [], [_missing("chromium", "playwright is not installed (pip install 'manimvox[gpu]', then "
                                          "playwright install chromium)")]
+    if not _chromium_downloaded():  # known without starting playwright's driver and a browser
+        return [], [_missing("chromium", "Chromium is not downloaded: run `playwright install chromium`")]
     r = Renderer("chromium", "chromium", "WebGPU", "", "cpu", False, False)  # SwiftShader: WebGPU on the CPU
     return [_Candidate(r, ChromiumBackend)], []
+
+
+def _browsers_dir() -> Path | None:
+    """Where playwright keeps its browsers: PLAYWRIGHT_BROWSERS_PATH, or its per-user default. None for "0" (inside
+    the playwright package), where the probe cannot tell and lets the launch decide."""
+    env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if env == "0":
+        return None
+    if env:
+        return Path(env).expanduser()
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "ms-playwright"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "ms-playwright"
+    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ms-playwright"
+
+
+def _chromium_downloaded() -> bool:
+    """Whether `playwright install chromium` has run: a chromium* folder (the browser or its headless shell) in the
+    browsers folder. When that folder cannot be known, say yes and let the launch report it."""
+    where = _browsers_dir()
+    return where is None or any(where.glob("chromium*"))
 
 
 FINDERS: dict[str, Callable[[], tuple[list[_Candidate], list[Renderer]]]] = {

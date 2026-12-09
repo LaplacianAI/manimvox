@@ -55,26 +55,32 @@ def block_layer(name: str, root=None) -> GpuLayer:
 def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float = 4.0, renderer: str = AUTO,
                  root=None) -> str:
     """Render one frame of a GPU block to the PNG `out` on the renderer `renderer` picks (`manimvox.gpu.probe`:
-    auto, wgpu, wgpu:<api> or chromium) and return its adapter's name. Raises BackendUnavailable naming why each
-    candidate failed, and ValueError for a renderer name it does not know. A renderer that passes the test frame but
-    fails on this block's shader is closed and the next one is tried, so a block one adapter rejects still renders on
-    another."""
+    auto, wgpu, wgpu:<api> or chromium) and return its adapter (device, type and API) and renderer id. Raises
+    BackendUnavailable naming why each candidate failed, and ValueError for a renderer name it does not know. A
+    renderer that passes the test frame but fails on this block's shader is closed and the next one is tried, so a
+    block one adapter rejects still renders on another; the returned text then says which rejected it and why, so a
+    shader or driver bug is never hidden behind the fallback."""
     from PIL import Image
 
     layer = block_layer(name, root)
     theme = ThemeUniform.from_theme(Theme.from_dict({}))
     tried: list[Renderer] = []
+    rejected: list[Renderer] = []  # passed the test frame, failed on this block
     for found, be in opened(renderer, tried):
         try:
             data = be.render([layer], theme, size, time=time)
         except Exception as e:  # noqa: BLE001 - wgpu and Chromium raise many types for a shader they reject
             reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
-            tried.append(replace(found, usable=False, reason=f"{name}: {reason}"))
+            rejected.append(replace(found, usable=False, reason=f"{name}: {reason}"))
+            tried.append(rejected[-1])
             continue
         finally:
             close_quietly(be)  # a failing close must not hide the render's own result or stop the fallback
         Image.frombytes("RGBA", size, data).save(out)
-        return f"{found.adapter} via {found.id}"
+        used = f"{getattr(be, 'adapter', '') or found.adapter} via {found.id}"  # the backend's name has type and API
+        if rejected:
+            used += "; fell back after " + "; ".join(f"{r.id} failed: {r.reason}" for r in rejected)
+        return used
     raise none_left(renderer, tried)
 
 
@@ -149,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.block and args.backend:
         ap.error("--backend chooses what to measure; with --block, choose the renderer with --renderer "
                  "(such as --renderer chromium)")
+    if not args.block and args.renderer.strip().lower() != AUTO:
+        ap.error("--renderer chooses where --block draws; to measure one backend, use --backend")
     if bool(args.block) != bool(args.out):
         ap.error("--block and --out go together")
     try:
