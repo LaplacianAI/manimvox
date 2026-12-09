@@ -896,3 +896,22 @@ def test_gpu_preview_check_names_a_missing_preview_and_write_errors_go_on(tmp_pa
     monkeypatch.setattr("shutil.copyfile", refuse)
     assert _main(["preview", "--write", "nebula-bg", "--root", str(reg)]) == 1  # no traceback
     assert "nebula-bg: error (cannot write" in capsys.readouterr().out
+
+
+def test_gpu_preview_check_fails_a_block_every_renderer_refuses(tmp_path, monkeypatch, capsys):
+    """A shader no renderer accepts is the block's fault: --check fails, it never says skipped."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+
+    def refused(*a, **k):
+        raise spike.BlockRejected("nebula-bg: every renderer that works here refused the block")
+
+    monkeypatch.setattr(spike, "render_block", refused)
+    for mode in ("--check", "--write"):
+        assert _main(["preview", mode, "nebula-bg", "--root", str(reg)]) == 1
+        out = capsys.readouterr().out
+        assert "nebula-bg: error (GPU block, nebula-bg: every renderer" in out and "skipped" not in out

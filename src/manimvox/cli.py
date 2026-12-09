@@ -231,9 +231,12 @@ def _cmd_gpu(args) -> int:
     try:
         r = gpu_status(str(Path.cwd()), all_renderers=args.all)
     except ToolError as e:  # the "gpu" feature is off: the message says how to turn it on
-        if args.json:  # stdout stays JSON for a script reading it
-            print(json.dumps({"ok": False, "error": str(e), "renderers": [], "auto": "", "hint": str(e)}, indent=2))
-        print(f"error: {e}", file=sys.stderr)
+        if args.json:  # the report's own shape, and nothing else, so `2>&1 | jq` still parses
+            from .tools import GpuStatusResult
+
+            print(json.dumps(asdict(GpuStatusResult(False, [], "", str(e))), indent=2))
+        else:
+            print(f"error: {e}", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(asdict(r), indent=2))

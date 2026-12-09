@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 
 from ..experimental import ExperimentalOff, here, require
 from ..kit.theme import Theme
-from .backend import Backend, BackendUnavailable, GpuLayer, prepare
+from .backend import Backend, BackendUnavailable, FrameRejected, GpuLayer, prepare
 from .chromium_backend import ChromiumBackend
 from .probe import AUTO, Renderer, close_quietly, none_left, opened
 from .theme import ThemeUniform
@@ -52,6 +52,10 @@ def block_layer(name: str, root=None) -> GpuLayer:
     return GpuLayer(shader, data["layer"], tuple(data.get("uniforms", ())), {}, seed=1)
 
 
+class BlockRejected(BackendUnavailable):
+    """Every renderer that works here refused the block's frame: the block (its shader) is at fault, not the machine."""
+
+
 @dataclass(frozen=True)
 class Drawn:
     """Where render_block drew a block: the adapter (device, type and API), the renderer id, and each renderer that
@@ -80,30 +84,30 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
     theme = ThemeUniform.from_theme(Theme.from_dict({}))
     # the caller's own mistakes (a size, a uniform) raise here, once, and are never blamed on a renderer
     prepare([layer], theme, size, time, 1 / 30, None)
-    tried: list[Renderer] = []
-    rejected: list[Renderer] = []  # passed the test frame, failed on this block
+    tried: list[Renderer] = []  # could not open, or failed the test frame
+    failed: list[Renderer] = []  # passed the test frame, then failed on this block: refused it, or broke
+    rejected: list[Renderer] = []  # of those, the ones whose validation refused the frame
     for found, be in opened(renderer, tried):
+        adapter = getattr(be, "adapter", "") or found.adapter  # the backend's own name: device, type and API
         try:
             data = be.render([layer], theme, size, time=time)
         except BackendUnavailable as e:  # each backend turns its own library's errors into this; anything else
             # (a bug, memory) is not the renderer's fault and is raised as it is
-            reason = str(e)
-            rejected.append(replace(found, usable=False, reason=f"{name}: {reason}"))
-            tried.append(rejected[-1])
+            failed.append(replace(found, usable=False, reason=str(e)))
+            if isinstance(e, FrameRejected):
+                rejected.append(failed[-1])
             continue
         finally:
             close_quietly(be)  # a failing close must not hide the render's own result or stop the fallback
         Image.frombytes("RGBA", size, data).save(out)
-        # the backend's own name has the device type and API
-        return Drawn(getattr(be, "adapter", "") or found.adapter, found.id,
-                     tuple(f"{r.id} failed: {r.reason}" for r in rejected))
-    if rejected:  # every renderer that works drew the test frame and then failed on this block: the shader's fault
-        others = [r for r in tried if r not in rejected]
-        raise BackendUnavailable(
-            f"{name}: the block failed on every renderer that works here, so the shader is the likely cause: "
-            + "; ".join(f"{r.id}: {r.reason.removeprefix(name + ': ')}" for r in rejected)
+        return Drawn(adapter, found.id, tuple(f"{r.id} failed: {r.reason}" for r in failed))
+    if rejected and len(rejected) == len(failed):  # every renderer that works refused this frame: the block
+        others = [r for r in tried if r not in failed]
+        raise BlockRejected(
+            f"{name}: every renderer that works here refused the block, so its shader is the likely cause: "
+            + "; ".join(f"{r.id}: {r.reason}" for r in rejected)
             + (f" (unusable here: {'; '.join(f'{r.id}: {r.reason}' for r in others)})" if others else ""))
-    raise none_left(renderer, tried)
+    raise none_left(renderer, tried + failed)
 
 
 def make_backends(names: list[str] | None = None) -> list[Backend]:

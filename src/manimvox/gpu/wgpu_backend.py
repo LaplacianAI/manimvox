@@ -1,7 +1,7 @@
 """Native backend: wgpu-py, on whatever adapter wgpu finds (a GPU, or Mesa llvmpipe/lavapipe on a CPU-only box)."""
 from __future__ import annotations
 
-from .backend import BackendUnavailable, GpuLayer, Pass, prepare
+from .backend import BackendUnavailable, FrameRejected, GpuLayer, Pass, prepare
 from .theme import ThemeUniform
 
 FORMAT = "rgba8unorm"
@@ -117,8 +117,10 @@ class WgpuBackend:
             data = dev.queue.read_texture({"texture": current}, {"bytes_per_row": width * 4, "rows_per_image": height},
                                           (width, height, 1))
             return bytes(data)
-        except w.GPUError as e:  # the shader, a limit or the device: this renderer's failure, said in its own terms
-            raise BackendUnavailable(f"wgpu rejected the frame: {e}") from e
+        except w.GPUValidationError as e:  # the shader, a binding or a limit: the frame, refused
+            raise FrameRejected(f"wgpu rejected the frame: {e}") from e
+        except w.GPUError as e:  # memory, an internal error or a lost device: this renderer broke
+            raise BackendUnavailable(f"wgpu failed: {type(e).__name__}: {e}") from e
         finally:
             for obj in made:
                 obj.destroy()

@@ -39,7 +39,12 @@ class Pass:
 
 
 class BackendUnavailable(RuntimeError):
-    """The backend cannot run here (no adapter, package or browser); the message says why."""
+    """The backend cannot run here (no adapter, package or browser), or broke while rendering; the message says why."""
+
+
+class FrameRejected(BackendUnavailable):
+    """The backend ran and its validation refused this frame: the WGSL, a binding or a limit. Not a broken renderer:
+    the same layers would likely be refused anywhere."""
 
 
 class Backend(Protocol):

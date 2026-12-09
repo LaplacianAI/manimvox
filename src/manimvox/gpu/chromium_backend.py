@@ -14,7 +14,7 @@ import base64
 import contextlib
 import os
 
-from .backend import BackendUnavailable, GpuLayer, Pass, prepare
+from .backend import BackendUnavailable, FrameRejected, GpuLayer, Pass, prepare
 from .theme import ThemeUniform
 
 ARGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPU", "--use-angle=swiftshader",
@@ -175,8 +175,11 @@ class ChromiumBackend:
 
         try:
             return base64.b64decode(self._page.evaluate(JS, job))
-        except PageError as e:  # WGSL, validation or a lost device, raised in the page
-            raise BackendUnavailable(f"chromium rejected the frame: {str(e).splitlines()[0] if str(e) else e!r}") from e
+        except PageError as e:
+            first = str(e).splitlines()[0] if str(e) else repr(e)
+            if "WGSL: " in first or "validation: " in first:  # thrown by JS above: the page's WebGPU refused the frame
+                raise FrameRejected(f"chromium rejected the frame: {first}") from e
+            raise BackendUnavailable(f"chromium failed: {first}") from e  # a crashed browser, a closed page
 
     @staticmethod
     def _job(p: Pass) -> dict:

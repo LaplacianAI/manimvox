@@ -5,7 +5,7 @@ from typing import ClassVar
 import pytest
 
 from manimvox.gpu import probe as gp
-from manimvox.gpu.backend import BackendUnavailable
+from manimvox.gpu.backend import BackendUnavailable, FrameRejected
 
 
 class Fake:
@@ -188,7 +188,7 @@ def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch
     class Picky(Fake):
         def render(self, layers, theme, size, time=0.0):
             if layers[0].shader != gp.TEST_SHADER:
-                raise BackendUnavailable("wgpu rejected the frame: shader rejected by this driver")
+                raise FrameRejected("wgpu rejected the frame: shader rejected by this driver")
             return super().render(layers, theme, size, time)
 
     r = gp.Renderer("wgpu:gl", "wgpu", "OpenGL", "GL", "integrated", True, False)
@@ -196,14 +196,15 @@ def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch
     machine["chromium"] = ([chromium()], [])
     out = tmp_path / "n.png"
     used = str(spike.render_block("nebula-bg", out, size=(8, 8)))
-    assert used.startswith("SwiftShader via chromium; fell back after wgpu:gl failed: nebula-bg: wgpu rejected the "
-                           "frame: shader rejected by this driver") and out.is_file()  # the fallback is never silent
+    assert used.startswith("SwiftShader via chromium; fell back after wgpu:gl failed: wgpu rejected the frame: "
+                           "shader rejected by this driver") and out.is_file()  # the fallback is never silent
     assert ("close", "GL") in Fake.log
 
     machine["chromium"] = ([], [gp._missing("chromium", "playwright is not installed")])
-    with pytest.raises(BackendUnavailable, match=r"nebula-bg: the block failed on every renderer that works here, "
-                                                 r"so the shader is the likely cause: wgpu:gl: wgpu rejected the "
-                                                 r"frame: shader rejected.*\(unusable here: chromium: playwright is not installed"):
+    with pytest.raises(spike.BlockRejected, match=r"nebula-bg: every renderer that works here refused the block, so "
+                                                  r"its shader is the likely cause: wgpu:gl: wgpu rejected the frame: "
+                                                  r"shader rejected.*\(unusable here: chromium: playwright is not "
+                                                  r"installed"):
         spike.render_block("nebula-bg", out, size=(8, 8))
 
 
@@ -252,7 +253,7 @@ def test_a_close_that_fails_after_a_rejected_block_does_not_stop_the_fallback(ma
     class Rejects(Fake):
         def render(self, layers, theme, size, time=0.0):
             if layers[0].shader != gp.TEST_SHADER:
-                raise BackendUnavailable("wgpu rejected the frame: shader rejected")
+                raise FrameRejected("wgpu rejected the frame: shader rejected")
             return super().render(layers, theme, size, time)
 
         def close(self):
@@ -400,8 +401,10 @@ def test_status_json_with_the_feature_off_is_still_json(monkeypatch, tmp_path, c
     monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     monkeypatch.chdir(tmp_path)
     assert main(["gpu", "status", "--json"]) == 1
-    report = json.loads(capsys.readouterr().out)
-    assert report["ok"] is False and "MANIMVOX_EXPERIMENTAL=gpu" in report["error"]
+    got = capsys.readouterr()
+    report = json.loads(got.out)
+    assert report == {"ok": False, "renderers": [], "auto": "", "hint": report["hint"]}  # the success report's shape
+    assert "MANIMVOX_EXPERIMENTAL=gpu" in report["hint"] and got.err == ""  # JSON only, so 2>&1 | jq parses
 
 
 def test_a_failure_that_is_not_the_renderers_is_raised_not_blamed(machine, tmp_path):
@@ -421,3 +424,43 @@ def test_a_failure_that_is_not_the_renderers_is_raised_not_blamed(machine, tmp_p
     with pytest.raises(KeyError, match="a bug in the backend"):
         spike.render_block("nebula-bg", tmp_path / "n.png", size=(8, 8))
     assert ("open", "chromium") not in Fake.log and ("close", "M1") in Fake.log
+
+
+def test_a_renderer_that_breaks_is_not_called_a_shader_fault(machine, tmp_path):
+    """A crashed browser or lost device lets the next renderer try, but never makes the block "the likely cause"."""
+    from manimvox.gpu import spike
+
+    class Crashes(Fake):
+        def render(self, layers, theme, size, time=0.0):
+            if layers[0].shader != gp.TEST_SHADER:
+                raise BackendUnavailable("chromium failed: Target page, context or browser has been closed")
+            return super().render(layers, theme, size, time)
+
+    machine["wgpu"] = ([], [gp._missing("wgpu", "wgpu is not installed")])
+    cr = gp.Renderer("chromium", "chromium", "WebGPU", "", "cpu", False, False)
+    machine["chromium"] = ([gp._Candidate(cr, lambda: Crashes("chromium", None, "SwiftShader"))], [])
+    with pytest.raises(BackendUnavailable) as e:
+        spike.render_block("nebula-bg", tmp_path / "n.png", size=(8, 8))
+    assert not isinstance(e.value, spike.BlockRejected) and "has been closed" in str(e.value)
+
+
+@pytest.mark.parametrize("message,kind", [("Error: WGSL: 3:9 unresolved identifier", FrameRejected),
+                                          ("Error: validation: binding size too small", FrameRejected),
+                                          ("Target page, context or browser has been closed", BackendUnavailable)])
+def test_chromium_tells_a_refused_frame_from_a_broken_page(monkeypatch, message, kind):
+    pytest.importorskip("playwright")
+    from playwright.sync_api import Error as PageError
+
+    from manimvox.gpu.chromium_backend import ChromiumBackend
+    from manimvox.gpu.theme import ThemeUniform
+    from manimvox.kit.theme import Theme
+
+    class Page:
+        def evaluate(self, js, job):
+            raise PageError(message)
+
+    be = ChromiumBackend()
+    be._page = Page()
+    with pytest.raises(BackendUnavailable) as e:
+        be.render([gp.GpuLayer(gp.TEST_SHADER)], ThemeUniform.from_theme(Theme.from_dict({})), (4, 4))
+    assert type(e.value) is kind

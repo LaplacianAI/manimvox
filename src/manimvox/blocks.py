@@ -289,13 +289,16 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
 
     from .experimental import ExperimentalOff, here, require
     from .gpu.backend import BackendUnavailable
-    from .gpu.spike import render_block
+    from .gpu.spike import BlockRejected, render_block
 
     png = b.path / "preview.png"
     out = tmp / f"{b.name}.png"  # drawn aside first: a preview drawn after a fallback is never written
     try:
         require("gpu", here())
         drawn = render_block(b.name, out, size=PREVIEW_SIZE, root=b.path.parent)
+    except BlockRejected as e:  # the renderers work; the block does not: a failure, never a skip
+        print(f"{b.name}: error (GPU block, {e})")
+        return 1
     except (BackendUnavailable, ExperimentalOff) as e:
         print(f"{b.name}: {'cannot write' if write else 'skipped'} (GPU block, {e})")
         return int(write)
