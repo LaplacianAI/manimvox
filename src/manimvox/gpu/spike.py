@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m manimvox.gpu.spike", description=__doc__.splitlines()[0])
     ap.add_argument("--backend", action="append", choices=["wgpu", "chromium"],
                     help="measure only this backend (repeatable); with --block, the renderers to try in order")
-    ap.add_argument("--renderer", default=AUTO, help="the renderer for --block: auto (default), wgpu, wgpu:<api> "
+    ap.add_argument("--renderer", default=None, help="the renderer for --block: auto (default), wgpu, wgpu:<api> "
                                                        "such as wgpu:vulkan, or chromium (see `manimvox gpu status`)")
     ap.add_argument("--frames", type=_positive, default=WARM_FRAMES, help="warm frames to time (default 5)")
     ap.add_argument("--block", help="render one frame of this registry GPU block (needs --out) instead of measuring")
@@ -186,12 +186,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--size", type=_size, default=(854, 480), help="the --block frame as WIDTHxHEIGHT (default 854x480)")
     ap.add_argument("--time", type=float, default=4.0, help="the time in seconds of the --block frame (default 4)")
     args = ap.parse_args(argv)
-    choices = [args.renderer]
+    given = args.renderer is not None  # told apart from the default, so an explicit `--renderer auto` counts
+    choices = [args.renderer if given else AUTO]
     if args.block and args.backend:  # the older way to pick the block's backends, in order: still works
-        if args.renderer.strip().lower() != AUTO:
+        if given:
             ap.error("with --block, give --renderer or --backend (the older spelling), not both")
         choices = args.backend
-    if not args.block and args.renderer.strip().lower() != AUTO:
+    if not args.block and given:
         ap.error("--renderer chooses where --block draws; to measure one backend, use --backend")
     if bool(args.block) != bool(args.out):
         ap.error("--block and --out go together")

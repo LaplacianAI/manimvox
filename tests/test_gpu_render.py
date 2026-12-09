@@ -375,9 +375,10 @@ def test_spike_takes_one_backend_with_block_as_the_renderer(monkeypatch, tmp_pat
     out = tmp_path / "x.png"
     assert spike.main(["--block", "nebula-bg", "--out", str(out), "--size", "8x8", "--backend", "chromium"]) == 0
     assert "via chromium" in capsys.readouterr().out
-    with pytest.raises(SystemExit):
-        spike.main(["--block", "nebula-bg", "--out", str(out), "--backend", "chromium", "--renderer", "wgpu"])
-    assert "not both" in capsys.readouterr().err
+    for given in ("wgpu", "auto"):  # an explicit --renderer auto counts as given, like any other
+        with pytest.raises(SystemExit):
+            spike.main(["--block", "nebula-bg", "--out", str(out), "--backend", "chromium", "--renderer", given])
+        assert "not both" in capsys.readouterr().err
 
 
 def test_spike_tries_repeated_backends_with_block_in_order(monkeypatch, tmp_path, capsys, renderers):

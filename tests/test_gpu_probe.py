@@ -539,3 +539,12 @@ def test_bad_wgsl_on_real_wgpu_is_a_frame_rejected():
                       ThemeUniform.from_theme(Theme.from_dict({})), (8, 8))
     finally:
         be.close()
+
+
+def test_one_gpu_under_two_apis_is_drawn_through_the_native_one(machine):
+    """Listed through OpenGL first, the same discrete GPU is still drawn through Vulkan, and keeps the plain id."""
+    machine["wgpu"] = (gp._number([wgpu_adapter("OpenGL", "discrete", "RTX"),
+                                   wgpu_adapter("Vulkan", "discrete", "RTX")]), [])
+    found = gp.probe(("wgpu",))
+    assert [r.api for r in found] == ["Vulkan", "OpenGL"] and gp.choose(found).api == "Vulkan"
+    assert gp.select()[0].api == "Vulkan"

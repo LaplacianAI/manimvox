@@ -7,7 +7,8 @@ CPU). OpenGL is not a renderer of its own: it is wgpu's GL backend, listed when 
 `probe()` draws a small test frame on every renderer, so one is called usable only after it has drawn. `select()`
 opens the renderer a name asks for and keeps it open for the render:
 
-- `auto`: wgpu on a GPU (discrete, then integrated, then virtual), then wgpu on the CPU, then Chromium;
+- `auto`: wgpu on a GPU (discrete, then integrated, then virtual; for one device, Metal, D3D12 or Vulkan before
+  OpenGL), then wgpu on the CPU, then Chromium;
 - `wgpu`: the best wgpu adapter, falling back to the next; `wgpu:<api>` (wgpu:vulkan, wgpu:metal, wgpu:d3d12,
   wgpu:gl): one adapter, never another. When several adapters share an API, the best keeps `wgpu:<api>` and each
   other one is `wgpu:<api>#<device>`, named after its device;
@@ -33,6 +34,7 @@ BACKENDS = ("wgpu", "chromium")
 DEVICES = {"DiscreteGPU": "discrete", "IntegratedGPU": "integrated", "VirtualGPU": "virtual", "CPU": "cpu"}
 APIS = {"Vulkan": "vulkan", "Metal": "metal", "D3D12": "d3d12", "OpenGL": "gl"}
 RANK = {"discrete": 0, "integrated": 1, "virtual": 2, "unknown": 3, "cpu": 4}  # within one backend; lower first
+API_ORDER = {"Metal": 0, "D3D12": 1, "Vulkan": 2, "OpenGL": 3}  # within one device type; lower first
 TEST_SIZE = (16, 16)
 TEST_SHADER = "fn shade(uv: vec2<f32>) -> vec4<f32> {\n  return vec4<f32>(uv.x, uv.y, theme.bg.b, 1.0);\n}\n"
 
@@ -134,8 +136,10 @@ FINDERS: dict[str, Callable[[], tuple[list[_Candidate], list[Renderer]]]] = {
     "wgpu": _wgpu_candidates, "chromium": _chromium_candidates}
 
 
-def _rank(r: Renderer) -> tuple[int, int]:
-    return BACKENDS.index(r.backend), RANK.get(r.device, RANK["unknown"])
+def _rank(r: Renderer) -> tuple[int, int, int]:
+    """Backend, then device type, then graphics API: one GPU listed under Vulkan and OpenGL is drawn through the
+    platform's native API (Metal, D3D12, Vulkan), not through GL."""
+    return BACKENDS.index(r.backend), RANK.get(r.device, RANK["unknown"]), API_ORDER.get(r.api, len(API_ORDER))
 
 
 def _try(c: _Candidate) -> tuple[Renderer, Backend | None]:

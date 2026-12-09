@@ -704,8 +704,9 @@ class GpuStatusResult:
 def gpu_status(project: str | None = None, all_renderers: bool = False) -> GpuStatusResult:
     """EXPERIMENTAL: which GPU renderers work on this machine, and which one `auto` picks. Each renderer (wgpu on one
     adapter through Vulkan, Metal, D3D12 or OpenGL, on a GPU or a CPU driver; or headless Chromium) draws a small test
-    frame first, so `usable` means it really drew. Call it before rendering a GPU block and pass the `id` you choose
-    as --renderer, or leave the choice to auto (a GPU first, then a CPU driver, then Chromium). Needs the experimental
+    frame first, so `usable` means it really drew. Call it before rendering a GPU block. Block previews and every
+    other render use auto (a GPU first, then a CPU driver, then Chromium); only `python -m manimvox.gpu.spike
+    --block` takes an `id` as --renderer, to draw on one renderer exactly. Needs the experimental
     feature "gpu" (see the experimental tool) and the gpu extra. Opening each renderer takes a second or two.
 
     Args:
