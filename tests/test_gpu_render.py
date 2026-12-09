@@ -461,3 +461,27 @@ def test_spike_keeps_earlier_backend_errors_when_a_later_one_raises(monkeypatch,
     assert spike.main(args) == 1 and calls == ["wgpu", "chromium"]
     err = capsys.readouterr().err
     assert "warning: tried first: --backend wgpu: wgpu: shader refused" in err and "error: bad frame" in err
+
+
+def test_spike_stops_at_a_backend_that_reached_the_block_and_failed(monkeypatch, tmp_path, capsys):
+    """--backend wgpu --backend chromium: when wgpu reached the block and could not draw it, chromium is not
+    tried, so the output never silently comes from the second backend."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    calls = []
+
+    def draw(name, out, size, time, renderer):
+        calls.append(renderer)
+        raise spike.BlockRejected("nebula-bg: every renderer that works here refused the block's shader")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    args = ["--block", "nebula-bg", "--out", str(tmp_path / "x.png"), "--backend", "wgpu", "--backend", "chromium"]
+    assert spike.main(args) == 1 and calls == ["wgpu"]
+    assert "error: --backend wgpu: nebula-bg: every renderer" in capsys.readouterr().err
+
+
+def test_spike_prints_the_fallbacks_of_a_block_it_drew(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.setattr(spike, "render_block", lambda *a, **k: spike.Drawn(
+        "SwiftShader", "chromium", ("wgpu:metal failed: wgpu rejected the shader: bad",)))
+    assert spike.main(["--block", "nebula-bg", "--out", str(tmp_path / "x.png")]) == 0
+    assert "warning: wgpu:metal failed: wgpu rejected the shader" in capsys.readouterr().err

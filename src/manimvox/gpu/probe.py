@@ -255,8 +255,9 @@ def select(spec: str = AUTO) -> tuple[Renderer, Backend]:
     `auto` order that draws the test frame wins. Raises BackendUnavailable naming why each candidate failed, and
     ValueError for a name it does not know (`choose` too)."""
     tried: list[Renderer] = []
-    for found in opened(spec, tried):
-        return found
+    with contextlib.closing(opened(spec, tried)) as each:  # closed at once, not when garbage collection gets to it
+        for found in each:
+            return found
     raise BackendUnavailable(_none_message((spec or AUTO).strip().lower(), tried, tried))
 
 

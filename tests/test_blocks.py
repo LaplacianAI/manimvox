@@ -932,3 +932,23 @@ def test_gpu_preview_check_fails_a_block_a_renderer_reached_but_none_drew(tmp_pa
     monkeypatch.setattr(spike, "render_block", broke)
     assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1
     assert "nebula-bg: error (GPU block" in capsys.readouterr().out
+
+
+def test_gpu_preview_check_reports_an_unreadable_preview_and_goes_on(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from PIL import Image
+
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+    (reg / "nebula-bg" / "preview.png").write_bytes(b"")  # truncated by a crash or a bad merge
+
+    def draw(name, out, size, root):
+        Image.new("RGBA", size, "black").save(out)
+        return spike.Drawn("M1", "wgpu:metal")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1  # no traceback
+    assert "nebula-bg: error (cannot read" in capsys.readouterr().out

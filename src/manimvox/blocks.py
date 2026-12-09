@@ -330,8 +330,12 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
     if not png.is_file():
         print(f"{b.name}: no preview.png to compare with; write one with --write (adapter {adapter})")
         return 1
-    with Image.open(png) as want, Image.open(out) as got:
-        d = difference(got, want)
+    try:
+        with Image.open(png) as want, Image.open(out) as got:
+            d = difference(got, want)
+    except (OSError, ValueError) as e:  # a truncated or broken preview.png: this block fails, the others go on
+        print(f"{b.name}: error (cannot read {png}: {e})")
+        return 1
     ok = d <= PREVIEW_TOLERANCE
     print(f"{b.name}: {'ok' if ok else 'DIFFERS'} (difference {d:.3f}, adapter {adapter})")
     return int(not ok)

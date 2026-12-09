@@ -7,6 +7,7 @@ is reported with its reason; that is not a failure. Chromium is started and stop
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import sys
@@ -92,29 +93,31 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
     tried: list[Renderer] = []  # could not open, or failed the test frame
     failed: list[Renderer] = []  # passed the test frame, then failed on this block: refused it, or broke
     rejected: list[Renderer] = []  # of those, the ones whose validation refused the frame
-    for found, be in opened(renderer, tried):
-        adapter = getattr(be, "adapter", "") or found.adapter  # the backend's own name: device, type and API
-        try:
-            data = be.render([layer], theme, size, time=time)
-        except Exception as e:  # noqa: BLE001 - one renderer failing must not stop the next. Only a FrameRejected
-            # (the GPU refused the shader) is ever called a shader fault; anything else keeps its type in the reason,
-            # so a bug shows as the bug it is
-            reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
-            failed.append(replace(found, usable=False, reason=reason))
-            if isinstance(e, FrameRejected):
-                rejected.append(failed[-1])
-            continue
-        finally:
-            close_quietly(be)  # a failing close must not hide the render's own result or stop the fallback
-        Image.frombytes("RGBA", size, data).save(out)
-        return Drawn(adapter, found.id, tuple(f"{r.id} failed: {r.reason}" for r in failed))
+    with contextlib.closing(opened(renderer, tried)) as each:  # closed at once, even on return
+        for found, be in each:
+            adapter = getattr(be, "adapter", "") or found.adapter  # the backend's own name: device, type and API
+            try:
+                data = be.render([layer], theme, size, time=time)
+            except Exception as e:  # noqa: BLE001 - one renderer failing must not stop the next. Only a
+                # FrameRejected (the WGSL did not compile) is ever called a shader fault; anything else keeps its
+                # type in the reason, so a bug shows as the bug it is
+                reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
+                failed.append(replace(found, usable=False, reason=reason))
+                if isinstance(e, FrameRejected):
+                    rejected.append(failed[-1])
+                continue
+            finally:
+                close_quietly(be)  # a failing close must not hide the render's own result or stop the fallback
+            Image.frombytes("RGBA", size, data).save(out)
+            return Drawn(adapter, found.id, tuple(f"{r.id} failed: {r.reason}" for r in failed))
     if failed:  # a renderer reached the block and none drew it: the block's failure, not a missing GPU
         others = f" (unusable here: {'; '.join(f'{r.id}: {r.reason}' for r in tried)})" if tried else ""
         reasons = "; ".join(f"{r.id}: {r.reason}" for r in failed)
         if len(rejected) == len(failed):
             raise BlockRejected(f"{name}: every renderer that works here refused the block's shader, so the shader "
                                 f"is the likely cause: {reasons}{others}")
-        raise BlockFailed(f"{name}: failed on every renderer that reached it: {reasons}{others}")
+        raise BlockFailed(f"{name}: failed on every renderer that reached it (each reason says whether its WGSL "
+                          f"did not compile, or what else went wrong): {reasons}{others}")
     raise none_left(renderer, tried)
 
 
@@ -206,7 +209,12 @@ def main(argv: list[str] | None = None) -> int:
         for choice in choices:  # each --backend in turn, as before --renderer; one choice otherwise
             try:
                 adapter = render_block(args.block, args.out, size=args.size, time=args.time, renderer=choice)
-            except BackendUnavailable as e:
+            except BlockFailed as e:  # this backend reached the block and could not draw it: a result, final
+                for earlier in errors:
+                    print(f"warning: tried first: {earlier}", file=sys.stderr)
+                print(f"error: --backend {choice}: {e}" if len(choices) > 1 else f"error: {e}", file=sys.stderr)
+                return 1
+            except BackendUnavailable as e:  # this backend cannot run here: the next one may
                 errors.append(f"--backend {choice}: {e}" if len(choices) > 1 else str(e))  # which one said it
                 continue
             except ValueError as e:
@@ -215,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {e}", file=sys.stderr)
                 return 1
             print(f"wrote {args.out} (drawn on {adapter})")
+            for f in adapter.fallbacks:  # a renderer that failed on the block before this one drew it
+                print(f"warning: {f}", file=sys.stderr)
             for earlier in errors:  # a --backend tried first failed: said, never dropped
                 print(f"warning: tried first: {earlier}", file=sys.stderr)
             return 0
