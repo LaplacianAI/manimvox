@@ -868,3 +868,31 @@ def test_a_broken_gpu_block_is_reported_and_the_rest_go_on(tmp_path, monkeypatch
     monkeypatch.setattr(spike, "render_block", bad)
     assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1  # no traceback
     assert "nebula-bg: error (GPU block, uniform 'amount' must be a number)" in capsys.readouterr().out
+
+
+def test_gpu_preview_check_names_a_missing_preview_and_write_errors_go_on(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from PIL import Image
+
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+    (reg / "nebula-bg" / "preview.png").unlink()
+
+    def draw(name, out, size, root):
+        Image.new("RGBA", size, "black").save(out)
+        return spike.Drawn("M1", "wgpu:metal")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1
+    out = capsys.readouterr().out
+    assert "no preview.png to compare with" in out and "difference" not in out
+
+    def refuse(*a, **k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("shutil.copyfile", refuse)
+    assert _main(["preview", "--write", "nebula-bg", "--root", str(reg)]) == 1  # no traceback
+    assert "nebula-bg: error (cannot write" in capsys.readouterr().out

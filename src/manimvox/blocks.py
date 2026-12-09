@@ -280,8 +280,9 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
     preview and the one checking it; that stays well inside PREVIEW_TOLERANCE (wgpu on llvmpipe and Chromium on
     SwiftShader differ by at most 1/255 a channel, and Metal matched a committed preview exactly), and the report
     names the renderer used. A preview drawn only after a renderer rejected the shader is not written (--write fails,
-    naming why), and --check prints each rejection on its own line and fails (FELL BACK). With no renderer, or the experimental feature
-    "gpu" off, --write fails and --check says it skipped, never that the preview matches."""
+    naming why), and --check prints each rejection on its own line and fails (FELL BACK); a missing preview.png is
+    named as missing. With no renderer, or the experimental feature "gpu" off, --write fails and --check says it
+    skipped, never that the preview matches."""
     import shutil
 
     from PIL import Image
@@ -313,18 +314,22 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
         try:
             shutil.copyfile(out, part)
             os.replace(part, png)
+        except OSError as e:  # a read-only block folder, a full disk: this block fails, the others go on
+            print(f"{b.name}: error (cannot write {png}: {e.strerror or e})")
+            return 1
         finally:
             part.unlink(missing_ok=True)
         print(f"{b.name}: wrote {png} (adapter {adapter})")
         return 0
-    d = 1.0
-    if png.is_file():
-        with Image.open(png) as want, Image.open(out) as got:
-            d = difference(got, want)
-    ok = d <= PREVIEW_TOLERANCE
-    if drawn.fallbacks:  # it matched, but only on a renderer after one that rejected the shader: CI must see that
-        print(f"{b.name}: FELL BACK (difference {d:.3f}, adapter {adapter}): a renderer rejected the shader (above)")
+    if drawn.fallbacks:  # whatever it looks like, only a renderer after one that rejected the shader drew it
+        print(f"{b.name}: FELL BACK (adapter {adapter}): a renderer rejected the shader (above)")
         return 1
+    if not png.is_file():
+        print(f"{b.name}: no preview.png to compare with; write one with --write (adapter {adapter})")
+        return 1
+    with Image.open(png) as want, Image.open(out) as got:
+        d = difference(got, want)
+    ok = d <= PREVIEW_TOLERANCE
     print(f"{b.name}: {'ok' if ok else 'DIFFERS'} (difference {d:.3f}, adapter {adapter})")
     return int(not ok)
 

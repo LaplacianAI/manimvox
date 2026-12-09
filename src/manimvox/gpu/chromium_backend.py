@@ -171,7 +171,12 @@ class ChromiumBackend:
         passes = prepare(layers, theme, size, time, dt, manim)
         job = {"size": list(size), "manim": _b64(manim) if manim is not None else None,
                "passes": [self._job(p) for p in passes]}
-        return base64.b64decode(self._page.evaluate(JS, job))
+        from playwright.sync_api import Error as PageError
+
+        try:
+            return base64.b64decode(self._page.evaluate(JS, job))
+        except PageError as e:  # WGSL, validation or a lost device, raised in the page
+            raise BackendUnavailable(f"chromium rejected the frame: {str(e).splitlines()[0] if str(e) else e!r}") from e
 
     @staticmethod
     def _job(p: Pass) -> dict:

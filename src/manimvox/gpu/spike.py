@@ -85,9 +85,9 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
     for found, be in opened(renderer, tried):
         try:
             data = be.render([layer], theme, size, time=time)
-        except Exception as e:  # noqa: BLE001 - inputs are checked above, so this is the renderer: wgpu and
-            # Chromium raise many types for a shader or driver failure
-            reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
+        except BackendUnavailable as e:  # each backend turns its own library's errors into this; anything else
+            # (a bug, memory) is not the renderer's fault and is raised as it is
+            reason = str(e)
             rejected.append(replace(found, usable=False, reason=f"{name}: {reason}"))
             tried.append(rejected[-1])
             continue

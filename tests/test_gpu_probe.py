@@ -54,7 +54,8 @@ def chromium(fails=None):
 
 
 def test_auto_prefers_a_gpu_then_a_cpu_driver_then_chromium(machine):
-    machine["wgpu"] = (gp._number([wgpu_adapter("Vulkan", "cpu", "llvmpipe"), wgpu_adapter("OpenGL", "integrated", "Intel"),
+    machine["wgpu"] = (gp._number([wgpu_adapter("Vulkan", "cpu", "llvmpipe"),
+                                   wgpu_adapter("OpenGL", "integrated", "Intel"),
                                    wgpu_adapter("Vulkan", "discrete", "RTX")]), [])
     machine["chromium"] = ([chromium()], [])
     found = gp.probe(everything=True)  # Chromium too, though wgpu works
@@ -187,7 +188,7 @@ def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch
     class Picky(Fake):
         def render(self, layers, theme, size, time=0.0):
             if layers[0].shader != gp.TEST_SHADER:
-                raise RuntimeError("shader rejected by this driver")
+                raise BackendUnavailable("wgpu rejected the frame: shader rejected by this driver")
             return super().render(layers, theme, size, time)
 
     r = gp.Renderer("wgpu:gl", "wgpu", "OpenGL", "GL", "integrated", True, False)
@@ -195,14 +196,14 @@ def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch
     machine["chromium"] = ([chromium()], [])
     out = tmp_path / "n.png"
     used = str(spike.render_block("nebula-bg", out, size=(8, 8)))
-    assert used.startswith("SwiftShader via chromium; fell back after wgpu:gl failed: nebula-bg: RuntimeError: "
-                           "shader rejected by this driver") and out.is_file()  # the fallback is never silent
+    assert used.startswith("SwiftShader via chromium; fell back after wgpu:gl failed: nebula-bg: wgpu rejected the "
+                           "frame: shader rejected by this driver") and out.is_file()  # the fallback is never silent
     assert ("close", "GL") in Fake.log
 
     machine["chromium"] = ([], [gp._missing("chromium", "playwright is not installed")])
     with pytest.raises(BackendUnavailable, match=r"nebula-bg: the block failed on every renderer that works here, "
-                                                 r"so the shader is the likely cause: wgpu:gl: RuntimeError: shader "
-                                                 r"rejected.*\(unusable here: chromium: playwright is not installed"):
+                                                 r"so the shader is the likely cause: wgpu:gl: wgpu rejected the "
+                                                 r"frame: shader rejected.*\(unusable here: chromium: playwright is not installed"):
         spike.render_block("nebula-bg", out, size=(8, 8))
 
 
@@ -251,7 +252,7 @@ def test_a_close_that_fails_after_a_rejected_block_does_not_stop_the_fallback(ma
     class Rejects(Fake):
         def render(self, layers, theme, size, time=0.0):
             if layers[0].shader != gp.TEST_SHADER:
-                raise RuntimeError("shader rejected")
+                raise BackendUnavailable("wgpu rejected the frame: shader rejected")
             return super().render(layers, theme, size, time)
 
         def close(self):
@@ -401,3 +402,22 @@ def test_status_json_with_the_feature_off_is_still_json(monkeypatch, tmp_path, c
     assert main(["gpu", "status", "--json"]) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["ok"] is False and "MANIMVOX_EXPERIMENTAL=gpu" in report["error"]
+
+
+def test_a_failure_that_is_not_the_renderers_is_raised_not_blamed(machine, tmp_path):
+    """Only a backend's own BackendUnavailable counts as a renderer rejecting the block; a bug or memory error is
+    raised as it is, and no other renderer is opened to take the blame."""
+    from manimvox.gpu import spike
+
+    class Buggy(Fake):
+        def render(self, layers, theme, size, time=0.0):
+            if layers[0].shader != gp.TEST_SHADER:
+                raise KeyError("a bug in the backend")
+            return super().render(layers, theme, size, time)
+
+    r = gp.Renderer("wgpu:metal", "wgpu", "Metal", "M1", "integrated", True, False)
+    machine["wgpu"] = ([gp._Candidate(r, lambda: Buggy("M1", None, "M1"))], [])
+    machine["chromium"] = ([chromium()], [])
+    with pytest.raises(KeyError, match="a bug in the backend"):
+        spike.render_block("nebula-bg", tmp_path / "n.png", size=(8, 8))
+    assert ("open", "chromium") not in Fake.log and ("close", "M1") in Fake.log
