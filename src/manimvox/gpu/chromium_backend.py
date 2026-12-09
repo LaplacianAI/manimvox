@@ -14,7 +14,7 @@ import base64
 import contextlib
 import os
 
-from .backend import BackendUnavailable, FrameRejected, GpuLayer, Pass, prepare, shader_fault
+from .backend import BackendUnavailable, FrameRejected, GpuLayer, Pass, prepare
 from .theme import ThemeUniform
 
 ARGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPU", "--use-angle=swiftshader",
@@ -177,7 +177,7 @@ class ChromiumBackend:
             return base64.b64decode(self._page.evaluate(JS, job))
         except PageError as e:
             first = str(e).splitlines()[0] if str(e) else repr(e)
-            if shader_fault(first):  # the same rule as wgpu: the page's WebGPU refused the shader itself
+            if "WGSL: " in first:  # thrown above from the module's compilation messages: the WGSL did not compile
                 raise FrameRejected(f"chromium rejected the shader: {first}") from e
             raise BackendUnavailable(f"chromium failed: {first}") from e  # a crashed browser, a closed page
 

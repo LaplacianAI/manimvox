@@ -206,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 adapter = render_block(args.block, args.out, size=args.size, time=args.time, renderer=choice)
             except BackendUnavailable as e:
-                errors.append(str(e))
+                errors.append(f"--backend {choice}: {e}" if len(choices) > 1 else str(e))  # which one said it
                 continue
             except ValueError as e:
                 for earlier in errors:  # a --backend tried first: said, never dropped

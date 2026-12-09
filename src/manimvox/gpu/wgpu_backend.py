@@ -1,7 +1,7 @@
 """Native backend: wgpu-py, on whatever adapter wgpu finds (a GPU, or Mesa llvmpipe/lavapipe on a CPU-only box)."""
 from __future__ import annotations
 
-from .backend import BackendUnavailable, FrameRejected, GpuLayer, Pass, prepare, shader_fault
+from .backend import BackendUnavailable, FrameRejected, GpuLayer, Pass, prepare
 from .theme import ThemeUniform
 
 FORMAT = "rgba8unorm"
@@ -63,7 +63,10 @@ class WgpuBackend:
         if p.with_input:
             entries.append({"binding": 3, "visibility": frag, "texture": {"sample_type": "float", "view_dimension": "2d"}})
         bgl = dev.create_bind_group_layout(entries=entries)
-        module = dev.create_shader_module(code=p.wgsl)
+        try:
+            module = dev.create_shader_module(code=p.wgsl)
+        except self._wgpu.GPUError as e:  # the WGSL itself did not compile: the block's fault, on any adapter
+            raise FrameRejected(f"wgpu rejected the shader: {e}") from e
         pipe = dev.create_render_pipeline(
             layout=dev.create_pipeline_layout(bind_group_layouts=[bgl]),
             vertex={"module": module, "entry_point": "vs_main"},
@@ -117,11 +120,7 @@ class WgpuBackend:
             data = dev.queue.read_texture({"texture": current}, {"bytes_per_row": width * 4, "rows_per_image": height},
                                           (width, height, 1))
             return bytes(data)
-        except w.GPUValidationError as e:
-            if shader_fault(str(e)):  # WGSL that does not compile or does not fit the pipeline: the block's fault
-                raise FrameRejected(f"wgpu rejected the shader: {e}") from e
-            raise BackendUnavailable(f"wgpu validation failed (a limit of this adapter?): {e}") from e
-        except w.GPUError as e:  # memory, an internal error or a lost device: this renderer broke
+        except w.GPUError as e:  # after the shader compiled: a pipeline, a limit, memory or a lost device
             raise BackendUnavailable(f"wgpu failed: {type(e).__name__}: {e}") from e
         finally:
             for obj in made:

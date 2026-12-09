@@ -462,7 +462,8 @@ def test_a_renderer_that_breaks_is_not_called_a_shader_fault(machine, tmp_path):
 
 
 @pytest.mark.parametrize("message,kind", [("Error: WGSL: 3:9 unresolved identifier", FrameRejected),
-                                          ("Error: validation: shader entry point fs_main is missing", FrameRejected),
+                                          ("Error: validation: shader entry point fs_main is missing",
+                                           BackendUnavailable),  # validation after compiling: not the WGSL's
                                           ("Error: validation: binding size too small", BackendUnavailable),
                                           ("Error: validation: Exceeded limit maxBindingsPerShaderStage",
                                            BackendUnavailable),
@@ -486,17 +487,37 @@ def test_chromium_tells_a_refused_frame_from_a_broken_page(monkeypatch, message,
     assert type(e.value) is kind
 
 
-def test_only_a_shader_validation_error_is_the_shaders_fault():
-    from manimvox.gpu.backend import shader_fault
+def test_wgpu_blames_the_shader_only_when_the_module_does_not_compile():
+    """Told by where it failed: shader-module creation is the WGSL's fault; a later step (the pipeline, a limit, a
+    lost device) is the renderer's, whatever its message says."""
+    from types import SimpleNamespace
 
-    assert shader_fault("Shader '' parsing error: no definition in scope for identifier")
-    assert shader_fault("In wgpuDeviceCreateShaderModule") and shader_fault("WGSL: 3:9 bad")
-    assert not shader_fault("Texture width 9000 exceeds maxTextureDimension2D 8192")
-    assert not shader_fault("Exceeded limit maxBindingsPerShaderStage")  # a limit, though it says shader
-    assert not shader_fault("Shader stage uses more than the maximum inter-stage components")
-    # a compile error that quotes source with `limit` or `max_steps` in it is still the shader's
-    assert shader_fault("Shader '' parsing error: let limit = max_steps; type mismatch")
-    assert shader_fault("WGSL: 4:5 cannot exceed the maximum in `let limit = 4.0`")
+    from manimvox.gpu.backend import prepare
+    from manimvox.gpu.theme import ThemeUniform
+    from manimvox.gpu.wgpu_backend import WgpuBackend
+    from manimvox.kit.theme import Theme
+
+    class GPUError(Exception):
+        pass
+
+    def backend(fail_at):
+        def boom(*a, **k):
+            raise GPUError("Shader limit exceeded in WGSL")  # the words prove nothing either way
+
+        dev = SimpleNamespace(create_bind_group_layout=lambda **k: object(),
+                              create_shader_module=boom if fail_at == "module" else (lambda **k: object()),
+                              create_pipeline_layout=lambda **k: object(),
+                              create_render_pipeline=boom)
+        be = WgpuBackend()
+        be._device = dev
+        be._wgpu = SimpleNamespace(GPUError=GPUError, ShaderStage=SimpleNamespace(FRAGMENT=2))
+        return be
+
+    p = prepare([gp.GpuLayer(gp.TEST_SHADER)], ThemeUniform.from_theme(Theme.from_dict({})), (4, 4), 0.0, 0.1, None)[0]
+    with pytest.raises(FrameRejected, match="wgpu rejected the shader"):
+        backend("module")._pipeline(p)
+    with pytest.raises(GPUError):  # a pipeline error is not a FrameRejected; render turns it into BackendUnavailable
+        backend("pipeline")._pipeline(p)
 
 
 @pytest.mark.gpu

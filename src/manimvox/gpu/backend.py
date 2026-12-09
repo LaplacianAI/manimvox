@@ -43,22 +43,9 @@ class BackendUnavailable(RuntimeError):
 
 
 class FrameRejected(BackendUnavailable):
-    """The backend ran and its validation refused the frame's shader (WGSL that does not compile or fit the
-    pipeline). Not a broken renderer: the same shader would likely be refused anywhere. A limit of one adapter is a
-    plain BackendUnavailable."""
-
-
-def shader_fault(message: str) -> bool:
-    """Whether a validation error is about the shader itself (WGSL that does not parse or validate, a shader module
-    or entry point), not a limit of one adapter, whose message names a limit even when it mentions shaders."""
-    m = message.lower()
-    # what a compile or shader-validation error says about itself, checked first: its message may quote the
-    # shader's own source, where a word such as `limit` or `max_steps` means nothing
-    if any(k in m for k in ("wgsl", "parsing error", "createshadermodule", "shader module", "entry point")):
-        return True
-    if "limit" in m or "exceed" in m or "maximum" in m:  # maxBindingsPerShaderStage, "exceeds the limit"
-        return False
-    return "shader" in m
+    """The block's WGSL did not compile. Told by where it failed, not by its message: wgpu's shader-module creation,
+    or Chromium's compilation messages. Anything later (a pipeline, a limit of one adapter, a crash) is a plain
+    BackendUnavailable, since there the machine may be at fault."""
 
 
 class Backend(Protocol):

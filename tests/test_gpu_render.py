@@ -459,4 +459,4 @@ def test_spike_keeps_earlier_backend_errors_when_a_later_one_raises(monkeypatch,
     args = ["--block", "nebula-bg", "--out", str(tmp_path / "x.png"), "--backend", "wgpu", "--backend", "chromium"]
     assert spike.main(args) == 1 and calls == ["wgpu", "chromium"]
     err = capsys.readouterr().err
-    assert "warning: tried first: wgpu: shader refused" in err and "error: bad frame" in err
+    assert "warning: tried first: --backend wgpu: wgpu: shader refused" in err and "error: bad frame" in err

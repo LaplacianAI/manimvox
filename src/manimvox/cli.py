@@ -587,7 +587,8 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_subparsers(dest="gpu_command", required=True)
     st = g.add_parser("status", help="try every GPU renderer with a test frame and say which one auto picks")
     st.add_argument("--json", action="store_true",
-                    help="print the report as JSON and exit 0 (its ok field says whether a renderer works)")
+                    help="print the report as JSON; exit 0 once the probe ran (its ok field says whether a "
+                         "renderer works), 1 when the gpu feature is off")
     st.add_argument("--all", action="store_true", help="also start Chromium when a wgpu renderer already works")
     st.set_defaults(func=_cmd_gpu)
 

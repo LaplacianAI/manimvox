@@ -500,7 +500,7 @@ def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch
             return real(path, flags, *a)
         raise PermissionError(13, "Permission denied", str(path))
 
-    monkeypatch.setattr(ex.os, "name", "nt")
+    monkeypatch.setattr(ex.os, "name", "nt")  # the Windows path, run on every platform's CI
     monkeypatch.setattr(ex.os, "open", busy_twice)
     with ex._locked(tmp_path / "series.json"):
         assert len(calls) == 3  # waited for the lock, as for one that is held
