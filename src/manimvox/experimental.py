@@ -127,9 +127,14 @@ def _locked(path: Path, wait: float = 10.0):
         try:
             os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError) as e:
+            # Windows refuses to create a file that is still being deleted (PermissionError), so there that means
+            # the lock is being let go; anywhere else a PermissionError is a real one
+            if isinstance(e, PermissionError) and os.name != "nt":
+                raise
             if time.monotonic() > deadline:
-                raise ValueError(f"{lock} is held by another change; if none is running, delete it") from None
+                raise ValueError(f"{lock} is held by another change (or cannot be created); if none is running, "
+                                 "delete it") from None
             time.sleep(0.05)
     try:
         yield

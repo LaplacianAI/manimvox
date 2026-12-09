@@ -475,3 +475,26 @@ def test_experimental_command_lists_and_toggles(project, monkeypatch, capsys):
     assert "needs a feature name" in capsys.readouterr().err
     assert main(["experimental", "off", "gpu"]) == 0
     assert "gpu      off" in capsys.readouterr().out
+
+
+def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch):
+    """On Windows, creating a file another process is deleting raises PermissionError for a moment: that is a busy
+    lock, not a failure. Elsewhere a PermissionError is real and is raised at once."""
+    from manimvox import experimental as ex
+
+    real, calls = ex.os.open, []
+
+    def busy_once(path, flags, *a):
+        calls.append(path)
+        if len(calls) == 1:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, flags, *a)
+
+    monkeypatch.setattr(ex.os, "open", busy_once)
+    monkeypatch.setattr(ex.os, "name", "nt")
+    with ex._locked(tmp_path / "series.json"):
+        assert len(calls) == 2
+    calls.clear()
+    monkeypatch.setattr(ex.os, "name", "posix")
+    with pytest.raises(PermissionError), ex._locked(tmp_path / "series.json"):
+        pass
