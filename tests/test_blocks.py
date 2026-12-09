@@ -848,6 +848,7 @@ def test_gpu_preview_is_not_written_after_a_fallback(tmp_path, monkeypatch, caps
     assert _main(["preview", "--write", "nebula-bg", "--root", str(reg)]) == 1
     out = capsys.readouterr().out
     assert "nebula-bg: warning: wgpu:metal failed" in out and "not written" in out and png.read_bytes() == before
+    assert not list(png.parent.glob("*.part"))
     assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 0
     out = capsys.readouterr().out
     assert "nebula-bg: warning: wgpu:metal failed" in out and "nebula-bg: ok" in out

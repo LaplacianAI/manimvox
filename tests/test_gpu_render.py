@@ -310,7 +310,7 @@ def test_spike_block_falls_back_to_the_next_renderer(monkeypatch, tmp_path, caps
     out = tmp_path / "x.png"
     assert spike.main(["--block", "nebula-bg", "--out", str(out), "--size", "32x18"]) == 0
     assert all(b.closed for b in renderers.made)
-    assert f"wrote {out} (adapter chromium adapter via chromium)" in capsys.readouterr().out
+    assert f"wrote {out} (drawn on chromium adapter via chromium)" in capsys.readouterr().out
     from PIL import Image
 
     with Image.open(out) as im:

@@ -118,8 +118,19 @@ def _set(f: Path, name: str, on: bool) -> list[str]:
     return names
 
 
+def _writable(folder: Path) -> bool:
+    """Whether a new file can be made in `folder` (made and removed at once)."""
+    try:
+        fd, name = tempfile.mkstemp(prefix=".manimvox-", dir=folder)
+    except OSError:
+        return False
+    os.close(fd)
+    Path(name).unlink(missing_ok=True)
+    return True
+
+
 @contextlib.contextmanager
-def _locked(path: Path, wait: float = 10.0, deleting: float = 1.0):
+def _locked(path: Path, wait: float = 10.0):
     """Hold `path`.lock while reading and rewriting `path`, so two changes at once cannot lose one."""
     lock = path.with_name(path.name + ".lock")
     start = time.monotonic()
@@ -131,10 +142,12 @@ def _locked(path: Path, wait: float = 10.0, deleting: float = 1.0):
             if time.monotonic() - start > wait:
                 raise ValueError(f"{lock} is held by another change; if none is running, delete it") from None
         except PermissionError as e:
-            # Windows refuses to create a file that is still being deleted, for a moment; a folder that cannot be
-            # written to refuses for good, so that is reported after a short wait, as is every PermissionError elsewhere
-            if os.name != "nt" or time.monotonic() - start > deleting:
-                raise ValueError(f"cannot create the lock {lock}: {e.strerror or e}") from None
+            # Windows refuses to create a file that is still being deleted (by the last change, an antivirus or an
+            # indexer, for however long it holds it). If another file can be made beside it, that is a busy lock and
+            # is waited for like one; if not, or on any other system, the refusal is real and is reported at once.
+            busy = os.name == "nt" and _writable(lock.parent)
+            if not busy or time.monotonic() - start > wait:
+                raise ValueError(f"cannot create the lock {lock}: {e.strerror or e}") from e
         time.sleep(0.05)
     try:
         yield

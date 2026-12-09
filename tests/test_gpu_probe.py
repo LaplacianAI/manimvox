@@ -230,6 +230,7 @@ def test_chromium_starts_only_when_no_wgpu_works_unless_all(machine, monkeypatch
     machine["chromium"] = ([chromium()], [])
     found = gp.probe()
     assert ("open", "chromium") not in Fake.log and found[-1].reason == gp.NOT_TRIED
+    assert not found[-1].tried and all(r.tried for r in found[:-1])  # skipped, not broken
     assert gp.choose(found).id == "wgpu:metal"
     assert all(r.usable for r in gp.probe(everything=True))
     assert ("open", "chromium") in Fake.log
@@ -352,3 +353,32 @@ def test_an_adapter_name_never_fails_a_renderer():
         "M1 (IntegratedGPU, Metal)"
     assert describe({}) == "unknown device (unknown type, unknown API)"
     assert describe({"device": ""}).startswith("unknown device")
+
+
+def test_wgpu_that_will_not_load_is_listed_not_raised(monkeypatch):
+    import builtins
+
+    real = builtins.__import__
+
+    def broken(name, *a, **k):
+        if name == "wgpu":
+            raise OSError("libwgpu_native.dylib: incompatible architecture")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", broken)
+    candidates, missing = gp._wgpu_candidates()
+    assert not candidates and "will not load: OSError: libwgpu_native.dylib" in missing[0].reason
+
+
+def test_the_status_json_says_chromium_was_skipped(machine, monkeypatch, tmp_path, capsys):
+    import json as _json
+
+    from manimvox.cli import main
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.chdir(tmp_path)
+    machine["wgpu"] = ([wgpu_adapter("Metal", "integrated", "M1")], [])
+    machine["chromium"] = ([chromium()], [])
+    assert main(["gpu", "status", "--json"]) == 0
+    rows = {r["id"]: r for r in _json.loads(capsys.readouterr().out)["renderers"]}
+    assert rows["chromium"]["tried"] is False and rows["wgpu:metal"]["tried"] is True

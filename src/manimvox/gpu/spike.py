@@ -187,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, BackendUnavailable) as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
-        print(f"wrote {args.out} (adapter {adapter})")
+        print(f"wrote {args.out} (drawn on {adapter})")
         return 0
     results = [measure(b, warm=args.frames) for b in make_backends(args.backend)]
     usable = [r["backend"] for r in results if "unavailable" not in r]

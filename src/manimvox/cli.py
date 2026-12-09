@@ -226,7 +226,6 @@ def _cmd_gpu(args) -> int:
     import json
     from dataclasses import asdict
 
-    from .gpu.probe import NOT_TRIED
     from .tools import ToolError, gpu_status
 
     try:
@@ -240,7 +239,7 @@ def _cmd_gpu(args) -> int:
     width = max((len(x.id) for x in r.renderers), default=0) + 1
     for x in r.renderers:
         state = (f"ok, test frame {x.test_ms:.0f} ms" if x.usable
-                 else x.reason if x.reason == NOT_TRIED else f"unusable: {x.reason}")
+                 else x.reason if not x.tried else f"unusable: {x.reason}")
         kind = "GPU" if x.hardware else {"cpu": "CPU", "virtual": "virtual GPU"}.get(x.device, x.device)
         name = f"{x.adapter} ({kind})" if x.adapter else ""
         print(f"{x.id:<{width}} {name:<36} {state}")

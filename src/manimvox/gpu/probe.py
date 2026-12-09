@@ -49,6 +49,7 @@ class Renderer:
     usable: bool  # it drew the test frame
     reason: str = ""  # why it is not usable
     test_ms: float | None = None  # how long opening it and drawing the test frame took
+    tried: bool = True  # False when the probe skipped it (see reason): then `usable` says nothing about it
 
 
 @dataclass(frozen=True)
@@ -62,12 +63,14 @@ def _missing(backend: str, reason: str) -> Renderer:
 
 
 def _wgpu_candidates() -> tuple[list[_Candidate], list[Renderer]]:
-    from .wgpu_backend import WgpuBackend
-
     try:
         import wgpu
+
+        from .wgpu_backend import WgpuBackend
     except ImportError:
         return [], [_missing("wgpu", "wgpu is not installed (pip install 'manimvox[gpu]')")]
+    except Exception as e:  # noqa: BLE001 - installed, but its native library will not load (wrong arch, a library)
+        return [], [_missing("wgpu", f"wgpu is installed but will not load: {type(e).__name__}: {e}")]
     try:
         adapters = wgpu.gpu.enumerate_adapters_sync()
     except Exception as e:  # noqa: BLE001 - wgpu raises several types when no driver loads
@@ -95,8 +98,10 @@ def _number(found: list[_Candidate]) -> list[_Candidate]:
 
 
 def _chromium_candidates() -> tuple[list[_Candidate], list[Renderer]]:
-    from .chromium_backend import ChromiumBackend
-
+    try:
+        from .chromium_backend import ChromiumBackend
+    except Exception as e:  # noqa: BLE001 - listed, never raised
+        return [], [_missing("chromium", f"the Chromium backend will not load: {type(e).__name__}: {e}")]
     if importlib.util.find_spec("playwright") is None:
         return [], [_missing("chromium", "playwright is not installed (pip install 'manimvox[gpu]', then "
                                          "playwright install chromium)")]
@@ -157,7 +162,7 @@ def probe(backends: tuple[str, ...] = BACKENDS, everything: bool = False) -> lis
         candidates, missing = FINDERS[name]()
         out += missing
         if name == "chromium" and not everything and any(r.usable for r in out if r.backend == "wgpu"):
-            out += [replace(c.renderer, reason=NOT_TRIED) for c in candidates]
+            out += [replace(c.renderer, reason=NOT_TRIED, tried=False) for c in candidates]
             continue
         for c in candidates:
             r, be = _try(c)

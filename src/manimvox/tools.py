@@ -689,6 +689,7 @@ class RendererInfo:
     usable: bool  # it drew a test frame
     reason: str  # why it is not usable
     test_ms: float | None  # how long opening it and drawing the test frame took
+    tried: bool  # False when it was skipped (Chromium while wgpu works): usable then says nothing; all_renderers=true
 
 
 @dataclass(frozen=True)

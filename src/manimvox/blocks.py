@@ -303,10 +303,15 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
         print(f"{b.name}: warning: {f}")
     if write:
         if drawn.fallbacks:
-            print(f"{b.name}: not written: drawn on {adapter} only after the renderer(s) above rejected the shader; "
-                  "fix the shader, or write the preview on a machine where the first renderer draws it")
+            print(f"{b.name}: not written: a renderer rejected the shader (above); fix the shader, or write the "
+                  "preview on a machine where the first renderer draws it")
             return 1
-        shutil.copyfile(out, png)
+        part = png.with_name(png.name + ".part")  # copied beside it, then swapped in: never half a baseline
+        try:
+            shutil.copyfile(out, part)
+            os.replace(part, png)
+        finally:
+            part.unlink(missing_ok=True)
         print(f"{b.name}: wrote {png} (adapter {adapter})")
         return 0
     d = 1.0
