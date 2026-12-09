@@ -65,8 +65,10 @@ class WgpuBackend:
         bgl = dev.create_bind_group_layout(entries=entries)
         try:
             module = dev.create_shader_module(code=p.wgsl)
-        except self._wgpu.GPUError as e:  # the WGSL itself did not compile: the block's fault, on any adapter
+        except self._wgpu.GPUValidationError as e:  # the WGSL itself did not compile: the block's fault, anywhere
             raise FrameRejected(f"wgpu rejected the shader: {e}") from e
+        except self._wgpu.GPUError as e:  # memory or a lost device while compiling: the machine's, not the shader's
+            raise BackendUnavailable(f"wgpu failed: {type(e).__name__}: {e}") from e
         pipe = dev.create_render_pipeline(
             layout=dev.create_pipeline_layout(bind_group_layouts=[bgl]),
             vertex={"module": module, "entry_point": "vs_main"},

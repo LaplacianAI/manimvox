@@ -238,9 +238,9 @@ def _cmd_gpu(args) -> int:
         else:
             print(f"error: {e}", file=sys.stderr)
         return 1
-    if args.json:  # the report says ok or not; the exit code says only whether there is a report
+    if args.json:  # the full report, and the same exit code as the text (as blocks check --json does)
         print(json.dumps(asdict(r), indent=2))
-        return 0
+        return 0 if r.ok else 1
     width = max((len(x.id) for x in r.renderers), default=0) + 1
     for x in r.renderers:
         state = (f"ok, test frame {x.test_ms:.0f} ms" if x.usable
@@ -587,8 +587,8 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_subparsers(dest="gpu_command", required=True)
     st = g.add_parser("status", help="try every GPU renderer with a test frame and say which one auto picks")
     st.add_argument("--json", action="store_true",
-                    help="print the report as JSON; exit 0 once the probe ran (its ok field says whether a "
-                         "renderer works), 1 when the gpu feature is off")
+                    help="print the report as JSON (exit 1, as without it, when no renderer works or the gpu "
+                         "feature is off)")
     st.add_argument("--all", action="store_true", help="also start Chromium when a wgpu renderer already works")
     st.set_defaults(func=_cmd_gpu)
 

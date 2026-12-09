@@ -13,7 +13,10 @@ from typing import Protocol
 from .header import build_shader, pack_frame, pack_params
 from .theme import ThemeUniform, stage_rect
 
-MAX_SIDE = 8192  # WebGPU's default maxTextureDimension2D: every adapter takes at least this, so it is the same on all
+# WebGPU's default maxTextureDimension2D: every adapter must take at least this, so a frame of this size draws the
+# same everywhere. manimvox renders at 1080p (4K at most), well inside it; a larger frame would depend on one
+# adapter's higher limit, so it is refused rather than drawn on some machines and not others.
+MAX_SIDE = 8192
 
 
 @dataclass(frozen=True)

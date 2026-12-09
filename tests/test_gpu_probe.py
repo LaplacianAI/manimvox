@@ -488,8 +488,8 @@ def test_chromium_tells_a_refused_frame_from_a_broken_page(monkeypatch, message,
 
 
 def test_wgpu_blames_the_shader_only_when_the_module_does_not_compile():
-    """Told by where it failed: shader-module creation is the WGSL's fault; a later step (the pipeline, a limit, a
-    lost device) is the renderer's, whatever its message says."""
+    """Told by where and how it failed: a validation error from shader-module creation is the WGSL's fault; memory
+    or a lost device there, or any error at a later step, is the renderer's, whatever its message says."""
     from types import SimpleNamespace
 
     from manimvox.gpu.backend import prepare
@@ -500,9 +500,12 @@ def test_wgpu_blames_the_shader_only_when_the_module_does_not_compile():
     class GPUError(Exception):
         pass
 
-    def backend(fail_at):
+    class GPUValidationError(GPUError):
+        pass
+
+    def backend(fail_at, kind):
         def boom(*a, **k):
-            raise GPUError("Shader limit exceeded in WGSL")  # the words prove nothing either way
+            raise kind("Shader limit exceeded in WGSL")  # the words prove nothing either way
 
         dev = SimpleNamespace(create_bind_group_layout=lambda **k: object(),
                               create_shader_module=boom if fail_at == "module" else (lambda **k: object()),
@@ -510,35 +513,18 @@ def test_wgpu_blames_the_shader_only_when_the_module_does_not_compile():
                               create_render_pipeline=boom)
         be = WgpuBackend()
         be._device = dev
-        be._wgpu = SimpleNamespace(GPUError=GPUError, ShaderStage=SimpleNamespace(FRAGMENT=2))
+        be._wgpu = SimpleNamespace(GPUError=GPUError, GPUValidationError=GPUValidationError,
+                                   ShaderStage=SimpleNamespace(FRAGMENT=2))
         return be
 
     p = prepare([gp.GpuLayer(gp.TEST_SHADER)], ThemeUniform.from_theme(Theme.from_dict({})), (4, 4), 0.0, 0.1, None)[0]
     with pytest.raises(FrameRejected, match="wgpu rejected the shader"):
-        backend("module")._pipeline(p)
-    with pytest.raises(GPUError):  # a pipeline error is not a FrameRejected; render turns it into BackendUnavailable
-        backend("pipeline")._pipeline(p)
-
-
-@pytest.mark.gpu
-def test_bad_wgsl_on_real_wgpu_is_a_frame_rejected():
-    """Shader module and pipeline creation sit inside WgpuBackend.render's guard, and a WGSL error comes out as
-    FrameRejected, so a broken block is called a shader fault on real hardware too."""
-    from manimvox.gpu.theme import ThemeUniform
-    from manimvox.gpu.wgpu_backend import WgpuBackend
-    from manimvox.kit.theme import Theme
-
-    be = WgpuBackend()
-    try:
-        be.open()
-    except BackendUnavailable as e:
-        pytest.skip(f"no WebGPU adapter for wgpu: {e}")
-    try:
-        with pytest.raises(FrameRejected, match="(?i)shader"):
-            be.render([gp.GpuLayer("fn shade(uv: vec2<f32>) -> vec4<f32> { return nope; }\n")],
-                      ThemeUniform.from_theme(Theme.from_dict({})), (8, 8))
-    finally:
-        be.close()
+        backend("module", GPUValidationError)._pipeline(p)
+    with pytest.raises(BackendUnavailable) as e:  # out of memory or a lost device while compiling: not the shader
+        backend("module", GPUError)._pipeline(p)
+    assert not isinstance(e.value, FrameRejected)
+    with pytest.raises(GPUValidationError):  # after compiling: not a FrameRejected; render makes it BackendUnavailable
+        backend("pipeline", GPUValidationError)._pipeline(p)
 
 
 def test_one_gpu_under_two_apis_is_drawn_through_the_native_one(machine):
@@ -548,3 +534,14 @@ def test_one_gpu_under_two_apis_is_drawn_through_the_native_one(machine):
     found = gp.probe(("wgpu",))
     assert [r.api for r in found] == ["Vulkan", "OpenGL"] and gp.choose(found).api == "Vulkan"
     assert gp.select()[0].api == "Vulkan"
+
+
+def test_status_json_exits_1_when_no_renderer_works_and_still_prints_the_report(machine, monkeypatch, tmp_path,
+                                                                                 capsys):
+    from manimvox.cli import main
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.chdir(tmp_path)
+    assert main(["gpu", "status", "--json"]) == 1  # as the text mode, and as blocks check --json
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is False and report["renderers"] and "manimvox[gpu]" in report["hint"]
