@@ -479,7 +479,8 @@ def test_experimental_command_lists_and_toggles(project, monkeypatch, capsys):
 
 def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch):
     """On Windows, creating a file another process is deleting raises PermissionError for a moment: that is a busy
-    lock, not a failure. Elsewhere a PermissionError is real and is raised at once."""
+    lock. A refusal that lasts (a folder that cannot be written to) is reported after a short wait, and at once
+    elsewhere, as a permissions problem, not as a held lock."""
     from manimvox import experimental as ex
 
     real, calls = ex.os.open, []
@@ -494,7 +495,16 @@ def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch
     monkeypatch.setattr(ex.os, "name", "nt")
     with ex._locked(tmp_path / "series.json"):
         assert len(calls) == 2
-    calls.clear()
+
+    def denied(path, flags, *a):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(ex.os, "open", denied)
+    t0 = __import__("time").monotonic()
+    with pytest.raises(ValueError, match="cannot create .*Permission denied; is the folder writable"), \
+            ex._locked(tmp_path / "series.json", deleting=0.2):
+        pass
+    assert __import__("time").monotonic() - t0 < 2  # not the 10 s a held lock waits
     monkeypatch.setattr(ex.os, "name", "posix")
-    with pytest.raises(PermissionError), ex._locked(tmp_path / "series.json"):
+    with pytest.raises(ValueError, match="is the folder writable"), ex._locked(tmp_path / "series.json"):
         pass

@@ -94,7 +94,7 @@ With `gpu` on, run `manimvox gpu status` (`--json` for the report as data; the `
 - `wgpu:<api>`: wgpu on one adapter through `vulkan`, `metal`, `d3d12` or `gl` (OpenGL is wgpu's GL backend, not a renderer of its own). A GPU is fast; a CPU driver such as Mesa llvmpipe works but is slow.
 - `chromium`: headless Chromium's WebGPU on the CPU (SwiftShader); the slowest, and needs `playwright install chromium`.
 
-`auto`, the default, takes a GPU first, then a CPU driver, then Chromium, and is the right choice unless the user asks for one or a renderer misbehaves. To pick one, pass its id as `--renderer` (`python -m manimvox.gpu.spike --block nebula-bg --out f.png --renderer wgpu:vulkan`; also `wgpu` for the best wgpu adapter). When none works, the line under each renderer says what it lacks: the `gpu` extra, a driver, or the Chromium download. Installing any of them needs the user's go-ahead.
+`auto`, the default, takes a GPU first, then a CPU driver, then Chromium, and is the right choice unless the user asks for one or a renderer misbehaves. Two adapters on one API get distinct ids (`wgpu:vulkan`, then `wgpu:vulkan#2`); `wgpu:vulkan` means the best of them. A virtual GPU is listed as `virtual GPU`, not as a GPU. To pick one, pass its id as `--renderer` (`python -m manimvox.gpu.spike --block nebula-bg --out f.png --renderer wgpu:vulkan`; also `wgpu` for the best wgpu adapter). When none works, the line under each renderer says what it lacks: the `gpu` extra, a driver, or the Chromium download. Installing any of them needs the user's go-ahead.
 
 ## Reading the output
 

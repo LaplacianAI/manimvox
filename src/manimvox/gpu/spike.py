@@ -11,12 +11,13 @@ import hashlib
 import json
 import sys
 import time
+from dataclasses import replace
 
 from ..experimental import ExperimentalOff, here, require
 from ..kit.theme import Theme
 from .backend import Backend, BackendUnavailable, GpuLayer
 from .chromium_backend import ChromiumBackend
-from .probe import AUTO, select
+from .probe import AUTO, Renderer, none_left, opened
 from .theme import ThemeUniform
 from .wgpu_backend import WgpuBackend
 
@@ -55,18 +56,25 @@ def render_block(name: str, out, size: tuple[int, int] = (854, 480), time: float
                  root=None) -> str:
     """Render one frame of a GPU block to the PNG `out` on the renderer `renderer` picks (`manimvox.gpu.probe`:
     auto, wgpu, wgpu:<api> or chromium) and return its adapter's name. Raises BackendUnavailable naming why each
-    candidate failed."""
+    candidate failed. A renderer that passes the test frame but fails on this block's shader is closed and the next
+    one is tried, so a block one adapter rejects still renders on another."""
     from PIL import Image
 
     layer = block_layer(name, root)
     theme = ThemeUniform.from_theme(Theme.from_dict({}))
-    found, be = select(renderer)
-    try:
-        data = be.render([layer], theme, size, time=time)
-    finally:
-        be.close()
-    Image.frombytes("RGBA", size, data).save(out)
-    return f"{found.adapter} via {found.id}"
+    tried: list[Renderer] = []
+    for found, be in opened(renderer, tried):
+        try:
+            data = be.render([layer], theme, size, time=time)
+        except Exception as e:  # noqa: BLE001 - wgpu and Chromium raise many types for a shader they reject
+            reason = str(e) if isinstance(e, BackendUnavailable) else f"{type(e).__name__}: {e}"
+            tried.append(replace(found, usable=False, reason=f"{name}: {reason}"))
+            continue
+        finally:
+            be.close()
+        Image.frombytes("RGBA", size, data).save(out)
+        return f"{found.adapter} via {found.id}"
+    raise none_left(renderer, tried)
 
 
 def make_backends(names: list[str] | None = None) -> list[Backend]:

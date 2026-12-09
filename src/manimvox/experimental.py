@@ -119,23 +119,23 @@ def _set(f: Path, name: str, on: bool) -> list[str]:
 
 
 @contextlib.contextmanager
-def _locked(path: Path, wait: float = 10.0):
+def _locked(path: Path, wait: float = 10.0, deleting: float = 1.0):
     """Hold `path`.lock while reading and rewriting `path`, so two changes at once cannot lose one."""
     lock = path.with_name(path.name + ".lock")
-    deadline = time.monotonic() + wait
+    start = time.monotonic()
     while True:
         try:
             os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             break
-        except (FileExistsError, PermissionError) as e:
-            # Windows refuses to create a file that is still being deleted (PermissionError), so there that means
-            # the lock is being let go; anywhere else a PermissionError is a real one
-            if isinstance(e, PermissionError) and os.name != "nt":
-                raise
-            if time.monotonic() > deadline:
-                raise ValueError(f"{lock} is held by another change (or cannot be created); if none is running, "
-                                 "delete it") from None
-            time.sleep(0.05)
+        except FileExistsError:
+            if time.monotonic() - start > wait:
+                raise ValueError(f"{lock} is held by another change; if none is running, delete it") from None
+        except PermissionError as e:
+            # Windows refuses to create a file that is still being deleted, for a moment; a folder that cannot be
+            # written to refuses for good, so that is reported after a short wait, as is every PermissionError elsewhere
+            if os.name != "nt" or time.monotonic() - start > deleting:
+                raise ValueError(f"cannot create {lock}: {e.strerror or e}; is the folder writable?") from None
+        time.sleep(0.05)
     try:
         yield
     finally:

@@ -238,7 +238,7 @@ def _cmd_gpu(args) -> int:
         return 0 if r.ok else 1
     for x in r.renderers:
         state = f"ok, test frame {x.test_ms:.0f} ms" if x.usable else f"unusable: {x.reason}"
-        kind = "GPU" if x.hardware else ("CPU" if x.device == "cpu" else x.device)
+        kind = "GPU" if x.hardware else {"cpu": "CPU", "virtual": "virtual GPU"}.get(x.device, x.device)
         name = f"{x.adapter} ({kind})" if x.adapter else ""
         print(f"{x.id:<12} {name:<36} {state}")
     if r.ok:

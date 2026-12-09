@@ -685,7 +685,7 @@ class RendererInfo:
     api: str  # Vulkan, Metal, D3D12, OpenGL, WebGPU
     adapter: str  # the device's name
     device: str  # discrete, integrated, virtual, cpu or unknown
-    hardware: bool  # a GPU, not a CPU driver
+    hardware: bool  # a real GPU, discrete or integrated (not a virtual GPU, not a CPU driver)
     usable: bool  # it drew a test frame
     reason: str  # why it is not usable
     test_ms: float | None  # how long opening it and drawing the test frame took

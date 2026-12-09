@@ -32,7 +32,7 @@ class Fake:
 
 
 def wgpu_adapter(api, device, name, fails=None):
-    hardware = device in ("discrete", "integrated", "virtual")
+    hardware = device in ("discrete", "integrated")
     r = gp.Renderer(f"wgpu:{gp.APIS.get(api, api.lower())}", "wgpu", api, name, device, hardware, False)
     return gp._Candidate(r, lambda: Fake(name, fails, name))
 
@@ -54,15 +54,17 @@ def chromium(fails=None):
 
 
 def test_auto_prefers_a_gpu_then_a_cpu_driver_then_chromium(machine):
-    machine["wgpu"] = ([wgpu_adapter("Vulkan", "cpu", "llvmpipe"), wgpu_adapter("OpenGL", "integrated", "Intel"),
-                        wgpu_adapter("Vulkan", "discrete", "RTX")], [])
+    machine["wgpu"] = (gp._number([wgpu_adapter("Vulkan", "cpu", "llvmpipe"), wgpu_adapter("OpenGL", "integrated", "Intel"),
+                                   wgpu_adapter("Vulkan", "discrete", "RTX")]), [])
     machine["chromium"] = ([chromium()], [])
     found = gp.probe()
     assert [r.adapter for r in found] == ["RTX", "Intel", "llvmpipe", "SwiftShader"]
-    assert [r.id for r in found] == ["wgpu:vulkan", "wgpu:gl", "wgpu:vulkan", "chromium"]
+    assert [r.id for r in found] == ["wgpu:vulkan", "wgpu:gl", "wgpu:vulkan#2", "chromium"]  # one id each
     assert all(r.usable and r.test_ms is not None for r in found)
     assert gp.choose(found).adapter == "RTX"
     assert gp.choose(found, "wgpu:gl").adapter == "Intel"
+    assert gp.choose(found, "wgpu:vulkan").adapter == "RTX"  # the best of that API
+    assert gp.choose(found, "wgpu:vulkan#2").adapter == "llvmpipe"  # exactly that adapter
     assert gp.choose(found, " Chromium ").adapter == "SwiftShader"
     opened = [x for e, x in Fake.log if e == "open"]
     assert "chromium" in opened and sorted(opened) == sorted(x for e, x in Fake.log if e == "close")  # all closed
@@ -165,3 +167,36 @@ def test_the_real_probe_lists_something_and_auto_draws():
         assert r.usable and r.id == gp.choose(found).id
     finally:
         be.close()
+
+
+def test_a_virtual_gpu_is_not_called_hardware(machine, monkeypatch, tmp_path, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.chdir(tmp_path)
+    machine["wgpu"] = ([wgpu_adapter("Vulkan", "virtual", "virtio-gpu")], [])
+    found = gp.probe(("wgpu",))
+    assert found[0].device == "virtual" and not found[0].hardware
+    assert main(["gpu", "status"]) == 0 and "virtio-gpu (virtual GPU)" in capsys.readouterr().out
+
+
+def test_a_block_a_renderer_rejects_renders_on_the_next_one(machine, monkeypatch, tmp_path):
+    """The test frame passes on both, but the block's own shader fails on the first: the second draws it."""
+    from manimvox.gpu import spike
+
+    class Picky(Fake):
+        def render(self, layers, theme, size, time=0.0):
+            if layers[0].shader != gp.TEST_SHADER:
+                raise RuntimeError("shader rejected by this driver")
+            return super().render(layers, theme, size, time)
+
+    r = gp.Renderer("wgpu:gl", "wgpu", "OpenGL", "GL", "integrated", True, False)
+    machine["wgpu"] = ([gp._Candidate(r, lambda: Picky("GL", None, "GL"))], [])
+    machine["chromium"] = ([chromium()], [])
+    out = tmp_path / "n.png"
+    assert spike.render_block("nebula-bg", out, size=(8, 8)) == "SwiftShader via chromium" and out.is_file()
+    assert ("close", "GL") in Fake.log
+
+    machine["chromium"] = ([], [gp._missing("chromium", "playwright is not installed")])
+    with pytest.raises(BackendUnavailable, match="wgpu:gl: nebula-bg: RuntimeError: shader rejected"):
+        spike.render_block("nebula-bg", out, size=(8, 8))

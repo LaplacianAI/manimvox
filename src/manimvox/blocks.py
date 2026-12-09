@@ -275,9 +275,12 @@ def write_docs(docs: Path, root: Path | None = None) -> list[Block]:
 
 
 def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
-    """Write or compare a GPU block's preview, drawn on the first GPU backend that opens; returns 1 on a problem.
-    With no backend, or the experimental feature "gpu" off, --write fails and --check says it skipped, never that
-    the preview matches."""
+    """Write or compare a GPU block's preview, drawn on the renderer `auto` picks (`manimvox.gpu.probe`: a GPU, then a
+    CPU driver, then Chromium); returns 1 on a problem. The adapter may differ between the machine that wrote the
+    preview and the one checking it; that stays well inside PREVIEW_TOLERANCE (wgpu on llvmpipe and Chromium on
+    SwiftShader differ by at most 1/255 a channel, and Metal matched a committed preview exactly), and the report
+    names the renderer used. With no renderer, or the experimental feature "gpu" off, --write fails and --check says
+    it skipped, never that the preview matches."""
     from PIL import Image
 
     from .experimental import ExperimentalOff, here, require

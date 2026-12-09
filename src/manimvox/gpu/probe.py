@@ -9,6 +9,7 @@ opens the renderer a name asks for and keeps it open for the render:
 
 - `auto`: wgpu on a GPU (discrete, then integrated, then virtual), then wgpu on the CPU, then Chromium;
 - `wgpu`: the best wgpu adapter; `wgpu:<api>` (wgpu:vulkan, wgpu:metal, wgpu:d3d12, wgpu:gl): the best of that API;
+  when several adapters share an API, the second and later are `wgpu:<api>#2`, `#3` (best first), to pick exactly;
 - `chromium`: headless Chromium.
 
 Nothing here imports `wgpu` or `playwright` until a renderer is probed or selected.
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
 from .backend import Backend, BackendUnavailable, GpuLayer
@@ -42,7 +43,7 @@ class Renderer:
     api: str  # Vulkan, Metal, D3D12, OpenGL, WebGPU, or "" when unknown
     adapter: str  # the device's name, or "" before it opened
     device: str  # discrete, integrated, virtual, cpu or unknown
-    hardware: bool  # a GPU, not a CPU driver
+    hardware: bool  # a real GPU, discrete or integrated (not a virtual GPU, not a CPU driver)
     usable: bool  # it drew the test frame
     reason: str = ""  # why it is not usable
     test_ms: float | None = None  # how long opening it and drawing the test frame took
@@ -76,9 +77,19 @@ def _wgpu_candidates() -> tuple[list[_Candidate], list[Renderer]]:
         info = a.info
         api, device = info.get("backend_type", ""), DEVICES.get(info.get("adapter_type", ""), "unknown")
         r = Renderer(f"wgpu:{APIS.get(api, api.lower() or 'unknown')}", "wgpu", api, info.get("device", ""), device,
-                     device in ("discrete", "integrated", "virtual"), False)
+                     device in ("discrete", "integrated"), False)
         found.append(_Candidate(r, lambda a=a: WgpuBackend(a)))
-    return found, []
+    return _number(found), []
+
+
+def _number(found: list[_Candidate]) -> list[_Candidate]:
+    """Give adapters that share an API distinct ids: the best keeps `wgpu:<api>`, the next are `#2`, `#3`."""
+    seen: dict[str, int] = {}
+    out = []
+    for c in sorted(found, key=lambda c: _rank(c.renderer)):  # sorted is stable: wgpu's own order breaks ties
+        n = seen[c.renderer.id] = seen.get(c.renderer.id, 0) + 1
+        out.append(c if n == 1 else _Candidate(replace(c.renderer, id=f"{c.renderer.id}#{n}"), c.make))
+    return out
 
 
 def _chromium_candidates() -> tuple[list[_Candidate], list[Renderer]]:
@@ -137,7 +148,9 @@ def _wanted(spec: str) -> Callable[[Renderer], bool]:
     if spec in BACKENDS:
         return lambda r: r.backend == spec
     if spec.startswith("wgpu:") and spec != "wgpu:":
-        return lambda r: r.id == spec
+        if "#" in spec:
+            return lambda r: r.id == spec  # one adapter exactly
+        return lambda r: r.id.split("#")[0] == spec  # the best adapter of that API
     raise ValueError(f"unknown renderer {spec!r}: use auto, wgpu, wgpu:<api> (wgpu:vulkan, wgpu:metal, wgpu:d3d12, "
                      "wgpu:gl) or chromium")
 
@@ -159,13 +172,13 @@ def _none_message(spec: str, tried: list[Renderer], everything: list[Renderer]) 
     return f"no usable renderer for {spec} ({why}){tail}"
 
 
-def select(spec: str = AUTO) -> tuple[Renderer, Backend]:
-    """Open the renderer `spec` names and return it with its backend, open; the caller closes it. Tries the
-    candidates in the `auto` order and stops at the first that draws the test frame, so Chromium starts only when no
-    wgpu adapter works. Raises BackendUnavailable naming why each candidate failed."""
+def opened(spec: str = AUTO, tried: list[Renderer] | None = None) -> Iterator[tuple[Renderer, Backend]]:
+    """Each renderer `spec` allows, in the `auto` order, opened and past the test frame. The caller uses the backend,
+    closes it, and asks for the next one only when its own work failed there. Candidates are found lazily, so
+    Chromium starts only once every wgpu adapter has been used up. Those that fail to open are added to `tried`."""
     spec = (spec or AUTO).strip().lower()
     want = _wanted(spec)
-    tried: list[Renderer] = []
+    tried = [] if tried is None else tried
     for name in BACKENDS:
         if spec not in (AUTO, name) and not spec.startswith(f"{name}:"):
             continue
@@ -173,7 +186,21 @@ def select(spec: str = AUTO) -> tuple[Renderer, Backend]:
         tried += missing
         for c in sorted((c for c in candidates if want(c.renderer)), key=lambda c: _rank(c.renderer)):
             r, be = _try(c)
-            if be is not None:
-                return r, be
-            tried.append(r)
-    raise BackendUnavailable(_none_message(spec, tried, tried))
+            if be is None:
+                tried.append(r)
+                continue
+            yield r, be
+
+
+def select(spec: str = AUTO) -> tuple[Renderer, Backend]:
+    """Open the renderer `spec` names and return it with its backend, open; the caller closes it. The first in the
+    `auto` order that draws the test frame wins. Raises BackendUnavailable naming why each candidate failed."""
+    tried: list[Renderer] = []
+    for found in opened(spec, tried):
+        return found
+    raise BackendUnavailable(_none_message((spec or AUTO).strip().lower(), tried, tried))
+
+
+def none_left(spec: str, tried: list[Renderer]) -> BackendUnavailable:
+    """The error for `opened` running out: every renderer it tried, with its reason."""
+    return BackendUnavailable(_none_message((spec or AUTO).strip().lower(), tried, tried))
