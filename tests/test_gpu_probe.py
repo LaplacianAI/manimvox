@@ -60,11 +60,11 @@ def test_auto_prefers_a_gpu_then_a_cpu_driver_then_chromium(machine):
     machine["chromium"] = ([chromium()], [])
     found = gp.probe(everything=True)  # Chromium too, though wgpu works
     assert [r.adapter for r in found] == ["RTX", "Intel", "llvmpipe", "SwiftShader"]
-    assert [r.id for r in found] == ["wgpu:vulkan", "wgpu:gl", "wgpu:vulkan#llvmpipe", "chromium"]  # one id each
+    assert [r.id for r in found] == ["wgpu:vulkan#rtx", "wgpu:gl#intel", "wgpu:vulkan#llvmpipe", "chromium"]  # one id each
     assert all(r.usable and r.test_ms is not None for r in found)
     assert gp.choose(found).adapter == "RTX"
     assert gp.choose(found, "wgpu:gl").adapter == "Intel"
-    assert gp.choose(found, "wgpu:vulkan").adapter == "RTX"  # the best of that API keeps the plain id
+    assert gp.choose(found, "wgpu:vulkan").adapter == "RTX"  # the shortcut: the best of that API  # the best of that API keeps the plain id
     assert gp.choose(found, "wgpu:vulkan#llvmpipe").adapter == "llvmpipe"  # exactly that adapter
     assert gp.choose(found, " Chromium ").adapter == "SwiftShader"
     opened = [x for e, x in Fake.log if e == "open"]
@@ -304,17 +304,23 @@ def test_choose_keeps_the_reason_a_whole_backend_is_missing(machine):
 
 
 def test_a_named_adapter_never_runs_on_another(machine, tmp_path):
-    """wgpu:vulkan is one adapter: when it fails, wgpu:vulkan#intel is not used in its place; wgpu and auto fall back."""
+    """wgpu:vulkan#rtx is that device; the shortcut wgpu:vulkan is the best Vulkan adapter only. When it fails,
+    neither runs on wgpu:vulkan#intel in its place; wgpu and auto fall back."""
     from manimvox.gpu import spike
 
     machine["wgpu"] = (gp._number([wgpu_adapter("Vulkan", "discrete", "RTX", fails="device lost"),
                                    wgpu_adapter("Vulkan", "integrated", "Intel")]), [])
-    with pytest.raises(BackendUnavailable, match="wgpu:vulkan: device lost"):
-        gp.select("wgpu:vulkan")
+    for spec in ("wgpu:vulkan#rtx", "wgpu:vulkan"):
+        with pytest.raises(BackendUnavailable, match="wgpu:vulkan#rtx: device lost"):
+            gp.select(spec)
     with pytest.raises(BackendUnavailable):
         spike.render_block("nebula-bg", tmp_path / "n.png", size=(8, 8), renderer="wgpu:vulkan")
     assert gp.select("wgpu:vulkan#intel")[0].adapter == "Intel"
     assert gp.select("wgpu")[0].adapter == "Intel"
+    found = gp.probe(("wgpu",))
+    with pytest.raises(BackendUnavailable):
+        gp.choose(found, "wgpu:vulkan")  # its best is RTX, which failed: no fall-back to Intel
+    assert gp.choose(found, "wgpu:vulkan#intel").adapter == "Intel"
 
 
 def test_chromium_is_offered_whenever_playwright_is_installed(monkeypatch):
@@ -395,7 +401,7 @@ def test_ids_for_other_adapters_are_their_device_names(machine):
          wgpu_adapter("Vulkan", "cpu", "llvmpipe (LLVM 17)"), wgpu_adapter("Vulkan", "cpu", "llvmpipe (LLVM 17)")]
     for order in (a, a[::-1]):
         assert sorted(c.renderer.id for c in gp._number(order)) == sorted([
-            "wgpu:vulkan", "wgpu:vulkan#geforce-rtx-4090", "wgpu:vulkan#llvmpipe-llvm-17",
+            "wgpu:vulkan#alpha", "wgpu:vulkan#geforce-rtx-4090", "wgpu:vulkan#llvmpipe-llvm-17",
             "wgpu:vulkan#llvmpipe-llvm-17-2"])
     found = [c.renderer for c in gp._number(a)]
     with pytest.raises(BackendUnavailable):
@@ -416,8 +422,8 @@ def test_status_json_with_the_feature_off_is_still_json(monkeypatch, tmp_path, c
     assert main(["gpu", "status", "--json"]) == 1
     got = capsys.readouterr()
     report = json.loads(got.out)
-    assert report == {"ok": False, "renderers": [], "auto": "", "hint": report["hint"]}  # the success report's shape
-    assert "MANIMVOX_EXPERIMENTAL=gpu" in report["hint"] and got.err == ""  # JSON only, so 2>&1 | jq parses
+    assert set(report) == {"ok", "renderers", "auto", "hint", "error"}  # one shape, the probe's report
+    assert report["ok"] is False and "MANIMVOX_EXPERIMENTAL=gpu" in report["error"] and got.err == ""
 
 
 def test_a_failure_that_is_not_the_renderers_is_shown_as_itself_and_the_next_one_draws(machine, tmp_path):
@@ -561,7 +567,14 @@ def test_chromium_waits_for_wgpu_whatever_order_backends_are_given_in(machine):
     assert ("open", "chromium") not in Fake.log and any(r.reason == gp.NOT_TRIED for r in found)
 
 
-def test_chromium_finds_wgsl_anywhere_in_the_page_error(monkeypatch):
+@pytest.mark.parametrize("message,kind", [
+    ("Page.evaluate: Error: WGSL: 2:7 unresolved identifier 'nope'", FrameRejected),
+    ("Error: WGSL: 2:7 unresolved identifier 'nope'", FrameRejected),
+    ("Page.evaluate: Error: GPU process crashed\nlog: compiling WGSL: shader 3", BackendUnavailable),
+    ("Target closed; last log line WGSL: ok", BackendUnavailable)])
+def test_chromium_counts_only_its_own_wgsl_error_as_the_shaders(monkeypatch, message, kind):
+    """The marker must open the page's thrown message (behind playwright's prefixes); WGSL mentioned in a log or a
+    later line is no shader fault."""
     pytest.importorskip("playwright")
     from playwright.sync_api import Error as PageError
 
@@ -571,9 +584,10 @@ def test_chromium_finds_wgsl_anywhere_in_the_page_error(monkeypatch):
 
     class Page:
         def evaluate(self, js, job):
-            raise PageError("Page.evaluate: Error\n    at line 3\nWGSL: 2:7 unresolved identifier 'nope'")
+            raise PageError(message)
 
     be = ChromiumBackend()
     be._page = Page()
-    with pytest.raises(FrameRejected):
+    with pytest.raises(BackendUnavailable) as e:
         be.render([gp.GpuLayer(gp.TEST_SHADER)], ThemeUniform.from_theme(Theme.from_dict({})), (4, 4))
+    assert type(e.value) is kind

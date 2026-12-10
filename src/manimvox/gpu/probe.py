@@ -9,9 +9,10 @@ opens the renderer a name asks for and keeps it open for the render:
 
 - `auto`: wgpu on a GPU (discrete, then integrated, then virtual; for one device, Metal, D3D12 or Vulkan before
   OpenGL), then wgpu on the CPU, then Chromium;
-- `wgpu`: the best wgpu adapter, falling back to the next; `wgpu:<api>` (wgpu:vulkan, wgpu:metal, wgpu:d3d12,
-  wgpu:gl): one adapter, never another. When several adapters share an API, the best keeps `wgpu:<api>` and each
-  other one is `wgpu:<api>#<device>`, named after its device;
+- `wgpu`: the best wgpu adapter, falling back to the next;
+- `wgpu:<api>#<device>` (as `gpu status` lists them, such as wgpu:metal#apple-m1): that device, never another;
+- `wgpu:<api>` (wgpu:vulkan, wgpu:metal, wgpu:d3d12, wgpu:gl): a shortcut for the best adapter of that API now,
+  and only it (adding a better one changes which; name the device to pin it);
 - `chromium`: headless Chromium.
 
 Nothing here imports `wgpu` or `playwright` until a renderer is probed or selected.
@@ -95,23 +96,18 @@ def _slug(name: str) -> str:
 
 
 def _number(found: list[_Candidate]) -> list[_Candidate]:
-    """Give adapters that share an API distinct ids: the best keeps `wgpu:<api>`, each other one is named after its
-    device, `wgpu:<api>#<device>` (`wgpu:vulkan#llvmpipe-lavapipe`; `-2`, `-3` only for identical devices). A name
-    stays with its device whatever else is attached, and a device that is renamed or gone makes its id fail, never
-    pick another adapter."""
-    seen: dict[str, int] = {}
+    """Give every wgpu adapter an id named after its device, `wgpu:<api>#<device>` (`wgpu:metal#apple-m1`,
+    `wgpu:vulkan#llvmpipe-llvm-17`; `-2`, `-3` only for identical devices). An id stays with its device whatever else
+    is attached, and a device that is renamed or gone makes its id fail, never pick another adapter. The bare
+    `wgpu:<api>` is a shortcut for whichever adapter of that API is best now (see `_alias`)."""
     taken: set[str] = set()
     out = []
     for c in sorted(found, key=lambda c: (_rank(c.renderer), c.renderer.adapter)):
-        base = c.renderer.id
-        seen[base] = seen.get(base, 0) + 1
-        if seen[base] == 1:
-            out.append(c)
-            continue
-        rid, n = f"{base}#{_slug(c.renderer.adapter)}", 1
+        base = f"{c.renderer.id.split('#')[0]}#{_slug(c.renderer.adapter)}"
+        rid, n = base, 1
         while rid in taken:
             n += 1
-            rid = f"{base}#{_slug(c.renderer.adapter)}-{n}"
+            rid = f"{base}-{n}"
         taken.add(rid)
         out.append(_Candidate(replace(c.renderer, id=rid), c.make))
     return out
@@ -200,16 +196,29 @@ def _wanted(spec: str) -> Callable[[Renderer], bool]:
     if spec in BACKENDS:
         return lambda r: r.backend == spec
     if spec.startswith("wgpu:") and spec != "wgpu:":
-        return lambda r: r.id == spec  # one adapter exactly: asking for it never runs on another
+        if "#" in spec:
+            return lambda r: r.id == spec  # one device exactly: asking for it never runs on another
+        return lambda r: r.id.split("#")[0] == spec  # an API: narrowed to its best adapter by _alias
     raise ValueError(f"unknown renderer {spec!r}: use auto, wgpu, wgpu:<api> (wgpu:vulkan, wgpu:metal, wgpu:d3d12, "
                      "wgpu:gl) or chromium")
+
+
+def _alias(spec: str) -> bool:
+    """`wgpu:<api>` without a device: the best adapter of that API, and only that one (no fall-back to the next)."""
+    return spec.startswith("wgpu:") and "#" not in spec
 
 
 def choose(renderers: list[Renderer], spec: str = AUTO) -> Renderer:
     """The renderer `spec` picks from probed `renderers` (see the module docstring for the order)."""
     spec = (spec or AUTO).strip().lower()
     want = _wanted(spec)
-    pool = sorted((r for r in renderers if r.usable and want(r)), key=_rank)
+    if _alias(spec):  # the best of that API, usable or not: a shortcut never falls back to another adapter
+        best = sorted((r for r in renderers if want(r)), key=lambda r: (_rank(r), r.id))[:1]
+        if best and best[0].usable:
+            return best[0]
+        pool = []
+    else:
+        pool = sorted((r for r in renderers if r.usable and want(r)), key=_rank)
     if pool:
         return pool[0]
     # a backend that is missing altogether is listed under its plain name (wgpu, chromium): its reason belongs to
@@ -243,7 +252,8 @@ def _opened(spec: str, want: Callable[[Renderer], bool], tried: list[Renderer]) 
             continue
         candidates, missing = FINDERS[name]()
         tried += missing
-        for c in sorted((c for c in candidates if want(c.renderer)), key=lambda c: _rank(c.renderer)):
+        chosen = sorted((c for c in candidates if want(c.renderer)), key=lambda c: (_rank(c.renderer), c.renderer.id))
+        for c in chosen[:1] if _alias(spec) else chosen:  # a shortcut is its best adapter only
             r, be = _try(c)
             if be is None:
                 tried.append(r)

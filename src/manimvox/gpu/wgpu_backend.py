@@ -1,6 +1,8 @@
 """Native backend: wgpu-py, on whatever adapter wgpu finds (a GPU, or Mesa llvmpipe/lavapipe on a CPU-only box)."""
 from __future__ import annotations
 
+import contextlib
+
 from .backend import BackendUnavailable, FrameRejected, GpuLayer, Pass, prepare
 from .theme import ThemeUniform
 
@@ -125,5 +127,6 @@ class WgpuBackend:
         except w.GPUError as e:  # after the shader compiled: a pipeline, a limit, memory or a lost device
             raise BackendUnavailable(f"wgpu failed: {type(e).__name__}: {e}") from e
         finally:
-            for obj in made:
-                obj.destroy()
+            for obj in made:  # on a lost device destroy() may raise too; it must not hide why the render failed
+                with contextlib.suppress(Exception):
+                    obj.destroy()

@@ -698,6 +698,7 @@ class GpuStatusResult:
     renderers: list[RendererInfo]  # usable ones first, in the order auto tries them
     auto: str  # the renderer auto picks, "" when none works
     hint: str  # what to do when none works
+    error: str = ""  # the probe did not run (the gpu feature is off, or the project cannot be read); "" when it ran
 
 
 @_tool

@@ -234,7 +234,7 @@ def _cmd_gpu(args) -> int:
         if args.json:  # the report's own shape, and nothing else, so `2>&1 | jq` still parses
             from .tools import GpuStatusResult
 
-            print(json.dumps(asdict(GpuStatusResult(False, [], "", str(e))), indent=2))
+            print(json.dumps(asdict(GpuStatusResult(False, [], "", "", error=str(e))), indent=2))
         else:
             print(f"error: {e}", file=sys.stderr)
         return 1

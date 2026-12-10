@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import os
+import re
 
 from .backend import BackendUnavailable, FrameRejected, GpuLayer, Pass, prepare
 from .theme import ThemeUniform
@@ -27,6 +28,9 @@ def sandboxed() -> bool:
     return not root and os.environ.get("MANIMVOX_CHROMIUM_NO_SANDBOX") != "1"
 
 PAGE = "<!doctype html><title>manimvox gpu</title>"
+# a WGSL compile error as the page throws it: "WGSL: ..." at the start of the message, behind nothing but playwright's
+# own "Page.evaluate: Error: " prefixes, so a log or stack line that mentions WGSL elsewhere never counts
+_WGSL = re.compile(r"^(?:[\w.]+: )*WGSL: ")
 # WebGPU needs a secure context; about:blank is not one, so the page is served from a routed https URL, no network.
 URL = "https://manimvox.invalid/"
 
@@ -177,7 +181,7 @@ class ChromiumBackend:
             return base64.b64decode(self._page.evaluate(JS, job))
         except PageError as e:
             first = str(e).splitlines()[0] if str(e) else repr(e)
-            if "WGSL: " in str(e):  # thrown above from the module's compilation messages, wherever the line lands
+            if _WGSL.match(first):  # the page's own `throw new Error('WGSL: ...')`, after playwright's prefixes only
                 raise FrameRejected(f"chromium rejected the shader: {first}") from e
             raise BackendUnavailable(f"chromium failed: {first}") from e  # a crashed browser, a closed page
 
