@@ -500,7 +500,7 @@ def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch
             return real(path, flags, *a)
         raise PermissionError(13, "Permission denied", str(path))
 
-    monkeypatch.setattr(ex.os, "name", "nt")  # the Windows path, run on every platform's CI
+    monkeypatch.setattr(ex, "_on_windows", lambda: True)  # the Windows path, run on every platform's CI
     monkeypatch.setattr(ex.os, "open", busy_twice)
     with ex._locked(tmp_path / "series.json"):
         assert len(calls) == 3  # waited for the lock, as for one that is held
@@ -526,7 +526,7 @@ def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch
             ex._locked(tmp_path / "x.json"):
         pass
     assert time.monotonic() - t0 < 1
-    monkeypatch.setattr(ex.os, "name", "posix")
+    monkeypatch.setattr(ex, "_on_windows", lambda: False)
     monkeypatch.setattr(ex, "_writable", lambda folder: pytest.fail("not asked outside Windows"))
     with pytest.raises(ValueError, match="cannot create the lock"), ex._locked(tmp_path / "x.json"):
         pass

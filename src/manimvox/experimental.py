@@ -118,6 +118,11 @@ def _set(f: Path, name: str, on: bool) -> list[str]:
     return names
 
 
+def _on_windows() -> bool:
+    """A seam for tests: faking Windows by setting os.name would make every new Path a WindowsPath on Python 3.11."""
+    return os.name == "nt"
+
+
 def _writable(folder: Path) -> bool:
     """Whether a new file can be made in `folder` (made and removed at once)."""
     try:
@@ -149,7 +154,7 @@ def _locked(path: Path, wait: float = 10.0):
             # does exist (left read-only by a crash), a folder that refuses files, or any other system: real, at once.
             left = os.path.exists(lock)
             busy = False
-            if os.name == "nt" and not left:
+            if _on_windows() and not left:
                 if asked is None or time.monotonic() - asked > 1.0:  # its permissions may change while we wait
                     writable, asked = _writable(lock.parent), time.monotonic()
                 busy = writable
