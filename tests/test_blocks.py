@@ -894,6 +894,9 @@ def test_gpu_preview_check_names_a_missing_preview_and_write_errors_go_on(tmp_pa
         raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr("shutil.copyfile", refuse)
+    real_unlink = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: refuse() if self.suffix == ".part"
+                        else real_unlink(self, missing_ok=missing_ok))  # the cleanup is refused too
     assert _main(["preview", "--write", "nebula-bg", "--root", str(reg)]) == 1  # no traceback
     assert "nebula-bg: error (cannot write" in capsys.readouterr().out
 

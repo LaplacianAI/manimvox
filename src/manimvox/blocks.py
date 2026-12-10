@@ -6,6 +6,7 @@ preview.png; `--check` compares instead (see skills/manimvox-blocks/references/w
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -321,7 +322,8 @@ def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
             print(f"{b.name}: error (cannot write {png}: {e.strerror or e})")
             return 1
         finally:
-            part.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # cleanup must not turn this block's error into a stopped run
+                part.unlink(missing_ok=True)
         print(f"{b.name}: wrote {png} (adapter {adapter})")
         return 0
     if drawn.fallbacks:  # whatever it looks like, only a renderer after one that rejected the shader drew it
