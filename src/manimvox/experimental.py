@@ -118,19 +118,50 @@ def _set(f: Path, name: str, on: bool) -> list[str]:
     return names
 
 
+def _on_windows() -> bool:
+    """A seam for tests: faking Windows by setting os.name would make every new Path a WindowsPath on Python 3.11."""
+    return os.name == "nt"
+
+
+def _writable(folder: Path) -> bool:
+    """Whether a new file can be made in `folder` (made and removed at once)."""
+    try:
+        fd, name = tempfile.mkstemp(prefix=".manimvox-", dir=folder)
+    except OSError:
+        return False
+    os.close(fd)
+    Path(name).unlink(missing_ok=True)
+    return True
+
+
 @contextlib.contextmanager
 def _locked(path: Path, wait: float = 10.0):
     """Hold `path`.lock while reading and rewriting `path`, so two changes at once cannot lose one."""
     lock = path.with_name(path.name + ".lock")
-    deadline = time.monotonic() + wait
+    start = time.monotonic()
+    writable, asked = False, None  # whether the folder takes files, asked at most once a second
     while True:
         try:
             os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             break
         except FileExistsError:
-            if time.monotonic() > deadline:
+            if time.monotonic() - start > wait:
                 raise ValueError(f"{lock} is held by another change; if none is running, delete it") from None
-            time.sleep(0.05)
+        except PermissionError as e:
+            # Windows refuses to create a file that is still being deleted (by the last change, an antivirus or an
+            # indexer, for however long it holds it); such a file cannot even be looked at, so it does not "exist".
+            # Then, if another file can be made beside it, the lock is busy and is waited for like one. A lock that
+            # does exist (left read-only by a crash), a folder that refuses files, or any other system: real, at once.
+            left = os.path.exists(lock)
+            busy = False
+            if _on_windows() and not left:
+                if asked is None or time.monotonic() - asked > 1.0:  # its permissions may change while we wait
+                    writable, asked = _writable(lock.parent), time.monotonic()
+                busy = writable
+            if not busy or time.monotonic() - start > wait:
+                hint = "; it is left over from a change that stopped: if none is running, delete it" if left else ""
+                raise ValueError(f"cannot create the lock {lock}: {e.strerror or e}{hint}") from e
+        time.sleep(0.05)
     try:
         yield
     finally:

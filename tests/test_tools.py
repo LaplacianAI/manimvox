@@ -166,7 +166,7 @@ def test_every_command_has_a_tool_or_is_shell_only():
 
     names = {f.__name__ for f in tools.TOOLS}
     assert set(build_parser()._sub.choices) == set(tools.COMMANDS) | tools.SHELL_ONLY
-    assert set(tools.COMMANDS.values()) <= names and len(names) == len(tools.TOOLS) == 24
+    assert set(tools.COMMANDS.values()) <= names and len(names) == len(tools.TOOLS) == 25
 
 
 def test_list_blocks(monkeypatch):
@@ -475,3 +475,58 @@ def test_experimental_command_lists_and_toggles(project, monkeypatch, capsys):
     assert "needs a feature name" in capsys.readouterr().err
     assert main(["experimental", "off", "gpu"]) == 0
     assert "gpu      off" in capsys.readouterr().out
+
+
+def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch):
+    """On Windows, creating a file that is still being deleted raises PermissionError for as long as something holds
+    it. While another file can be made beside it, that is a busy lock and is waited for like one; when nothing can
+    be made there, or on any other system, the refusal is real and is reported at once, with the system's reason."""
+    import time
+
+    from manimvox import experimental as ex
+
+    real, calls = ex.os.open, []
+
+    def busy_twice(path, flags, *a):
+        if not str(path).endswith(".lock"):
+            return real(path, flags, *a)  # the file _writable makes beside it
+        calls.append(path)
+        if len(calls) <= 2:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, flags, *a)
+
+    def denied(path, flags, *a):
+        if not str(path).endswith(".lock"):
+            return real(path, flags, *a)
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(ex, "_on_windows", lambda: True)  # the Windows path, run on every platform's CI
+    monkeypatch.setattr(ex.os, "open", busy_twice)
+    with ex._locked(tmp_path / "series.json"):
+        assert len(calls) == 3  # waited for the lock, as for one that is held
+
+    monkeypatch.setattr(ex.os, "open", denied)
+    asked = []
+    monkeypatch.setattr(ex, "_writable", lambda folder: asked.append(folder) or True)  # stays busy: full wait
+    t0 = time.monotonic()
+    with pytest.raises(ValueError, match="cannot create the lock") as e, ex._locked(tmp_path / "x.json", wait=0.3):
+        pass
+    assert time.monotonic() - t0 >= 0.3 and isinstance(e.value.__cause__, PermissionError)
+    assert len(asked) == 1  # within a second the folder is asked once, not on every 50 ms poll
+
+    (tmp_path / "left.json.lock").write_text("")  # left by a crash (read-only, so creating it is refused): at once
+    t0 = time.monotonic()
+    with pytest.raises(ValueError, match="left over from a change that stopped"), ex._locked(tmp_path / "left.json"):
+        pass
+    assert time.monotonic() - t0 < 1
+
+    monkeypatch.setattr(ex, "_writable", lambda folder: False)  # nothing can be made there: at once
+    t0 = time.monotonic()
+    with pytest.raises(ValueError, match="cannot create the lock .*Permission denied"), \
+            ex._locked(tmp_path / "x.json"):
+        pass
+    assert time.monotonic() - t0 < 1
+    monkeypatch.setattr(ex, "_on_windows", lambda: False)
+    monkeypatch.setattr(ex, "_writable", lambda folder: pytest.fail("not asked outside Windows"))
+    with pytest.raises(ValueError, match="cannot create the lock"), ex._locked(tmp_path / "x.json"):
+        pass

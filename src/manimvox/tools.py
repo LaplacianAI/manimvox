@@ -678,6 +678,62 @@ def experimental(project: str | None = None) -> ExperimentalResult:
     return ExperimentalResult(True, features, sorted(listed - set(FEATURES)))
 
 
+@dataclass(frozen=True)
+class RendererInfo:
+    id: str  # what --renderer takes: wgpu:metal, wgpu:vulkan, wgpu:d3d12, wgpu:gl, chromium
+    backend: str  # wgpu or chromium
+    api: str  # Vulkan, Metal, D3D12, OpenGL, WebGPU
+    adapter: str  # the device's name
+    device: str  # discrete, integrated, virtual, cpu or unknown
+    hardware: bool  # a real GPU, discrete or integrated (not a virtual GPU, not a CPU driver)
+    usable: bool  # it drew a test frame
+    reason: str  # why it is not usable
+    test_ms: float | None  # how long opening it and drawing the test frame took
+    tried: bool  # False when it was skipped (Chromium while wgpu works): usable then says nothing; all_renderers=true
+
+
+@dataclass(frozen=True)
+class GpuStatusResult:
+    ok: bool  # at least one renderer works
+    renderers: list[RendererInfo]  # usable ones first, in the order auto tries them
+    auto: str  # the renderer auto picks, "" when none works
+    hint: str  # what to do when none works
+    error: str = ""  # the probe did not run (the gpu feature is off, or the project cannot be read); "" when it ran
+
+
+@_tool
+def gpu_status(project: str | None = None, all_renderers: bool = False) -> GpuStatusResult:
+    """EXPERIMENTAL: which GPU renderers work on this machine, and which one `auto` picks. Each renderer (wgpu on one
+    adapter through Vulkan, Metal, D3D12 or OpenGL, on a GPU or a CPU driver; or headless Chromium) draws a small test
+    frame first, so `usable` means it really drew. Call it before rendering a GPU block. Block previews and every
+    other render use auto (a GPU first, then a CPU driver, then Chromium); only `python -m manimvox.gpu.spike
+    --block` takes an `id` as --renderer, to draw on one renderer exactly. Needs the experimental
+    feature "gpu" (see the experimental tool) and the gpu extra. Opening each renderer takes a second or two.
+
+    Args:
+        project: The project folder, or any folder inside it, whose series.json may turn the "gpu" feature on;
+            leave out to go by MANIMVOX_EXPERIMENTAL alone.
+        all_renderers: True also starts Chromium when a wgpu renderer already works (slower); by default it is
+            listed as not tried, since auto reaches it only if every wgpu renderer fails.
+    """
+    from dataclasses import asdict
+
+    from .experimental import project_of, require
+    from .gpu.backend import BackendUnavailable
+    from .gpu.probe import choose, probe
+
+    require("gpu", project_of(project))
+    found = probe(everything=all_renderers)
+    try:
+        auto = choose(found).id
+    except BackendUnavailable:
+        auto = ""
+    hint = "" if auto else ("no renderer works here: install the extra (pip install 'manimvox[gpu]'), then a GPU "
+                            "driver, a CPU driver such as Mesa llvmpipe for wgpu, or Chromium "
+                            "(playwright install chromium); each renderer's reason says what it lacks")
+    return GpuStatusResult(bool(auto), [RendererInfo(**asdict(r)) for r in found], auto, hint)
+
+
 @_tool
 def doctor() -> DoctorResult:
     """Check Python, cairo, Pango and its fonts, Manim, the chart extras and every voice engine; a FAIL row names its fix."""
@@ -1127,9 +1183,10 @@ def export_edit(project: str, name: str, voice: str | None = None, allow_downloa
 
 TOOLS = (new_project, brief_questions, write_brief, draft, render, check, contact_sheet, voices, prepare_voice,
          list_blocks, add_block, join, index, package, doctor, fetch_asset, list_assets, probe_media, new_edit,
-         render_edit, transcribe_media, sync_media, export_edit, experimental)
-# the tool for each command a skill may name; `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
+         render_edit, transcribe_media, sync_media, export_edit, experimental, gpu_status)
+# the tool for each command a skill may name; `gpu status` is gpu_status and `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
 COMMANDS = {"new": "new_project", "brief": "write_brief", "draft": "draft", "render": "render", "check": "check", "sheets": "contact_sheet", "voices": "voices",
             "add": "add_block", "join": "join", "index": "index", "package": "package", "doctor": "doctor",
-            "assets": "fetch_asset", "edit": "render_edit", "experimental": "experimental"}
+            "assets": "fetch_asset", "edit": "render_edit", "experimental": "experimental",
+            "gpu": "gpu_status"}
 SHELL_ONLY = frozenset({"skills", "blocks"})  # skills installs into coding agents; blocks check runs a folder's code: neither is an agent tool

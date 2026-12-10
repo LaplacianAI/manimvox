@@ -763,7 +763,7 @@ def test_gpu_preview_compares_with_the_tolerance(tmp_path, monkeypatch, capsys):
 
     def draw(name, out, size, root):
         Image.new("RGBA", size, colour[0]).save(out)
-        return "fake"
+        return spike.Drawn("fake", "wgpu:x")
 
     monkeypatch.setattr(spike, "render_block", draw)
     assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 0
@@ -823,3 +823,135 @@ def test_docs_command_runs_without_pillow(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "PIL", None)  # the docs workflow has only the standard library
     assert _main(["docs", "--out", str(tmp_path), "--root", str(REG)]) == 0
     assert (tmp_path / "blocks-gallery.md").is_file()
+
+
+def test_gpu_preview_is_not_written_after_a_fallback(tmp_path, monkeypatch, capsys):
+    """A preview drawn only after a renderer rejected the shader would become the baseline every machine is checked
+    against: --write refuses it, and --check prints each rejection on its own line."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from PIL import Image
+
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+    png = reg / "nebula-bg" / "preview.png"
+    Image.new("RGB", (854, 480), "black").save(png)
+    before = png.read_bytes()
+
+    def draw(name, out, size, root):
+        Image.new("RGBA", size, "black").save(out)
+        return spike.Drawn("SwiftShader", "chromium", ("wgpu:metal failed: nebula-bg: RuntimeError: rejected",))
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    assert _main(["preview", "--write", "nebula-bg", "--root", str(reg)]) == 1
+    out = capsys.readouterr().out
+    assert "nebula-bg: warning: wgpu:metal failed" in out and "not written" in out and png.read_bytes() == before
+    assert not list(png.parent.glob("*.part"))
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1  # CI sees the rejection
+    out = capsys.readouterr().out
+    assert "nebula-bg: warning: wgpu:metal failed" in out and "nebula-bg: FELL BACK" in out
+
+
+def test_a_broken_gpu_block_is_reported_and_the_rest_go_on(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+
+    def bad(*a, **k):
+        raise ValueError("uniform 'amount' must be a number")
+
+    monkeypatch.setattr(spike, "render_block", bad)
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1  # no traceback
+    assert "nebula-bg: error (GPU block, uniform 'amount' must be a number)" in capsys.readouterr().out
+
+
+def test_gpu_preview_check_names_a_missing_preview_and_write_errors_go_on(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from PIL import Image
+
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+    (reg / "nebula-bg" / "preview.png").unlink()
+
+    def draw(name, out, size, root):
+        Image.new("RGBA", size, "black").save(out)
+        return spike.Drawn("M1", "wgpu:metal")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1
+    out = capsys.readouterr().out
+    assert "no preview.png to compare with" in out and "difference" not in out
+
+    def refuse(*a, **k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("shutil.copyfile", refuse)
+    real_unlink = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: refuse() if self.suffix == ".part"
+                        else real_unlink(self, missing_ok=missing_ok))  # the cleanup is refused too
+    assert _main(["preview", "--write", "nebula-bg", "--root", str(reg)]) == 1  # no traceback
+    assert "nebula-bg: error (cannot write" in capsys.readouterr().out
+
+
+def test_gpu_preview_check_fails_a_block_every_renderer_refuses(tmp_path, monkeypatch, capsys):
+    """A shader no renderer accepts is the block's fault: --check fails, it never says skipped."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+
+    def refused(*a, **k):
+        raise spike.BlockRejected("nebula-bg: every renderer that works here refused the block")
+
+    monkeypatch.setattr(spike, "render_block", refused)
+    for mode in ("--check", "--write"):
+        assert _main(["preview", mode, "nebula-bg", "--root", str(reg)]) == 1
+        out = capsys.readouterr().out
+        assert "nebula-bg: error (GPU block, nebula-bg: every renderer" in out and "skipped" not in out
+
+
+def test_gpu_preview_check_fails_a_block_a_renderer_reached_but_none_drew(tmp_path, monkeypatch, capsys):
+    """A renderer that drew the test frame and then broke on the block (a lost device) is not "no GPU here"."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+
+    def broke(*a, **k):
+        raise spike.BlockFailed("nebula-bg: failed on every renderer that reached it: wgpu:metal: device lost")
+
+    monkeypatch.setattr(spike, "render_block", broke)
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1
+    assert "nebula-bg: error (GPU block" in capsys.readouterr().out
+
+
+def test_gpu_preview_check_reports_an_unreadable_preview_and_goes_on(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    from PIL import Image
+
+    from manimvox.blocks import _main
+    from manimvox.gpu import spike
+
+    reg = tmp_path / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "nebula-bg")
+    (reg / "nebula-bg" / "preview.png").write_bytes(b"")  # truncated by a crash or a bad merge
+
+    def draw(name, out, size, root):
+        Image.new("RGBA", size, "black").save(out)
+        return spike.Drawn("M1", "wgpu:metal")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    assert _main(["preview", "--check", "nebula-bg", "--root", str(reg)]) == 1  # no traceback
+    assert "nebula-bg: error (cannot read" in capsys.readouterr().out

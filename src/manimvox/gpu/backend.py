@@ -13,6 +13,11 @@ from typing import Protocol
 from .header import build_shader, pack_frame, pack_params
 from .theme import ThemeUniform, stage_rect
 
+# WebGPU's default maxTextureDimension2D: every adapter must take at least this, so a frame of this size draws the
+# same everywhere. manimvox renders at 1080p (4K at most), well inside it; a larger frame would depend on one
+# adapter's higher limit, so it is refused rather than drawn on some machines and not others.
+MAX_SIDE = 8192
+
 
 @dataclass(frozen=True)
 class GpuLayer:
@@ -37,7 +42,13 @@ class Pass:
 
 
 class BackendUnavailable(RuntimeError):
-    """The backend cannot run here (no adapter, package or browser); the message says why."""
+    """The backend cannot run here (no adapter, package or browser), or broke while rendering; the message says why."""
+
+
+class FrameRejected(BackendUnavailable):
+    """The block's WGSL did not compile. Told by where it failed, not by its message: wgpu's shader-module creation,
+    or Chromium's compilation messages. Anything later (a pipeline, a limit of one adapter, a crash) is a plain
+    BackendUnavailable, since there the machine may be at fault."""
 
 
 class Backend(Protocol):
@@ -62,6 +73,11 @@ def check_manim(manim: bytes | None, size: tuple[int, int]) -> None:
 def prepare(layers: list[GpuLayer], theme: ThemeUniform, size: tuple[int, int], time: float, dt: float,
             manim: bytes | None) -> list[Pass]:
     """One `Pass` per layer. The first pass has an input texture only when a Manim frame is given."""
+    if len(size) != 2 or min(size) < 1:
+        raise ValueError(f"a frame needs a width and height of at least 1, not {size}")
+    if max(size) > MAX_SIDE:
+        raise ValueError(f"a frame is at most {MAX_SIDE} pixels a side, the size every WebGPU adapter supports, "
+                         f"not {size[0]}x{size[1]}")
     check_manim(manim, size)
     if not layers:
         raise ValueError("no layers to render")

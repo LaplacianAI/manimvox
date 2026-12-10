@@ -6,6 +6,7 @@ preview.png; `--check` compares instead (see skills/manimvox-blocks/references/w
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -275,30 +276,68 @@ def write_docs(docs: Path, root: Path | None = None) -> list[Block]:
 
 
 def _gpu_preview(b: Block, write: bool, tmp: Path) -> int:
-    """Write or compare a GPU block's preview, drawn on the first GPU backend that opens; returns 1 on a problem.
-    With no backend, or the experimental feature "gpu" off, --write fails and --check says it skipped, never that
-    the preview matches."""
+    """Write or compare a GPU block's preview, drawn on the renderer `auto` picks (`manimvox.gpu.probe`: a GPU, then a
+    CPU driver, then Chromium); returns 1 on a problem. The adapter may differ between the machine that wrote the
+    preview and the one checking it; that stays well inside PREVIEW_TOLERANCE (wgpu on llvmpipe and Chromium on
+    SwiftShader differ by at most 1/255 a channel, and Metal matched a committed preview exactly), and the report
+    names the renderer used. A preview drawn only after a renderer rejected the shader is not written (--write fails,
+    naming why), and --check prints each rejection on its own line and fails (FELL BACK); a missing preview.png is
+    named as missing. With no renderer, or the experimental feature "gpu" off, --write fails and --check says it
+    skipped, never that the preview matches."""
+    import shutil
+
     from PIL import Image
 
     from .experimental import ExperimentalOff, here, require
     from .gpu.backend import BackendUnavailable
-    from .gpu.spike import render_block
+    from .gpu.spike import BlockFailed, render_block
 
     png = b.path / "preview.png"
-    out = png if write else tmp / f"{b.name}.png"
+    out = tmp / f"{b.name}.png"  # drawn aside first: a preview drawn after a fallback is never written
     try:
         require("gpu", here())
-        adapter = render_block(b.name, out, size=PREVIEW_SIZE, root=b.path.parent)
+        drawn = render_block(b.name, out, size=PREVIEW_SIZE, root=b.path.parent)
+    except BlockFailed as e:  # a renderer reached the block and none drew it: a failure, never a skip
+        print(f"{b.name}: error (GPU block, {e})")
+        return 1
     except (BackendUnavailable, ExperimentalOff) as e:
         print(f"{b.name}: {'cannot write' if write else 'skipped'} (GPU block, {e})")
         return int(write)
+    except ValueError as e:  # the block itself (a uniform, its shader file): report it and go on to the next block
+        print(f"{b.name}: error (GPU block, {e})")
+        return 1
+    adapter = f"{drawn.adapter} via {drawn.renderer}"
+    for f in drawn.fallbacks:  # each on its own line: a renderer failed on this block (its reason says how)
+        print(f"{b.name}: warning: {f}")
     if write:
+        if drawn.fallbacks:
+            print(f"{b.name}: not written: a renderer failed on this block (above); fix what its reason names (the "
+                  "shader, or this machine), or write the preview where the first renderer draws it")
+            return 1
+        part = png.with_name(png.name + ".part")  # copied beside it, then swapped in: never half a baseline
+        try:
+            shutil.copyfile(out, part)
+            os.replace(part, png)
+        except OSError as e:  # a read-only block folder, a full disk: this block fails, the others go on
+            print(f"{b.name}: error (cannot write {png}: {e.strerror or e})")
+            return 1
+        finally:
+            with contextlib.suppress(OSError):  # cleanup must not turn this block's error into a stopped run
+                part.unlink(missing_ok=True)
         print(f"{b.name}: wrote {png} (adapter {adapter})")
         return 0
-    d = 1.0
-    if png.is_file():
+    if drawn.fallbacks:  # whatever it looks like, only a renderer after one that rejected the shader drew it
+        print(f"{b.name}: FELL BACK (adapter {adapter}): a renderer failed on this block (above)")
+        return 1
+    if not png.is_file():
+        print(f"{b.name}: no preview.png to compare with; write one with --write (adapter {adapter})")
+        return 1
+    try:
         with Image.open(png) as want, Image.open(out) as got:
             d = difference(got, want)
+    except (OSError, ValueError) as e:  # a truncated or broken preview.png: this block fails, the others go on
+        print(f"{b.name}: error (cannot read {png}: {e})")
+        return 1
     ok = d <= PREVIEW_TOLERANCE
     print(f"{b.name}: {'ok' if ok else 'DIFFERS'} (difference {d:.3f}, adapter {adapter})")
     return int(not ok)

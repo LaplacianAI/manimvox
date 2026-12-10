@@ -282,28 +282,57 @@ class _Fake:
         self.closed = True
 
 
-def test_spike_block_falls_back_to_the_next_backend(monkeypatch, tmp_path, capsys):
+@pytest.fixture
+def renderers(monkeypatch):
+    """The probe's finders replaced: a wgpu adapter that fails or not, and a Chromium that works or not."""
+    from manimvox.gpu import probe as gp
+
+    made = []
+
+    def finder(backend, fails):
+        def find():
+            r = gp.Renderer(f"{backend}:x" if backend == "wgpu" else backend, backend, "", "", "cpu", False, False)
+            be = _Fake(backend, fails)
+            made.append(be)
+            return [gp._Candidate(r, lambda: be)], []
+        return find
+
+    def set_(wgpu=None, chromium=None):
+        monkeypatch.setitem(gp.FINDERS, "wgpu", finder("wgpu", wgpu))
+        monkeypatch.setitem(gp.FINDERS, "chromium", finder("chromium", chromium))
+    set_.made = made
+    return set_
+
+
+def test_spike_block_falls_back_to_the_next_renderer(monkeypatch, tmp_path, capsys, renderers):
     monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
-    made = [_Fake("wgpu", "wgpu found no adapter"), _Fake("chromium")]
-    asked = []
-    monkeypatch.setattr(spike, "make_backends", lambda names=None: asked.append(names) or made)
+    renderers(wgpu="wgpu found no adapter")
     out = tmp_path / "x.png"
     assert spike.main(["--block", "nebula-bg", "--out", str(out), "--size", "32x18"]) == 0
-    assert asked == [None] and all(b.closed for b in made)
-    assert f"wrote {out} (adapter chromium adapter)" in capsys.readouterr().out
+    assert all(b.closed for b in renderers.made)
+    assert f"wrote {out} (drawn on chromium adapter via chromium)" in capsys.readouterr().out
     from PIL import Image
 
     with Image.open(out) as im:
         assert im.size == (32, 18)
 
 
-def test_spike_block_reports_every_backend_when_none_opens(monkeypatch, capsys):
+def test_spike_block_uses_the_renderer_asked_for(monkeypatch, tmp_path, capsys, renderers):
     monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
-    made = [_Fake("wgpu", "wgpu is missing"), _Fake("chromium", "chromium is missing")]
-    monkeypatch.setattr(spike, "make_backends", lambda names=None: made)
+    renderers()
+    out = tmp_path / "x.png"
+    assert spike.main(["--block", "nebula-bg", "--out", str(out), "--size", "8x8", "--renderer", "chromium"]) == 0
+    assert "via chromium" in capsys.readouterr().out
+    assert spike.main(["--block", "nebula-bg", "--out", str(out), "--renderer", "opengl"]) == 1
+    assert "unknown renderer 'opengl'" in capsys.readouterr().err
+
+
+def test_spike_block_reports_every_renderer_when_none_opens(monkeypatch, capsys, renderers):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    renderers(wgpu="wgpu is missing", chromium="chromium is missing")
     assert spike.main(["--block", "nebula-bg", "--out", "x.png"]) == 1
     err = capsys.readouterr().err
-    assert "wgpu: wgpu is missing" in err and "chromium: chromium is missing" in err
+    assert "wgpu:x: wgpu is missing" in err and "chromium: chromium is missing" in err
 
 
 def test_block_layer_refuses_a_shader_outside_the_block(tmp_path):
@@ -326,9 +355,41 @@ def test_spike_refuses_while_the_gpu_feature_is_off(monkeypatch, tmp_path, capsy
     monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     monkeypatch.chdir(tmp_path)  # outside any project
     monkeypatch.setattr(spike, "make_backends", lambda names=None: pytest.fail("no backend may open"))
+    monkeypatch.setattr(spike, "render_block", lambda *a, **k: pytest.fail("no block may render"))  # the --block path
     assert spike.main(["--block", "nebula-bg", "--out", "x.png"]) == 1
     assert "set MANIMVOX_EXPERIMENTAL=gpu" in capsys.readouterr().err
     assert spike.main([]) == 1
+
+
+def test_spike_refuses_a_renderer_without_block(capsys):
+    """--renderer chooses where --block draws; measuring would ignore it, so it is refused and --backend named."""
+    with pytest.raises(SystemExit):
+        spike.main(["--renderer", "wgpu:vulkan"])
+    assert "--backend" in capsys.readouterr().err
+
+
+def test_spike_takes_one_backend_with_block_as_the_renderer(monkeypatch, tmp_path, capsys, renderers):
+    """--backend chromium --block worked before --renderer existed; it still does, and means --renderer chromium."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    renderers()
+    out = tmp_path / "x.png"
+    assert spike.main(["--block", "nebula-bg", "--out", str(out), "--size", "8x8", "--backend", "chromium"]) == 0
+    assert "via chromium" in capsys.readouterr().out
+    for given in ("wgpu", "auto"):  # an explicit --renderer auto counts as given, like any other
+        with pytest.raises(SystemExit):
+            spike.main(["--block", "nebula-bg", "--out", str(out), "--backend", "chromium", "--renderer", given])
+        assert "not both" in capsys.readouterr().err
+
+
+def test_spike_tries_repeated_backends_with_block_in_order(monkeypatch, tmp_path, capsys, renderers):
+    """--backend wgpu --backend chromium --block: wgpu first, then chromium, as before --renderer existed."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    renderers(wgpu="no adapter")
+    out = tmp_path / "x.png"
+    args = ["--block", "nebula-bg", "--out", str(out), "--size", "8x8", "--backend", "wgpu", "--backend", "chromium"]
+    assert spike.main(args) == 0
+    got = capsys.readouterr()
+    assert "via chromium" in got.out and "warning: tried first:" in got.err and "no adapter" in got.err
 
 
 def test_chromium_sandbox_is_on_unless_root_or_opted_out(monkeypatch):
@@ -383,3 +444,61 @@ def test_wgpu_close_destroys_the_device_and_render_then_says_open():
     b.close()
     with pytest.raises(BackendUnavailable, match="open"):
         b.render([GpuLayer(SHADE)], _theme(), SMALL)
+
+
+def test_spike_keeps_earlier_backend_errors_when_a_later_one_raises(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    calls = []
+
+    def draw(name, out, size, time, renderer):
+        calls.append(renderer)
+        if renderer == "wgpu":
+            raise BackendUnavailable("wgpu: shader refused")
+        raise ValueError("bad frame")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    args = ["--block", "nebula-bg", "--out", str(tmp_path / "x.png"), "--backend", "wgpu", "--backend", "chromium"]
+    assert spike.main(args) == 1 and calls == ["wgpu", "chromium"]
+    err = capsys.readouterr().err
+    assert "warning: tried first: --backend wgpu: wgpu: shader refused" in err and "error: bad frame" in err
+
+
+def test_spike_stops_at_a_backend_that_reached_the_block_and_failed(monkeypatch, tmp_path, capsys):
+    """--backend wgpu --backend chromium: when wgpu reached the block and could not draw it, chromium is not
+    tried, so the output never silently comes from the second backend."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    calls = []
+
+    def draw(name, out, size, time, renderer):
+        calls.append(renderer)
+        raise spike.BlockRejected("nebula-bg: every renderer that works here refused the block's shader")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    args = ["--block", "nebula-bg", "--out", str(tmp_path / "x.png"), "--backend", "wgpu", "--backend", "chromium"]
+    assert spike.main(args) == 1 and calls == ["wgpu"]
+    assert "error: --backend wgpu: nebula-bg: every renderer" in capsys.readouterr().err
+
+
+def test_spike_prints_the_fallbacks_of_a_block_it_drew(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.setattr(spike, "render_block", lambda *a, **k: spike.Drawn(
+        "SwiftShader", "chromium", ("wgpu:metal failed: wgpu rejected the shader: bad",)))
+    assert spike.main(["--block", "nebula-bg", "--out", str(tmp_path / "x.png")]) == 0
+    assert "warning: wgpu:metal failed: wgpu rejected the shader" in capsys.readouterr().err
+
+
+def test_spike_goes_on_to_the_next_backend_when_one_broke_on_the_block(monkeypatch, tmp_path, capsys):
+    """A lost device or crashed browser (BlockFailed) is not the shader's fault: the next --backend is tried."""
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    calls = []
+
+    def draw(name, out, size, time, renderer):
+        calls.append(renderer)
+        if renderer == "wgpu":
+            raise spike.BlockFailed("nebula-bg: failed on every renderer that reached it: wgpu:metal: device lost")
+        return spike.Drawn("SwiftShader", "chromium")
+
+    monkeypatch.setattr(spike, "render_block", draw)
+    args = ["--block", "nebula-bg", "--out", str(tmp_path / "x.png"), "--backend", "wgpu", "--backend", "chromium"]
+    assert spike.main(args) == 0 and calls == ["wgpu", "chromium"]
+    assert "warning: tried first: --backend wgpu: nebula-bg: failed" in capsys.readouterr().err

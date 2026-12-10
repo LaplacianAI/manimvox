@@ -222,6 +222,38 @@ def _cmd_experimental(args) -> int:
     return 0
 
 
+def _cmd_gpu(args) -> int:
+    import json
+    from dataclasses import asdict
+
+    from .tools import ToolError, gpu_status
+
+    try:
+        r = gpu_status(str(Path.cwd()), all_renderers=args.all)
+    except ToolError as e:  # the "gpu" feature is off: the message says how to turn it on
+        if args.json:  # the report's own shape, and nothing else, so `2>&1 | jq` still parses
+            from .tools import GpuStatusResult
+
+            print(json.dumps(asdict(GpuStatusResult(False, [], "", "", error=str(e))), indent=2))
+        else:
+            print(f"error: {e}", file=sys.stderr)
+        return 1
+    if args.json:  # the full report, and the same exit code as the text (as blocks check --json does)
+        print(json.dumps(asdict(r), indent=2))
+        return 0 if r.ok else 1
+    width = max((len(x.id) for x in r.renderers), default=0) + 1
+    for x in r.renderers:
+        state = (f"ok, test frame {x.test_ms:.0f} ms" if x.usable
+                 else x.reason if not x.tried else f"unusable: {x.reason}")
+        kind = "GPU" if x.hardware else {"cpu": "CPU", "virtual": "virtual GPU"}.get(x.device, x.device)
+        name = f"{x.adapter} [{kind}]" if x.adapter else ""
+        print(f"{x.id:<{width}} {name:<36} {state}")
+    print(f"auto picks: {r.auto}" if r.ok else "auto picks: none (no renderer works here)")
+    if not r.ok:
+        print(f"error: {r.hint}", file=sys.stderr)
+    return 0 if r.ok else 1
+
+
 def _cmd_assets(args) -> int:
     from . import assets
     from .project import find_project
@@ -550,6 +582,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("action", nargs="?", choices=["on", "off"], help="on or off (leave out to list)")
     s.add_argument("name", nargs="?", help="the feature, such as gpu")
     s.set_defaults(func=_cmd_experimental)
+
+    s = p._sub.add_parser("gpu", help="experimental GPU layers: which renderers work here (needs the gpu feature)")
+    g = s.add_subparsers(dest="gpu_command", required=True)
+    st = g.add_parser("status", help="try every GPU renderer with a test frame and say which one auto picks")
+    st.add_argument("--json", action="store_true",
+                    help="print the report as JSON (exit 1, as without it, when no renderer works or the gpu "
+                         "feature is off)")
+    st.add_argument("--all", action="store_true", help="also start Chromium when a wgpu renderer already works")
+    st.set_defaults(func=_cmd_gpu)
 
     s = p._sub.add_parser("assets", help="fetch a model, scan, dataset or image into research/, with its licence")
     sub = s.add_subparsers(dest="action", metavar="<action>", required=True)
