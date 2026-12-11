@@ -36,12 +36,13 @@ The agent asks before it installs anything, downloads a model, fetches from the 
 - **One episode file in, one finished MP4 out.** It comes with subtitles (`.srt`), and narration and picture stay in step.
 - **Ten voice engines behind one interface.** Kokoro is the default, and it runs offline with no key. Piper, macOS `say`, edge-tts, OpenAI, ElevenLabs, Sarvam AI and Gnani.ai (for Indian languages), and the XTTS-v2 and F5-TTS voice cloners are also supported.
 - **Checks that gate a render:**
-  - text contrast against the background (WCAG 2.1);
-  - text off the safe stage or overlapping;
-  - silent narration lines;
-  - contact sheets for a quick look.
+    - text contrast against the background (WCAG 2.1);
+    - text off the safe stage or overlapping;
+    - silent narration lines;
+    - contact sheets for a quick look.
 
-  Every failed check exits non-zero.
+    Every failed check exits non-zero.
+
 - **3D when depth is the idea:** `Episode3D` adds Manim's tilting, orbiting camera to an episode, with the header and progress bar kept flat on screen.
 - **Screenshots and screen recordings:** for product demos and UI changes. The agent captures with its own browser or computer-use tools; manimvox zooms into a region, spotlights it, adds callouts and an animated cursor, all timed to the narration.
 - **3D models from files:** a glTF (Blender's export), OBJ or STL model drawn by Manim so its camera orbits it and parts can be picked out (the `mesh-model` block), or rendered with real lighting and animations as a clip (`from_model`).
@@ -371,22 +372,23 @@ A runnable script for each framework is in [`examples/agents/`](https://github.c
 An episode is a class that subclasses `Episode` and implements `build()`. `from manimvox.kit import *` brings in Manim plus:
 
 - **Structure:**
-  - `intro(narration)`: title card, which then becomes the persistent header.
-  - `chapter(title, narration)`: chapter card, which also advances the progress bar.
-  - `clear()`: removes everything from the stage.
-  - `outro(recap, narration, next_title=None)`: recap list and a pointer to the next episode.
+    - `intro(narration)`: title card, which then becomes the persistent header.
+    - `chapter(title, narration)`: chapter card, which also advances the progress bar.
+    - `clear()`: removes everything from the stage.
+    - `outro(recap, narration, next_title=None)`: recap list and a pointer to the next episode.
 - **Narration:**
-  - `say(text, *animations)`: plays the animations at the start of the line.
-  - `steps(text, [animations])`: spreads the animations across the line.
-  - `with self.narrate(text):` for full control.
+    - `say(text, *animations)`: plays the animations at the start of the line.
+    - `steps(text, [animations])`: spreads the animations across the line.
+    - `with self.narrate(text):` for full control.
 
-  Pass `tts="..."` when the spoken words should differ from the subtitle.
+    Pass `tts="..."` when the spoken words should differ from the subtitle.
+
 - **Components:**
-  - text: `T` (one line), `P` (wrapped paragraph), `heading`, `note`;
-  - shapes and cards: `box`, `card`, `node`, `chip`, `stat`;
-  - connections: `arrow`, `flow`, `gnode`, `gedge`, `lifeline`, `message`;
-  - content: `bullets`, `table`, `code`;
-  - icons: `icon_*`.
+    - text: `T` (one line), `P` (wrapped paragraph), `heading`, `note`;
+    - shapes and cards: `box`, `card`, `node`, `chip`, `stat`;
+    - connections: `arrow`, `flow`, `gnode`, `gedge`, `lifeline`, `message`;
+    - content: `bullets`, `table`, `code`;
+    - icons: `icon_*`.
 - **3D:** subclass `Episode3D` instead of `Episode` to tilt and turn the camera (`move_camera`, `begin_ambient_camera_rotation`). `pin(*mobs)` keeps a label flat on screen, and `camera_home()` turns back to the flat view. Title, chapter and recap cards are always drawn flat.
 - **Theme colours:** `BG PANEL LINE INK MUTED ACCENT OK WARN ERROR BLUE ORANGE VIOLET PINK TEAL`, plus any colour named in the theme (written in capitals).
 
