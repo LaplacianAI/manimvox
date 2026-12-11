@@ -186,7 +186,8 @@ def test_effects_set_while_post_gpu_is_off_are_named(tmp_path, monkeypatch):
     notes = []
     pr = Project(root=tmp_path, series="x", post=PostOptions(gpu=GpuOptions(False, bloom=0.5, text="soft")))
     runner.render_episode(pr, ep, "draft", None, note=notes.append)
-    assert notes == ['warning: post.gpu sets bloom, text but not "enabled": true, so it changes nothing']
+    assert notes == [('warning: post.gpu sets bloom, text but not "enabled": true, so it changes nothing; '
+                      'set post.gpu.enabled to true to use it')]
 
 
 def test_a_refused_gpu_render_keeps_the_last_good_video(tmp_path, monkeypatch):
@@ -324,3 +325,21 @@ def test_an_effects_only_scene_that_writes_no_timeline_still_renders(tmp_path, m
     ep.path.write_text("from manim import *\n\n\nclass Ep01(Scene):\n    def construct(self):\n        self.wait()\n")
     runner._render(pr, ep, "draft", None, built, True, None, lambda s: None)
     assert built.exists()
+
+
+def test_a_clear_render_clears_to_black_whatever_the_project_asks(tmp_path):
+    # a plain Scene in a project whose manim.cfg sets a background: a pixel nothing draws must still be (0, 0, 0, 0)
+    import subprocess
+
+    import av
+
+    (tmp_path / "manim.cfg").write_text("[CLI]\nbackground_color = #FF0000\n")
+    (tmp_path / "s.py").write_text("from manim import *\n\n\nclass S(Scene):\n    def construct(self):\n"
+                                   "        self.wait(0.1)\n")
+    ep = type("Ep", (), {"stem": "s", "path": tmp_path / "s.py", "cls": "S"})()
+    subprocess.run(runner.manim_command(ep, "draft", tmp_path / "media", transparent=True), cwd=tmp_path, check=True,
+                   capture_output=True)
+    mov = tmp_path / "media" / "videos" / "s" / "480p10" / "s.mov"
+    with av.open(str(mov)) as c:
+        px = next(c.decode(video=0)).to_ndarray(format="rgba")
+    assert px[2, 2].tolist() == [0, 0, 0, 0]

@@ -26,8 +26,8 @@ def manim_command(ep: EpisodeRef, quality: Quality, media_dir: Path, transparent
         # a draft never keeps a cache; a clear (GPU) render must not use one: a cached play advances scene.time by
         # its exact run_time, not the whole frames it adds, so the GPU timeline would drift from the video
         q.append("--disable_caching")
-    if transparent:  # GPU layers go under the picture afterwards: a .mov with alpha
-        q.append("--transparent")
+    if transparent:  # GPU layers and effects go around the picture afterwards: a .mov with alpha, cleared to black
+        q += ["--transparent", "--config_file", str(Path(__file__).parent / "gpu" / "clear.cfg")]
     return [sys.executable, "-m", "manim", "render", *q, "--progress_bar", "none",
             "--media_dir", str(media_dir), "-o", ep.stem, str(ep.path), ep.cls]
 
@@ -80,7 +80,7 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
     opts = project.post.gpu
     if not opts.enabled and (opts.effects or opts.text != "crisp"):
         note("warning: post.gpu sets " + ", ".join([*opts.effects, *(["text"] if opts.text != "crisp" else [])])
-             + " but not \"enabled\": true, so it changes nothing")
+             + " but not \"enabled\": true, so it changes nothing; set post.gpu.enabled to true to use it")
     # an episode with no layers, in a project with no effects, renders as if post.gpu were off
     layers = opts.enabled and _calls_gpu(ep, project.root)
     gpu = layers or (opts.enabled and bool(opts.effects))

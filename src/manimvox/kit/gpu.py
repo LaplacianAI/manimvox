@@ -76,9 +76,10 @@ class GpuEvent(Animation):
         # stamped twice by one play at one time (the same object twice in a group): one event, not a stacked one.
         # The same object in another play, or at another time in this one (Succession(p, p)), records again.
         seen = self.__dict__.setdefault("_recorded", set())
-        if play is not None and (play, start) in seen:
+        key = (play, start, dur)
+        if play is not None and key in seen:
             return
-        seen.add((play, start))
+        seen.add(key)
         # play(rate_func=...) replaces the verb's rate; one the timeline cannot name keeps the verb's own
         rate = next((n for n in RATES if getattr(rate_functions, n) is self.rate_func
                      and (self.verb == "pulse" or n not in RETURNING)), self.rate_name)
