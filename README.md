@@ -436,6 +436,8 @@ Install the `matplotlib` or `plotly` extra for them (see the extras table). Plot
 
 `music` is a file you provide; it loops under the narration and dips by `duck_db` while someone speaks. `captions` is `"srt"` (default) or `"burn"`. `end_card` is up to 4 lines. `manimvox join` then makes one video of the rendered episodes: a title card, then each episode with its own end card.
 
+`"gpu": {"enabled": true, "renderer": "auto"}` (experimental: needs the `gpu` feature and `manimvox[gpu]`) draws an episode's GPU layers under Manim's picture. An episode makes one with `sky = self.gpu("nebula-bg", hue="accent")`, whose `show()`, `hide()`, `pulse()` and `set(...)` are animations on the narration clock. `renderer` is an id from `manimvox gpu status`. With no working renderer a render stops before Manim, unless you pass `--gpu-fallback`, which leaves the layers out; a draft always leaves them out with a warning.
+
 <!-- --8<-- [end:blocks] -->
 
 <!-- --8<-- [start:configuration] -->

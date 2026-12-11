@@ -34,6 +34,8 @@ def _cmd_draft(args) -> int:
         print("manimvox: --every must be greater than 0", file=sys.stderr)
         return 2
     r = draft(str(Path.cwd()), args.episode, args.every)
+    for line in r.notes:
+        print(line, file=sys.stderr)
     print(f"draft: {r.video}")
     print(f"sheets: {', '.join(r.sheets)}")
     for f in r.findings:
@@ -122,7 +124,7 @@ def _cmd_edit(args) -> int:
 def _cmd_render(args) -> int:
     from .tools import _render
 
-    r = _render(str(Path.cwd()), args.episode, args.voice, _confirm(args), print)
+    r = _render(str(Path.cwd()), args.episode, args.voice, _confirm(args), print, args.gpu_fallback)
     print(f"final: {r.video}  (voice {r.voice})")
     print(r.audio)
     return 0 if r.ok else 1
@@ -536,6 +538,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("episode")
     s.add_argument("--voice", default=None, help="engine:voice (overrides series.json)")
     s.add_argument("-y", "--yes", action="store_true", default=argparse.SUPPRESS, help="answer yes to confirmations")
+    s.add_argument("--gpu-fallback", action="store_true",
+                   help="with post.gpu on (experimental), leave the GPU layers out when no GPU renderer works here "
+                        "or the gpu feature is off")
     s.set_defaults(func=_cmd_render)
 
     s = p._sub.add_parser("sheets", help="contact sheets of the finished video (else the last draft)")

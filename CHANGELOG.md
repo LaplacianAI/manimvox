@@ -4,6 +4,10 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **GPU layers in episodes (experimental, `gpu` feature).** With `"post": {"gpu": {"enabled": true}}` in `series.json`, an episode puts a GPU block under its picture: `sky = self.gpu("nebula-bg", hue="accent")`. The handle's `show()`, `hide()`, `pulse()` and `set(**values)` are animations, so they go into `say`, `steps` or `play` and happen on the narration clock. A later event takes over from wherever the last one on the same thing had got to. Manim then renders with a clear background. `draft` and `render` draw each layer at every frame's own time on the renderer `post.gpu.renderer` names (`auto` by default, as `manimvox gpu status` reports), paint the theme's ground under it, and keep Manim's picture and narration on top, unchanged. With no working renderer, `render` stops before Manim, unless `--gpu-fallback` (the `render` tool's `gpu_fallback`) asks for a video without the layers; a draft leaves them out with a warning. Values are checked when the episode runs: an unknown uniform, a number out of range, a colour that is not a theme role, or a verb the block does not offer. The timeline is written to `build/<stem>/gpu.json`. Without a `post.gpu` key nothing changes. Over and post layers, the crisp-text mask, the built-in effects and resumable renders come next. Part of [#77](https://github.com/LaplacianAI/manimvox/issues/77).
+
 ## [0.10.0] - 2026-12-10
 
 ### Security

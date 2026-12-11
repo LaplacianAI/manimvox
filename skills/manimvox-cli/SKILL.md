@@ -43,7 +43,7 @@ Ask the user before installing anything: a system package, manimvox itself, or a
 | `manimvox brief [ANSWERS.json]` | `--schema`, `--force` | `BRIEF.md` from the answers (by question id), the rest left open; `--schema` prints the questions as JSON instead | 1 if `BRIEF.md` already holds answers without `--force` | `write_brief`; the questions are `brief_questions` |
 | `manimvox draft EP` | `--every SECONDS` (default 5, above 0) | `sheets/<stem>/s_NN.png`, `build/<stem>/layout.json` | 1 on layout findings or a Manim error, 2 on a bad `--every` | `draft` |
 | `manimvox sheets EP` | `--every SECONDS` (default 5, above 0) | `sheets/<stem>/s_NN.png` from `out/<stem>.mp4`, else the last draft | 1 if there is no video yet, 2 on a bad `--every` | `contact_sheet` |
-| `manimvox render EP` | `--voice E:V`, `-y` / `--yes` | `out/<stem>.mp4`, `out/<stem>.srt` | 1 on a Manim error, a voice problem or `audio check: FAILED` | `render` |
+| `manimvox render EP` | `--voice E:V`, `-y` / `--yes`, `--gpu-fallback` | `out/<stem>.mp4`, `out/<stem>.srt` | 1 on a Manim error, a voice problem, `audio check: FAILED`, or (with `post.gpu` on) no working GPU renderer without `--gpu-fallback` | `render` (`gpu_fallback`) |
 | `manimvox check brief` | none | nothing | 1 if a question in `BRIEF.md` is still open | `check` |
 | `manimvox check theme` | none | nothing | 1 on any failure | `check` |
 | `manimvox check layout EP` | none | nothing | 1 on findings | `check` |
@@ -80,7 +80,7 @@ Notes:
 
 ## Experimental features
 
-Experimental features are off by default and may change or go away. Today there is one, `gpu`: GPU shader blocks (`nebula-bg`), their previews and `python -m manimvox.gpu.spike`. While it is off, `add --list` and `list_blocks` leave GPU blocks out, and the GPU commands stop with a line saying how to turn it on.
+Experimental features are off by default and may change or go away. Today there is one, `gpu`: GPU shader blocks (`nebula-bg`), their previews, GPU layers in episodes (`post.gpu`) and `python -m manimvox.gpu.spike`. While it is off, `add --list` and `list_blocks` leave GPU blocks out, and the GPU commands stop with a line saying how to turn it on.
 
 - `manimvox experimental` lists each feature, `on` or `off`, and where it is turned on. A name in `series.json` that is no longer a feature is shown as `unknown, ignored`.
 - `manimvox experimental on gpu` and `manimvox experimental off gpu` change the project's `series.json` (`"experimental": ["gpu"]`). `MANIMVOX_EXPERIMENTAL=gpu` (names separated by commas) turns it on for a whole shell or machine instead; the command does not change that variable.
@@ -95,6 +95,10 @@ With `gpu` on, run `manimvox gpu status` (`--json` for the report as data; the `
 - `chromium`: headless Chromium's WebGPU on the CPU (SwiftShader); the slowest, and needs `playwright install chromium`.
 
 Chromium is started only when no wgpu renderer works, since `auto` reaches it only if every wgpu renderer fails (on the test frame or on the block); `--all` (`all_renderers=true` for the tool) tries it anyway. `auto`, the default, takes a GPU first, then a CPU driver, then Chromium, and is the right choice unless the user asks for one or a renderer misbehaves. Each wgpu adapter's id names its device (`wgpu:metal#apple-m1`, `wgpu:vulkan#llvmpipe`) and never runs on another. `wgpu:<api>` is a shortcut for the best adapter of that API right now, with no fall-back; to pin one, use the device id. `wgpu` and `auto` fall back to the next. A virtual GPU is listed as `virtual GPU`, not as a GPU. Block previews and renders always use `auto`; only the spike's `--block` takes an id. To draw a block on one renderer exactly, pass its id as `--renderer` (`python -m manimvox.gpu.spike --block nebula-bg --out f.png --renderer wgpu:vulkan`; also `wgpu` for the best wgpu adapter). When none works, the line under each renderer says what it lacks: the `gpu` extra, a driver, or the Chromium download. Installing any of them needs the user's go-ahead.
+
+### GPU layers in an episode
+
+With `gpu` on and `"post": {"gpu": {"enabled": true}}` in `series.json`, an episode can put a GPU block under its picture: `sky = self.gpu("nebula-bg", hue="accent")` (see the [author guide](../manimvox-core/references/author-guide.md)). Manim then renders with a clear background and `draft` and `render` draw the layers under it on the renderer `post.gpu.renderer` names (`auto` by default), printing `gpu: layers on <id>`. With no working renderer (or the `gpu` feature off), `render` stops before Manim and says so; pass `--gpu-fallback` (`gpu_fallback=true` for the tool) only when the user accepts a video without the layers. A `draft` leaves them out on its own, with a `warning:` line, so drafts never need a GPU.
 
 ## Reading the output
 

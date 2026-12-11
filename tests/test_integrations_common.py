@@ -270,7 +270,7 @@ def test_bound_join_treats_an_empty_output_as_none(project):
 def test_arg_docs_reads_the_args_section():
     summary, docs = common.arg_docs(tools.render)
     assert summary.startswith("Render the final 1080p episode")
-    assert set(docs) == {"project", "episode", "voice", "allow_download", "allow_online"}
+    assert set(docs) == {"project", "episode", "voice", "allow_download", "allow_online", "gpu_fallback"}
     assert docs["allow_download"].startswith("True only when the user has agreed")
 
 

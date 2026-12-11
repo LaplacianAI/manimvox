@@ -101,6 +101,7 @@ class DraftResult:
     sheets: list[str]
     findings: list[str]
     summary: str
+    notes: list[str] = field(default_factory=list)  # such as GPU layers left out of this draft
 
 
 @dataclass(frozen=True)
@@ -152,10 +153,11 @@ def draft(project: str, episode: str, every: float = 5.0) -> DraftResult:
         raise ValueError("every must be greater than 0")
     pr = _open(project)
     ep = pr.episode(episode)
-    mp4 = runner.render_episode(pr, ep, "draft", None)
+    notes: list[str] = []
+    mp4 = runner.render_episode(pr, ep, "draft", None, note=notes.append)
     sheets = contact_sheets(mp4, pr.sheets_dir / ep.stem, every=every)
     found = [str(f) for f in check_layout(load_layout(pr.build_dir / ep.stem / "layout.json"))]
-    return DraftResult(not found, str(mp4), [str(s) for s in sheets], found, _layout_summary(found))
+    return DraftResult(not found, str(mp4), [str(s) for s in sheets], found, _layout_summary(found), notes)
 
 
 @_tool
@@ -298,7 +300,7 @@ def _consent(allow: bool, online: bool = False) -> Callable[[str], bool]:
 
 
 def _render(project: str, episode: str, voice: str | None, confirm: Callable[[str], bool],
-            say: Say | None) -> RenderResult:
+            say: Say | None, gpu_fallback: bool = False) -> RenderResult:
     import shutil
 
     from . import runner
@@ -330,7 +332,7 @@ def _render(project: str, episode: str, voice: str | None, confirm: Callable[[st
         raise PostError(f"post.music: no file at {pr.root / pr.post.music}")  # before a long render, not after
     out.unlink(missing_ok=True)
     srt.unlink(missing_ok=True)
-    built = runner.render_episode(pr, ep, "final", spec)
+    built = runner.render_episode(pr, ep, "final", spec, gpu_fallback=gpu_fallback, note=note)
     pr.out_dir.mkdir(parents=True, exist_ok=True)
     rep = check_audio(built, srt)  # the narration alone: a music bed would hide a silent line
     if pr.post.active and rep.ok:
@@ -352,7 +354,7 @@ def _render(project: str, episode: str, voice: str | None, confirm: Callable[[st
 
 @_tool
 def render(project: str, episode: str, voice: str | None = None, allow_download: bool = False,
-           allow_online: bool = False) -> RenderResult:
+           allow_online: bool = False, gpu_fallback: bool = False) -> RenderResult:
     """Render the final 1080p episode with the voice, apply series.json post, and run the audio check; takes minutes.
 
     Args:
@@ -362,8 +364,10 @@ def render(project: str, episode: str, voice: str | None = None, allow_download:
         allow_download: True only when the user has agreed to download the voice model if it is missing.
         allow_online: True only when the user has agreed that the narration text is sent to an online voice's service
             (openai, elevenlabs, sarvam, gnani, edge); without it an online voice is refused.
+        gpu_fallback: With series.json post.gpu on (experimental), render without the GPU layers when no GPU renderer
+            works here or the experimental feature "gpu" is off, instead of stopping. The notes say so.
     """
-    return _render(project, episode, voice, _consent(allow_download, allow_online), None)
+    return _render(project, episode, voice, _consent(allow_download, allow_online), None, gpu_fallback)
 
 
 @_tool

@@ -1,15 +1,26 @@
-"""series.json → "post": the music bed, captions and end card that `render` adds after Manim."""
+"""series.json → "post": the music bed, captions and end card that `render` adds after Manim, and the GPU layers it
+draws under Manim's picture (experimental)."""
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 from pathlib import Path
 
-KEYS = ("music", "music_db", "duck_db", "captions", "end_card", "card_seconds")
+KEYS = ("music", "music_db", "duck_db", "captions", "end_card", "card_seconds", "gpu")
+GPU_KEYS = ("enabled", "renderer")
 
 
 class PostError(Exception):
     """A post step could not run: a missing or unreadable file, or nothing to work on."""
+
+
+@dataclass(frozen=True)
+class GpuOptions:
+    """post.gpu: draw the episode's GPU layers (`self.gpu(...)`) under Manim's picture. Needs the experimental feature
+    "gpu". `renderer` is a name `manimvox gpu status` lists, or "auto"; it is checked when a render starts."""
+
+    enabled: bool = False
+    renderer: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -20,6 +31,7 @@ class PostOptions:
     captions: str = "srt"  # "srt": ship out/<stem>.srt; "burn": also draw them into the picture
     end_card: tuple[str, ...] = ()
     card_seconds: float = 3.0
+    gpu: GpuOptions = GpuOptions()
 
     @property
     def active(self) -> bool:
@@ -59,6 +71,7 @@ def parse_post(raw: object) -> PostOptions:
             and all(isinstance(s, str) and s.strip() and len(s) <= 80 for s in card)):
         raise ValueError("post.end_card must be a list of up to 4 lines of text, each at most 80 characters")
     return PostOptions(
+        gpu=parse_gpu(raw.get("gpu")),
         music=Path(music) if music else None,
         music_db=_number(raw, "music_db", -16.0, -60, 0),
         duck_db=_number(raw, "duck_db", -12.0, -60, 0),
@@ -66,3 +79,22 @@ def parse_post(raw: object) -> PostOptions:
         end_card=tuple(card),
         card_seconds=_number(raw, "card_seconds", 3.0, 1, 10),
     )
+
+
+def parse_gpu(raw: object) -> GpuOptions:
+    """post.gpu, checked: {"enabled": bool, "renderer": str}. Raises ValueError naming the bad key."""
+    if raw is None:
+        return GpuOptions()
+    if not isinstance(raw, dict):
+        raise ValueError(f"post.gpu must be an object, got {raw!r}")  # noqa: TRY004 - callers catch ValueError
+    unknown = sorted(set(raw) - set(GPU_KEYS))
+    if unknown:
+        raise ValueError(f"post.gpu has unknown key {unknown[0]!r} (known: {', '.join(GPU_KEYS)})")
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError(f"post.gpu.enabled must be true or false, got {enabled!r}")  # noqa: TRY004 - callers catch ValueError
+    renderer = raw.get("renderer", "auto")
+    if not isinstance(renderer, str) or not renderer.strip():
+        raise ValueError(f"post.gpu.renderer must be a renderer name from `manimvox gpu status`, or \"auto\", got "
+                         f"{renderer!r}")
+    return GpuOptions(enabled, renderer.strip())

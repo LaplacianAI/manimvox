@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -94,7 +95,9 @@ class Episode(Scene):
         self._chrome = []
         self._seams = []  # the transition of each chapter, for the layout snapshot
         self._intro_card = None
-        self._ground = ground_mobject()
+        self._gpu_layers = []
+        # With GPU layers the compositor draws the ground under them, and Manim renders with a clear background
+        self._ground = None if os.environ.get("MANIMVOX_GPU") == "1" else ground_mobject()
         if self._ground is not None:
             self.add(self._ground)
             self._pin(self._ground)
@@ -104,9 +107,31 @@ class Episode(Scene):
         self.build()
         self._write_srt()
         self._write_layout()
+        self._write_gpu()
 
     def build(self):
         raise NotImplementedError
+
+    def gpu(self, block, shown=True, seed=1, **values):
+        """A GPU layer under the picture (experimental, feature "gpu"): the GPU block `block` with its uniforms set
+        by `values` (a number, or a theme role name such as "accent"). It is on screen from now when `shown`, else
+        it waits for show(). Returns a handle whose show(), hide(), pulse() and set(**values) are animations:
+        `self.say("...", sky.show())`. Needs series.json "post": {"gpu": {"enabled": true}}."""
+        from .gpu import new_layer
+
+        h = new_layer(self, block, shown=shown, seed=seed, **values)
+        self._gpu_layers.append(h.layer)
+        return h
+
+    def begin_animations(self):
+        # A GPU verb's event is recorded here, once play() has applied its run_time and rate_func, so it gets the
+        # time it really plays for, and its own start inside a LaggedStart or Succession
+        if self._gpu_layers:
+            from .gpu import stamp
+
+            for anim in self.animations:
+                stamp(anim, self.time)
+        super().begin_animations()
 
     # -- narration ---------------------------------------------------------
     @contextmanager
@@ -508,6 +533,15 @@ class Episode(Scene):
                 box = self._screen_box(m)
                 texts.append({"text": label, "box": [round(float(v), 3) for v in box]})
         self._frames.append({"t": round(self.time, 2), "texts": texts})
+
+    def _write_gpu(self):
+        if PROJECT is None or os.environ.get("MANIMVOX_GPU") != "1":
+            return
+        from ..gpu.timeline import dump
+
+        d = PROJECT.build_dir / self._stem()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "gpu.json").write_text(dump(self._gpu_layers), encoding="utf-8")
 
     def _write_layout(self):
         if PROJECT is None:
