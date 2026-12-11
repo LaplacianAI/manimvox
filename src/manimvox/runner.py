@@ -77,9 +77,15 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
         raise RenderError(f"{ep.path} does not exist")
     note = note or (lambda line: print(line, file=sys.stderr))
     opts = project.post.gpu
+    if not opts.enabled and (opts.effects or opts.text != "crisp"):
+        note("warning: post.gpu sets " + ", ".join([*opts.effects, *(["text"] if opts.text != "crisp" else [])])
+             + " but not \"enabled\": true, so it changes nothing")
     # an episode with no layers, in a project with no effects, renders as if post.gpu were off
-    gpu = opts.enabled and (bool(opts.effects) or _calls_gpu(ep, project.root))
+    layers = opts.enabled and _calls_gpu(ep, project.root)
+    gpu = layers or (opts.enabled and bool(opts.effects))
     backend = _gpu_backend(project, quality, gpu_fallback, note) if gpu else None
+    if backend is None and not layers:
+        gpu = False  # effects only, and nothing to draw them on: the plain render, not a clear one to composite
     built = built_path(project, ep, quality)
     built.unlink(missing_ok=True)  # only now: a render refused above keeps the last good video
     try:
@@ -123,8 +129,8 @@ def _local_modules(node: ast.AST, path: Path, root: Path) -> list[Path]:
         names, bases = [a.name for a in node.names], [root, path.parent]
     elif isinstance(node, ast.ImportFrom):
         mod = node.module or ""
-        # `from . import x` names no module of its own, only x: the folder's __init__.py stands for "."
-        names = ([mod] if mod else []) + [f"{mod}.{a.name}".lstrip(".") for a in node.names]
+        # `from . import x` runs the package's __init__.py, then loads x; never a sibling file named after the folder
+        names = ([mod] if mod else ([""] if node.level else [])) + [f"{mod}.{a.name}".lstrip(".") for a in node.names]
         if node.level:
             base = path.parent
             for _ in range(node.level - 1):
@@ -140,8 +146,9 @@ def _local_modules(node: ast.AST, path: Path, root: Path) -> list[Path]:
             stem = base.joinpath(*name.split(".")) if name else base
             if not stem.name:  # a relative import above the filesystem root
                 continue
-            # stem.parent / name.py, not with_suffix: a folder named my.proj must not become my.py
-            for cand in (stem.parent / f"{stem.name}.py", stem / "__init__.py"):
+            # stem.parent / name.py, not with_suffix: a folder named my.proj must not become my.py; "." is only the
+            # package's own __init__.py
+            for cand in ((stem.parent / f"{stem.name}.py",) if name else ()) + (stem / "__init__.py",):
                 cand = cand.resolve()
                 if cand.is_relative_to(root) and cand.is_file():
                     out.append(cand)

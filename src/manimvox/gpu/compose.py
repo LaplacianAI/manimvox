@@ -88,8 +88,9 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
             s = state(lay, t)
             if s.opacity <= 0:
                 continue
-            shader, uniforms, _ = code[lay.block]
-            drawn = backend.render([GpuLayer(shader, "under", uniforms, s.values, lay.seed)], tu, (w, h), time=t, dt=dt)
+            shader, uniforms, where = code[lay.block]
+            # drawn alone (no input frame), so under and over give the same pixels; the stacking order places it
+            drawn = backend.render([GpuLayer(shader, where, uniforms, s.values, lay.seed)], tu, (w, h), time=t, dt=dt)
             px = np.frombuffer(drawn, np.uint8).reshape(h, w, 4).astype(np.float32)
             a = px[..., 3:] * (s.opacity / 255.0)
             img += (np.minimum(px[..., :3] * s.gain, 255.0) - img) * a

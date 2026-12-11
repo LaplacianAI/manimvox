@@ -133,7 +133,7 @@ class Episode(Scene):
             from .gpu import stamp
 
             for anim in self.animations:
-                stamp(anim, self.time)
+                stamp(anim, self.time, play=getattr(self.renderer, "num_plays", None))
         super().begin_animations()
 
     # -- narration ---------------------------------------------------------

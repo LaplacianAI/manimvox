@@ -69,10 +69,12 @@ class GpuEvent(Animation):
         super().__init__(Mobject(), run_time=max(run_time, 1 / config.frame_rate),
                          rate_func=getattr(rate_functions, rate), remover=True)
 
-    def record(self, start: float, dur: float) -> None:
-        if getattr(self, "_recorded_at", None) == start:  # stamped twice for one play: one event, not a stacked one
+    def record(self, start: float, dur: float, play: object = None) -> None:
+        # stamped twice by one play at one time (the same object twice in a group): one event, not a stacked one.
+        # The same object in another play, or at another time in this one (Succession(p, p)), records again.
+        if play is not None and getattr(self, "_recorded", None) == (play, start):
             return
-        self._recorded_at = start
+        self._recorded = (play, start)
         # play(rate_func=...) replaces the verb's rate; one the timeline cannot name keeps the verb's own
         rate = next((n for n in RATES if getattr(rate_functions, n) is self.rate_func
                      and (self.verb == "pulse" or n not in RETURNING)), self.rate_name)
@@ -80,7 +82,7 @@ class GpuEvent(Animation):
                                               dict(self.values), rate))
 
 
-def stamp(anim: Animation, start: float, scale: float = 1.0) -> None:
+def stamp(anim: Animation, start: float, scale: float = 1.0, play: object = None) -> None:
     """Record every GPU event in `anim`, which a play() at scene time `start` has just begun.
 
     Called once the play's keywords are applied, so an event gets the run time it really plays for (say() and
@@ -88,16 +90,16 @@ def stamp(anim: Animation, start: float, scale: float = 1.0) -> None:
     A group's rate_func, if not linear, is not followed: its children are placed as if it were.
     """
     if isinstance(anim, GpuEvent):
-        anim.record(start, anim.run_time * scale)
+        anim.record(start, anim.run_time * scale, play)
     elif isinstance(anim, AnimationGroup):
         span = anim.max_end_time
         s = scale * (anim.run_time / span if span > 0 else 1.0)
         for child, t0, t1 in anim.anims_with_timings:  # where Manim places each child, whatever its run_time now
             if isinstance(child, GpuEvent):
-                child.record(start + t0 * s, (t1 - t0) * s)
+                child.record(start + t0 * s, (t1 - t0) * s, play)
             else:
                 span_c = child.run_time
-                stamp(child, start + t0 * s, s * ((t1 - t0) / span_c if span_c > 0 else 1.0))
+                stamp(child, start + t0 * s, s * ((t1 - t0) / span_c if span_c > 0 else 1.0), play)
 
 
 class GpuHandle:

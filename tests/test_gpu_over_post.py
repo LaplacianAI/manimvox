@@ -94,7 +94,7 @@ def test_the_effects_run_last_in_one_call_and_never_on_crisp_text(tmp_path):
     be = _Fake()
     compose(src, [], THEME, tmp_path / "out.mp4", be, [blocks_path()], effects={"vignette": 0.2, "bloom": 0.3})
     layers, given = be.calls[0]
-    assert layers == ["post", "post"] and len(be.calls) == 3  # bloom then vignette, one call a frame
+    assert layers == ["post"] and len(be.calls) == 3  # every effect in one pass, one call a frame
     assert not (np.frombuffer(given, np.uint8).reshape(H, W, 4)[MIDDLE][:3] > 200).all()  # Manim not in the input
     f = _frames(tmp_path / "out.mp4")[0].astype(int)
     assert f[CORNER][0] > 200 and (f[MIDDLE] > 200).all()
@@ -106,9 +106,10 @@ def test_without_a_backend_there_are_no_effects(tmp_path):
     assert _frames(tmp_path / "out.mp4")[0][CORNER].max() < 30
 
 
-def test_the_effects_chain_keeps_its_order_and_leaves_out_zero():
-    assert [lay.values["amount"] for lay in chain({"vignette": 0.5, "grain": 0.0, "bloom": 0.25})] == [0.25, 0.5]
-    assert chain({}) == [] and ORDER == ("bloom", "grain", "vignette")
+def test_the_effects_are_one_pass_or_none():
+    (fx,) = chain({"vignette": 0.5, "bloom": 0.25})
+    assert fx.layer == "post" and fx.values == {"bloom": 0.25, "vignette": 0.5, "grain": 0.0}
+    assert chain({}) == [] and chain({"grain": 0.0}) == [] and ORDER == ("bloom", "vignette", "grain")
 
 
 # ------------------------------------------------------------------ options
@@ -155,6 +156,39 @@ def test_effects_take_an_episode_without_layers_through_the_compositor(tmp_path,
     assert probed == ["auto"]
 
 
+def test_effects_without_a_renderer_give_a_plain_draft(tmp_path, monkeypatch):
+    from manimvox.gpu import probe
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    monkeypatch.setattr(probe, "select", lambda spec: (_ for _ in ()).throw(BackendUnavailable("none here")))
+    seen = {}
+
+    def run(cmd, env, **kw):
+        seen.update(cmd=cmd, gpu=env.get("MANIMVOX_GPU"))
+        return runner.subprocess.CompletedProcess(cmd, 1, "", "stop here")
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    ep = type("Ep", (), {"stem": "ep02_x", "path": tmp_path / "ep02_x.py", "cls": "Ep02"})()
+    ep.path.write_text("class Ep02(Episode):\n    def build(self):\n        self.say('no layers')\n")
+    notes = []
+    with pytest.raises(runner.RenderError, match="manim failed"):
+        runner.render_episode(_project_with(tmp_path, vignette=0.3), ep, "draft", None, note=notes.append)
+    assert "--transparent" not in seen["cmd"] and seen["gpu"] == "plain"
+    assert "layers and effects are left out" in notes[0]
+
+
+def test_effects_set_while_post_gpu_is_off_are_named(tmp_path, monkeypatch):
+    from manimvox.project import Project
+
+    monkeypatch.setattr(runner, "_render", lambda *a, **k: tmp_path / "v.mp4")
+    ep = type("Ep", (), {"stem": "ep02_x", "path": tmp_path / "ep02_x.py", "cls": "Ep02"})()
+    ep.path.write_text("x = 1\n")
+    notes = []
+    pr = Project(root=tmp_path, series="x", post=PostOptions(gpu=GpuOptions(False, bloom=0.5, text="soft")))
+    runner.render_episode(pr, ep, "draft", None, note=notes.append)
+    assert notes == ['warning: post.gpu sets bloom, text but not "enabled": true, so it changes nothing']
+
+
 def test_a_refused_gpu_render_keeps_the_last_good_video(tmp_path, monkeypatch):
     from manimvox.gpu import probe
 
@@ -171,6 +205,15 @@ def test_a_refused_gpu_render_keeps_the_last_good_video(tmp_path, monkeypatch):
     assert old.read_bytes() == b"last good"
 
 
+def test_from_dot_import_scans_the_package_init(tmp_path):
+    (tmp_path / "episodes").mkdir()
+    (tmp_path / "episodes" / "__init__.py").write_text("class Base:\n    def build(self):\n        self.gpu('nebula-bg')\n")
+    (tmp_path / "episodes" / "helpers.py").write_text("X = 1\n")
+    ep = type("Ep", (), {"path": tmp_path / "episodes" / "ep01.py"})()
+    ep.path.write_text("from . import helpers\n")
+    assert runner._calls_gpu(ep, tmp_path)
+
+
 def test_from_dot_import_does_not_scan_a_file_named_after_the_folder(tmp_path):
     (tmp_path / "episodes").mkdir()
     (tmp_path / "episodes.py").write_text("def f(self):\n    self.gpu('nebula-bg')\n")
@@ -181,16 +224,19 @@ def test_from_dot_import_does_not_scan_a_file_named_after_the_folder(tmp_path):
 
 
 def test_one_play_stamped_twice_records_one_event(monkeypatch):
+    from manim import Succession
+
     from manimvox.kit.gpu import new_layer, stamp
     from tests.test_gpu_episode import _Scene
 
     monkeypatch.setenv("MANIMVOX_GPU", "1")
     h = new_layer(_Scene(), "nebula-bg")
-    p = h.pulse()
-    stamp(p, 1.0)
-    stamp(p, 1.0)
-    stamp(p, 3.0)  # played again later: a second pulse
-    assert [e.t for e in h.layer.events] == [1.0, 3.0]
+    p = h.pulse(run_time=1.0)
+    stamp(p, 1.0, play=0)
+    stamp(p, 1.0, play=0)  # the same play again: still one pulse
+    stamp(p, 1.0, play=1)  # another play at the same time: a second one
+    stamp(Succession(p, p), 5.0, play=2)  # twice in one play, one after the other: both
+    assert [e.t for e in h.layer.events] == [1.0, 1.0, 5.0, 6.0]
 
 
 def test_the_ground_matches_the_kits_at_full_size():
