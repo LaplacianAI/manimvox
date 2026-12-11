@@ -34,8 +34,12 @@ def _block(name: str):
         raise ValueError(f"block {name!r} is a Manim block, not a GPU block: copy it with `manimvox add {name}`")
     data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
     gpu_shader_file(b.path, data)  # the shader must be there now, not when the compositor runs
-    if data.get("layer", "under") not in LAYERS:
-        raise ValueError(f"block {name!r} has layer {data['layer']!r}; it must be one of {', '.join(LAYERS)}")
+    where = data.get("layer", "under")
+    if where not in LAYERS:
+        raise ValueError(f"block {name!r} has layer {where!r}; it must be one of {', '.join(LAYERS)}")
+    if where != "post" and "manim_tex" in gpu_shader_file(b.path, data).read_text(encoding="utf-8"):
+        # an under or over layer is drawn alone, with no frame to read: it would fail mid-render
+        raise ValueError(f"block {name!r} reads manim_tex, which only a post layer has; set its layer to \"post\"")
     return b, data
 
 

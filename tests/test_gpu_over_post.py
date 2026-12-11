@@ -366,3 +366,37 @@ def test_bloom_leaves_a_plain_light_frame_alone_and_glows_from_light_above_it(tm
                 assert f[10, 32].mean() > plain + 10  # but the white square spills light just above it
     finally:
         close_quietly(be)
+
+
+def test_a_stamp_without_a_play_records_every_time(monkeypatch):
+    from manimvox.kit.gpu import new_layer, stamp
+    from tests.test_gpu_episode import _Scene
+
+    monkeypatch.setenv("MANIMVOX_GPU", "1")
+    h = new_layer(_Scene(), "nebula-bg")
+    p = h.pulse()
+    stamp(p, 1.0)
+    stamp(p, 1.0)  # no play number (not from an Episode): nothing to tell them apart by, so both count
+    assert len(h.layer.events) == 2
+
+
+def test_an_over_block_that_reads_the_frame_is_refused(tmp_path, monkeypatch):
+    from manimvox.kit import _context, gpu
+
+    root = _roots(tmp_path, peek="over")[0]
+    shader = next((root / "peek").glob("*.wgsl"))
+    shader.write_text(shader.read_text() + "\n// textureLoad(manim_tex, vec2<i32>(0), 0)\n")
+    monkeypatch.setattr(_context, "PROJECT", type("P", (), {"root": tmp_path})())
+    with pytest.raises(ValueError, match="block 'peek' reads manim_tex, which only a post layer has"):
+        gpu._block("peek")
+
+
+def test_crisp_bloom_without_layers_is_named(tmp_path, monkeypatch):
+    from tests.test_gpu_episode import _fake_manim
+
+    pr, ep, built = _fake_manim(tmp_path, monkeypatch, None)
+    pr = _project_with(tmp_path, bloom=0.5)
+    ep.path.write_text("x = 1\n")
+    notes = []
+    runner._render(pr, ep, "draft", None, built, True, _Fake(), notes.append)
+    assert any("bloom has nothing to glow from" in n for n in notes)

@@ -65,7 +65,7 @@ def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Calla
         raise RenderError(f"post.gpu is on but no GPU renderer works here: {e}\n"
                           "render with --gpu-fallback to leave the GPU layers and effects out, "
                           "or set post.gpu.enabled to false") from e
-    note(f"gpu: layers on {found.id} ({getattr(be, 'adapter', '') or found.adapter})")
+    note(f"gpu: renderer {found.id} ({getattr(be, 'adapter', '') or found.adapter})")
     return be
 
 
@@ -207,6 +207,9 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
             layers = []
         roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
         fx = project.post.gpu.effects
+        if fx.get("bloom") and not layers and project.post.gpu.text == "crisp":
+            note("warning: bloom has nothing to glow from: with text \"crisp\" it works on the GPU layers, and this "
+                 "episode has none; set post.gpu.text to \"soft\" to let it glow from Manim's picture")
         if backend is not None and (layers or fx):
             what = [f"{len(layers)} layer{'s' if len(layers) != 1 else ''}"] if layers else []
             what += [", ".join(fx)] if fx else []
