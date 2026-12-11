@@ -563,6 +563,7 @@ def test_a_layer_from_a_plain_episode_says_why(monkeypatch):
 
 def test_a_render_without_a_gpu_timeline_stops(tmp_path, monkeypatch):
     pr, ep, built = _fake_manim(tmp_path, monkeypatch, None)
+    ep.path.write_text("class Ep01(Episode):\n    def build(self):\n        self.gpu('nebula-bg')\n")
     with pytest.raises(runner.RenderError, match="wrote no GPU timeline"):
         runner._render(pr, ep, "draft", None, built, True, None, lambda s: None)
     assert not built.with_suffix(".mov").exists()

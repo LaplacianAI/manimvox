@@ -236,7 +236,9 @@ def test_one_play_stamped_twice_records_one_event(monkeypatch):
     stamp(p, 1.0, play=0)  # the same play again: still one pulse
     stamp(p, 1.0, play=1)  # another play at the same time: a second one
     stamp(Succession(p, p), 5.0, play=2)  # twice in one play, one after the other: both
-    assert [e.t for e in h.layer.events] == [1.0, 1.0, 5.0, 6.0]
+    for t in (7.0, 8.0, 7.0):  # one play: 7 again after 8 is still the same event
+        stamp(p, t, play=3)
+    assert [e.t for e in h.layer.events] == [1.0, 1.0, 5.0, 6.0, 7.0, 8.0]
 
 
 def test_the_ground_matches_the_kits_at_full_size():
@@ -292,3 +294,33 @@ def test_manim_clears_to_black_only_for_the_compositor(gpu):
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
     clear, bg = out.split()
     assert clear.upper() == ("#000000" if gpu else bg.upper()) and bg.upper() != "#000000"
+
+
+def test_a_block_with_an_unknown_layer_is_refused(tmp_path, monkeypatch):
+    from manimvox.kit import _context, gpu
+
+    src = _clear_clip(tmp_path / "clear.mov")
+    roots = _roots(tmp_path, odd="overlay")
+    with pytest.raises(ValueError, match="block 'odd' has layer 'overlay'; it must be one of under, over, post"):
+        compose(src, [_layer(block="odd", t0=0.0)], THEME, tmp_path / "out.mp4", _Fake(), roots)
+    monkeypatch.setattr(_context, "PROJECT", type("P", (), {"root": tmp_path})())
+    with pytest.raises(ValueError, match="block 'odd' has layer 'overlay'"):  # and already when the episode adds it
+        gpu._block("odd")
+
+
+def test_a_post_layer_never_goes_past_its_effect(tmp_path):
+    src = _clear_clip(tmp_path / "clear.mov")
+    pulsing = _layer(block="fx", t0=0.0, events=[tl.Event(0.0, 1.0, "pulse", {}, "linear")])
+    compose(src, [pulsing], Theme.from_dict({"bg": "#808080"}), tmp_path / "out.mp4", _Fake(), _roots(tmp_path, fx="post"))
+    for f in _frames(tmp_path / "out.mp4"):
+        r, g, b = (int(c) for c in f[CORNER])
+        assert r > 240 and abs(g - 128) < 12 and abs(b - 128) < 12  # the effect (red 255) at most, never past it
+
+
+def test_an_effects_only_scene_that_writes_no_timeline_still_renders(tmp_path, monkeypatch):
+    from tests.test_gpu_episode import _fake_manim
+
+    pr, ep, built = _fake_manim(tmp_path, monkeypatch, None)
+    ep.path.write_text("from manim import *\n\n\nclass Ep01(Scene):\n    def construct(self):\n        self.wait()\n")
+    runner._render(pr, ep, "draft", None, built, True, None, lambda s: None)
+    assert built.exists()

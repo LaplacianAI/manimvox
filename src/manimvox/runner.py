@@ -39,8 +39,9 @@ def built_path(project: Project, ep: EpisodeRef, quality: Quality) -> Path:
 
 
 def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Callable[[str], None]):
-    """The renderer post.gpu names, open, or None to leave the GPU layers and effects out (a draft, or `fallback`). Raises
-    RenderError when none works and the caller did not ask to fall back, before Manim spends any time."""
+    """The renderer post.gpu names, open, or None to leave the GPU layers and effects out (a draft, or
+    `fallback`). Raises RenderError when none works and the caller did not ask to fall back, before Manim spends any
+    time."""
     from .experimental import ExperimentalOff, require
     from .gpu.backend import BackendUnavailable
     from .gpu.probe import select
@@ -191,16 +192,19 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
 
 def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline: Path, backend,
              note: Callable[[str], None]) -> None:
-    """Draw the episode's GPU layers under Manim's clear render `made`, into `built`."""
+    """Draw the episode's GPU layers and post.gpu's effects around Manim's clear render `made`, into `built`."""
     from .blocks import blocks_path
     from .gpu import timeline as tl
     from .gpu.compose import compose
     from .kit.theme import Theme
 
     try:
-        if not timeline.is_file():  # every Episode writes one, even with no layers: something went wrong
+        if timeline.is_file():
+            layers = tl.load(timeline)
+        elif _calls_gpu(ep, project.root):  # every Episode writes one, even with no layers: something went wrong
             raise RenderError(f"{ep.stem} wrote no GPU timeline ({timeline}); is its scene a manimvox Episode?")
-        layers = tl.load(timeline)
+        else:  # here only for the effects: a scene that is not an Episode has no layers to tell
+            layers = []
         roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
         fx = project.post.gpu.effects
         if backend is not None and (layers or fx):

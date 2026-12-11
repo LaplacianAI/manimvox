@@ -20,6 +20,7 @@ import os
 
 from manim import Animation, AnimationGroup, Mobject, config, rate_functions
 
+from ..gpu.header import LAYERS
 from ..gpu.timeline import RATES, Event, Layer
 
 
@@ -33,6 +34,8 @@ def _block(name: str):
         raise ValueError(f"block {name!r} is a Manim block, not a GPU block: copy it with `manimvox add {name}`")
     data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
     gpu_shader_file(b.path, data)  # the shader must be there now, not when the compositor runs
+    if data.get("layer", "under") not in LAYERS:
+        raise ValueError(f"block {name!r} has layer {data['layer']!r}; it must be one of {', '.join(LAYERS)}")
     return b, data
 
 
@@ -72,9 +75,10 @@ class GpuEvent(Animation):
     def record(self, start: float, dur: float, play: object = None) -> None:
         # stamped twice by one play at one time (the same object twice in a group): one event, not a stacked one.
         # The same object in another play, or at another time in this one (Succession(p, p)), records again.
-        if play is not None and getattr(self, "_recorded", None) == (play, start):
+        seen = self.__dict__.setdefault("_recorded", set())
+        if play is not None and (play, start) in seen:
             return
-        self._recorded = (play, start)
+        seen.add((play, start))
         # play(rate_func=...) replaces the verb's rate; one the timeline cannot name keeps the verb's own
         rate = next((n for n in RATES if getattr(rate_functions, n) is self.rate_func
                      and (self.verb == "pulse" or n not in RETURNING)), self.rate_name)

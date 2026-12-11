@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from .backend import Backend, GpuLayer
+from .header import LAYERS
 from .timeline import Layer, state
 
 
@@ -49,8 +50,11 @@ def shaders(layers: list[Layer], roots: list[Path]) -> dict[str, tuple[str, tupl
         if lay.block not in out:
             b = get_block_multi(lay.block, roots)
             data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
+            where = data.get("layer", "under")
+            if where not in LAYERS:  # drawn nowhere otherwise, without a word
+                raise ValueError(f"block {lay.block!r} has layer {where!r}; it must be one of {', '.join(LAYERS)}")
             out[lay.block] = (gpu_shader_file(b.path, data).read_text(encoding="utf-8"), tuple(data.get("uniforms", ())),
-                              data.get("layer", "under"))
+                              where)
     return out
 
 
@@ -97,7 +101,8 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
         return img
 
     def post(img: np.ndarray, t: float) -> np.ndarray:
-        """Post layers, each mixed in by its opacity (a pulse pushes the effect further), then the effects."""
+        """Post layers, each mixed in by its opacity and its own alpha (a pulse strengthens a layer shown in part,
+        never past the effect itself), then the effects."""
         for lay in placed["post"]:
             s = state(lay, t)
             if s.opacity <= 0:
@@ -105,8 +110,9 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
             shader, uniforms, _ = code[lay.block]
             drawn = backend.render([GpuLayer(shader, "post", uniforms, s.values, lay.seed)], tu, (w, h), time=t, dt=dt,
                                    manim=_rgba(img))
-            px = np.frombuffer(drawn, np.uint8).reshape(h, w, 4)[..., :3].astype(np.float32)
-            img = np.clip(img + (px - img) * (s.opacity * s.gain), 0.0, 255.0)
+            px = np.frombuffer(drawn, np.uint8).reshape(h, w, 4).astype(np.float32)
+            k = min(1.0, s.opacity * s.gain) * px[..., 3:] / 255.0
+            img = img + (px[..., :3] - img) * k
         if post_fx:
             drawn = backend.render(post_fx, tu, (w, h), time=t, dt=dt, manim=_rgba(img))
             img = np.frombuffer(drawn, np.uint8).reshape(h, w, 4)[..., :3].astype(np.float32)
