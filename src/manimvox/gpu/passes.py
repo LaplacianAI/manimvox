@@ -21,8 +21,9 @@ fn px(p: vec2<f32>) -> vec3<f32> {
 }
 
 fn bright(c: vec3<f32>) -> vec3<f32> {
-  let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-  return c * smoothstep(0.3, 0.9, l);
+  // only light above the theme's background glows: a light theme's ground is not a light source
+  let ex = max(c - theme.bg.rgb, vec3<f32>(0.0));
+  return ex * smoothstep(0.15, 0.6, dot(ex, vec3<f32>(0.2126, 0.7152, 0.0722)));
 }
 
 fn pcg(x: u32) -> u32 {

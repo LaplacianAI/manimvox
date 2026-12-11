@@ -76,7 +76,7 @@ class GpuEvent(Animation):
         # stamped twice by one play at one time (the same object twice in a group): one event, not a stacked one.
         # The same object in another play, or at another time in this one (Succession(p, p)), records again.
         seen = self.__dict__.setdefault("_recorded", set())
-        key = (play, start, dur)
+        key = (play, round(start, 6), round(dur, 6))  # group offsets may differ in the last bit
         if play is not None and key in seen:
             return
         seen.add(key)

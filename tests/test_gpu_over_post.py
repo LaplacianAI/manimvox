@@ -343,3 +343,26 @@ def test_a_clear_render_clears_to_black_whatever_the_project_asks(tmp_path):
     with av.open(str(mov)) as c:
         px = next(c.decode(video=0)).to_ndarray(format="rgba")
     assert px[2, 2].tolist() == [0, 0, 0, 0]
+
+
+@pytest.mark.gpu
+def test_bloom_leaves_a_plain_light_frame_alone_and_glows_from_light_above_it(tmp_path):
+    from manimvox.gpu.probe import close_quietly, select
+
+    try:
+        _found, be = select("auto")
+    except BackendUnavailable as e:
+        pytest.skip(f"no GPU renderer: {e}")
+    try:
+        for name, bg in (("light", "#F0F0F0"), ("dark", "#202020")):
+            theme = Theme.from_dict({"bg": bg})
+            src = _clear_clip(tmp_path / f"{name}.mov")
+            compose(src, [], theme, tmp_path / f"{name}.mp4", be, [blocks_path()], effects={"bloom": 1.0},
+                    text="soft")
+            f = _frames(tmp_path / f"{name}.mp4")[0].astype(int)
+            plain = int(bg[1:3], 16)
+            assert abs(f[CORNER].mean() - plain) < 6  # the background itself does not glow
+            if name == "dark":
+                assert f[10, 32].mean() > plain + 10  # but the white square spills light just above it
+    finally:
+        close_quietly(be)
