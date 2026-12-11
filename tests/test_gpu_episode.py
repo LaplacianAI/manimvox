@@ -160,20 +160,58 @@ def test_new_layer_refuses_a_manim_block_and_an_unknown_one(monkeypatch):
         new_layer(_Scene(), "../nebula-bg")
 
 
-def test_verbs_record_an_event_when_their_animation_begins(monkeypatch):
+def test_verbs_record_an_event_when_their_play_begins(monkeypatch):
+    from manimvox.kit.gpu import new_layer, stamp
+
+    monkeypatch.setenv("MANIMVOX_GPU", "1")
+    h = new_layer(_Scene(), "nebula-bg", shown=False)
+    ev = h.show(run_time=1.5, rate="linear")
+    now = h.set(intensity=0.3)
+    assert h.layer.events == []  # made, not played
+    stamp(ev, 4.0)
+    stamp(now, 6.0)
+    assert h.layer.events == [tl.Event(4.0, 1.5, "show", {}, "linear"), tl.Event(6.0, 0.0, "set", {"intensity": 0.3})]
+
+
+def test_an_event_takes_the_run_time_and_rate_the_play_gives_it(monkeypatch):
+    from manim import rate_functions
+
+    from manimvox.kit.gpu import new_layer, stamp
+
+    monkeypatch.setenv("MANIMVOX_GPU", "1")
+    h = new_layer(_Scene(), "nebula-bg", shown=False)
+    ev, now = h.show(run_time=1.5), h.set(intensity=0.3)
+    for anim in (ev, now):  # what play(..., run_time=1.0, rate_func=linear) does, as say() does with run_time
+        anim.run_time, anim.rate_func = 1.0, rate_functions.linear
+    stamp(ev, 2.0)
+    stamp(now, 2.0)
+    assert h.layer.events == [tl.Event(2.0, 1.0, "show", {}, "linear"),
+                              tl.Event(2.0, 0.0, "set", {"intensity": 0.3}, "linear")]  # "at once" stays at once
+
+
+def test_an_event_in_a_group_starts_at_its_own_place_in_it(monkeypatch):
+    from manim import LaggedStart, Succession, Wait
+
+    from manimvox.kit.gpu import new_layer, stamp
+
+    monkeypatch.setenv("MANIMVOX_GPU", "1")
+    h = new_layer(_Scene(), "nebula-bg")
+    lagged = LaggedStart(Wait(1.0), h.pulse(run_time=1.0), lag_ratio=0.5)  # spans 1.5 s; the pulse starts at 0.5
+    lagged.run_time = 3.0  # play(..., run_time=3.0) stretches the whole group 2x
+    stamp(lagged, 10.0)
+    stamp(Succession(Wait(2.0), h.hide(run_time=1.0)), 20.0)
+    assert [(e.verb, e.t, e.dur) for e in h.layer.events] == [("pulse", 11.0, 2.0), ("hide", 22.0, 1.0)]
+
+
+def test_a_theme_role_cannot_ease(monkeypatch):
     from manimvox.kit.gpu import new_layer
 
     monkeypatch.setenv("MANIMVOX_GPU", "1")
-    scene = _Scene()
-    h = new_layer(scene, "nebula-bg", shown=False)
-    ev = h.show(run_time=1.5, rate="linear")
-    assert h.layer.events == []  # made, not played
-    scene.time = 4.0
-    ev.begin()
-    now = h.set(intensity=0.3)
-    scene.time = 6.0
-    now.begin()
-    assert h.layer.events == [tl.Event(4.0, 1.5, "show", {}, "linear"), tl.Event(6.0, 0.0, "set", {"intensity": 0.3})]
+    h = new_layer(_Scene(), "nebula-bg", hue="accent")
+    with pytest.raises(ValueError, match="hue: a theme role changes at once and cannot ease"):
+        h.set(hue="violet", intensity=0.2, run_time=3)
+    h.set(hue="violet")  # at once is fine
+    h.set(intensity=0.2, run_time=3)  # and a number eases
 
 
 def test_verbs_refuse_what_the_block_does_not_offer(monkeypatch):
@@ -326,8 +364,58 @@ def test_gpu_backend_needs_the_experimental_feature(tmp_path, monkeypatch):
 
 def test_gpu_backend_refuses_an_unknown_renderer_name(tmp_path, monkeypatch):
     monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
-    with pytest.raises(ValueError):
+    with pytest.raises(runner.RenderError, match="post.gpu.renderer"):
         runner._gpu_backend(_project(tmp_path, "opengl-please"), "final", True, lambda s: None)
+
+
+def _fake_manim(tmp_path, monkeypatch, timeline):
+    """runner._render with Manim replaced: it writes a clear clip, and the GPU timeline when `timeline` is given."""
+    import subprocess
+
+    pr = _project(tmp_path)
+    ep = type("Ep", (), {"stem": "ep01_x", "path": tmp_path / "ep01_x.py", "cls": "Ep01"})()
+    built = runner.built_path(pr, ep, "draft")
+
+    def run(cmd, **kw):
+        built.parent.mkdir(parents=True, exist_ok=True)
+        _clear_clip(built.with_suffix(".mov"))
+        if timeline is not None:
+            (pr.build_dir / ep.stem).mkdir(parents=True, exist_ok=True)
+            (pr.build_dir / ep.stem / "gpu.json").write_text(timeline, encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    return pr, ep, built
+
+
+def test_a_render_without_a_gpu_timeline_stops(tmp_path, monkeypatch):
+    pr, ep, built = _fake_manim(tmp_path, monkeypatch, None)
+    with pytest.raises(runner.RenderError, match="wrote no GPU timeline"):
+        runner._render(pr, ep, "draft", None, built, True, None, lambda s: None)
+    assert not built.with_suffix(".mov").exists()
+
+
+def test_a_compose_failure_names_the_episode(tmp_path, monkeypatch):
+    pr, ep, built = _fake_manim(tmp_path, monkeypatch, '{"version": 99, "layers": []}')
+    with pytest.raises(runner.RenderError, match="gpu compose failed for ep01_x: ValueError"):
+        runner._render(pr, ep, "draft", None, built, True, None, lambda s: None)
+    assert not built.with_suffix(".mov").exists()
+
+
+def test_a_render_with_no_layers_still_draws_the_ground(tmp_path, monkeypatch):
+    pr, ep, built = _fake_manim(tmp_path, monkeypatch, tl.dump([]))
+    assert runner._render(pr, ep, "draft", None, built, True, None, lambda s: None) == built
+    assert built.exists() and not built.with_suffix(".mov").exists()
+
+
+def test_compose_progress_is_throttled(monkeypatch):
+    notes, now = [], [0.0]
+    monkeypatch.setattr(runner.time, "monotonic", lambda: now[0])
+    progress = runner._every(notes.append, seconds=10)
+    for n in range(1, 31):
+        now[0] = n  # a frame a second
+        progress(n)
+    assert notes == ["gpu: 10 frames composited", "gpu: 20 frames composited", "gpu: 30 frames composited"]
 
 
 # ------------------------------------------------------------------ on a real GPU

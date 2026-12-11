@@ -116,12 +116,22 @@ class Episode(Scene):
         """A GPU layer under the picture (experimental, feature "gpu"): the GPU block `block` with its uniforms set
         by `values` (a number, or a theme role name such as "accent"). It is on screen from now when `shown`, else
         it waits for show(). Returns a handle whose show(), hide(), pulse() and set(**values) are animations:
-        `self.say("...", sky.show(run_time=1.5))`. Needs series.json "post": {"gpu": {"enabled": true}}."""
+        `self.say("...", sky.show())`. Needs series.json "post": {"gpu": {"enabled": true}}."""
         from .gpu import new_layer
 
         h = new_layer(self, block, shown=shown, seed=seed, **values)
         self._gpu_layers.append(h.layer)
         return h
+
+    def begin_animations(self):
+        # A GPU verb's event is recorded here, once play() has applied its run_time and rate_func, so it gets the
+        # time it really plays for, and its own start inside a LaggedStart or Succession
+        if self._gpu_layers:
+            from .gpu import stamp
+
+            for anim in self.animations:
+                stamp(anim, self.time)
+        super().begin_animations()
 
     # -- narration ---------------------------------------------------------
     @contextmanager

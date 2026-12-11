@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -42,6 +43,8 @@ def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Calla
     require("gpu", project.root)
     try:
         found, be = select(project.post.gpu.renderer)
+    except ValueError as e:  # a renderer name select() does not know
+        raise RenderError(f"post.gpu.renderer: {e}") from e
     except BackendUnavailable as e:
         if quality == "draft" or fallback:
             note(f"warning: no GPU renderer works here, so the GPU layers are left out: {e}")
@@ -101,12 +104,29 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
         from .gpu.compose import compose
         from .kit.theme import Theme
 
-        layers = tl.load(timeline)
-        roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
-        if layers and backend is not None:
-            note(f"gpu: drawing {len(layers)} layer{'s' if len(layers) != 1 else ''} under the picture ...")
         try:
-            compose(made, layers, Theme.from_dict(project.theme), built, backend, roots)
+            if not timeline.is_file():  # every Episode writes one, even with no layers: something went wrong
+                raise RenderError(f"{ep.stem} wrote no GPU timeline ({timeline}); is its scene a manimvox Episode?")
+            layers = tl.load(timeline)
+            roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
+            if layers and backend is not None:
+                note(f"gpu: drawing {len(layers)} layer{'s' if len(layers) != 1 else ''} under the picture ...")
+            compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every(note))
+        except RenderError:
+            raise
+        except Exception as e:  # a shader, device, frame or timeline fault, named for the episode it hit
+            raise RenderError(f"gpu compose failed for {ep.stem}: {type(e).__name__}: {e}") from e
         finally:
             made.unlink(missing_ok=True)  # a clear 1080p .mov is gigabytes; the MP4 is what stays
     return built
+
+
+def _every(note: Callable[[str], None], seconds: float = 10.0) -> Callable[[int], None]:
+    """A compose progress callback that notes the frame count at most once every `seconds`."""
+    last = [time.monotonic()]
+
+    def progress(n: int) -> None:
+        if time.monotonic() - last[0] >= seconds:
+            last[0] = time.monotonic()
+            note(f"gpu: {n} frames composited")
+    return progress

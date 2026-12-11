@@ -5,11 +5,11 @@ A GPU layer is a block's WGSL shader drawn under Manim's picture by the composit
 animation goes and run on the narration clock:
 
     sky = self.gpu("nebula-bg", hue="accent", shown=False)
-    self.say("A cloud of gas, lit from inside.", sky.show(run_time=1.5))
-    self.say("The stars flare.", sky.pulse())
+    self.say("A cloud of gas, lit from inside.", sky.show())   # for as long as say() plays it
+    self.say("The stars flare.", FadeIn(stars), sky.pulse(), lag_ratio=0.5)   # at its own turn
     self.play(sky.set(intensity=0.3, run_time=2))
 
-Nothing is drawn while Manim renders: each verb records an event when its animation begins, and the episode
+Nothing is drawn while Manim renders: each verb records an event when the play() holding it begins, and the episode
 writes them to build/<stem>/gpu.json for the compositor.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 
-from manim import Animation, Mobject, config
+from manim import Animation, AnimationGroup, Mobject, config, rate_functions
 
 from ..gpu.timeline import RATES, Event, Layer
 
@@ -49,7 +49,7 @@ def _check_values(uniforms: list[dict], values: dict) -> None:
 
 
 class GpuEvent(Animation):
-    """An animation that draws nothing and records a GPU event when it begins, at the scene's time then."""
+    """An animation that draws nothing; `stamp` records its GPU event when the play() holding it begins."""
 
     def __init__(self, handle: GpuHandle, verb: str, run_time: float, values: dict | None = None,
                  rate: str = "smooth"):
@@ -57,14 +57,33 @@ class GpuEvent(Animation):
             raise ValueError(f"rate must be one of {', '.join(RATES)}, got {rate!r}")
         if not run_time >= 0:
             raise ValueError(f"run_time must be 0 or more, got {run_time!r}")
-        self.handle, self.verb, self.dur, self.values, self.rate_name = handle, verb, float(run_time), values or {}, rate
+        self.handle, self.verb, self.values, self.rate_name = handle, verb, values or {}, rate
+        self.instant = run_time == 0
         # Manim needs a positive run time; a "now" event lasts one frame on screen and 0 s in the timeline
-        super().__init__(Mobject(), run_time=max(run_time, 1 / config.frame_rate), remover=True)
+        super().__init__(Mobject(), run_time=max(run_time, 1 / config.frame_rate),
+                         rate_func=getattr(rate_functions, rate), remover=True)
 
-    def begin(self) -> None:
-        super().begin()
-        self.handle.layer.events.append(Event(round(self.handle.scene.time, 4), self.dur, self.verb,
-                                              dict(self.values), self.rate_name))
+    def record(self, start: float, dur: float) -> None:
+        # play(rate_func=...) replaces the verb's rate; one the timeline cannot name keeps the verb's own
+        rate = next((n for n in RATES if getattr(rate_functions, n) is self.rate_func), self.rate_name)
+        self.handle.layer.events.append(Event(round(start, 4), 0.0 if self.instant else round(dur, 4), self.verb,
+                                              dict(self.values), rate))
+
+
+def stamp(anim: Animation, start: float, scale: float = 1.0) -> None:
+    """Record every GPU event in `anim`, which a play() at scene time `start` has just begun.
+
+    Called once the play's keywords are applied, so an event gets the run time it really plays for (say() and
+    steps() set their own) and, inside a group such as LaggedStart or Succession, its own start in the group.
+    A group's rate_func, if not linear, is not followed: its children are placed as if it were.
+    """
+    if isinstance(anim, GpuEvent):
+        anim.record(start, anim.run_time * scale)
+    elif isinstance(anim, AnimationGroup):
+        span = anim.max_end_time
+        s = scale * (anim.run_time / span if span > 0 else 1.0)
+        for child, t0, _t1 in anim.anims_with_timings:
+            stamp(child, start + t0 * s, s)
 
 
 class GpuHandle:
@@ -93,10 +112,14 @@ class GpuHandle:
         return GpuEvent(self, "pulse", run_time, rate="there_and_back")
 
     def set(self, run_time: float = 0.0, rate: str = "smooth", **values) -> GpuEvent:
-        """Ease uniforms to new values over `run_time` (0: at once); a theme role changes at once."""
+        """Ease uniforms to new values over `run_time` (0: at once). A theme role cannot ease: setting one needs
+        run_time=0."""
         if not values:
             raise ValueError("set() needs at least one uniform, such as set(intensity=0.3)")
         _check_values(self._uniforms, {**self.layer.values, **values})
+        roles = [name for name, new in values.items() if isinstance(new, str)]
+        if run_time and roles:
+            raise ValueError(f"{roles[0]}: a theme role changes at once and cannot ease; set it with run_time=0")
         return GpuEvent(self, "set", run_time, values=values, rate=rate)
 
 
