@@ -1,8 +1,8 @@
 """Run Manim for one episode in a subprocess, with the environment the kit reads."""
 from __future__ import annotations
 
+import ast
 import os
-import re
 import subprocess
 import sys
 import time
@@ -78,9 +78,15 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
 
 
 def _calls_gpu(ep: EpisodeRef) -> bool:
-    """Whether the episode file calls .gpu( (Episode.gpu). Only such an episode is rendered clear and composited, and
-    needs a renderer; another one, even with post.gpu on, renders as usual and may not add a GPU layer."""
-    return re.search(r"\.gpu\s*\(", ep.path.read_text(encoding="utf-8", errors="replace")) is not None
+    """Whether the episode file calls self.gpu(...) (Episode.gpu) in its code, not a comment or a string. Only such
+    an episode is rendered clear and composited, and needs a renderer; another one, even with post.gpu on, renders
+    as usual and may not add a GPU layer. A file that does not parse is left to Manim to report."""
+    try:
+        tree = ast.parse(ep.path.read_bytes(), filename=str(ep.path))
+    except (SyntaxError, ValueError):
+        return False
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "gpu"
+               and isinstance(n.func.value, ast.Name) and n.func.value.id == "self" for n in ast.walk(tree))
 
 
 def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path, gpu: bool,
@@ -102,32 +108,41 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
     media = built.parents[3]
     made = built.with_suffix(".mov") if gpu else built
     made.unlink(missing_ok=True)
-    r = subprocess.run(manim_command(ep, quality, media, transparent=gpu), check=False, cwd=project.root, env=env,
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode != 0 or not made.exists():
-        tail = "\n".join((r.stderr or r.stdout).strip().splitlines()[-25:])
-        raise RenderError(f"manim failed for {ep.stem}:\n{tail}")
-    if gpu:
-        from .blocks import blocks_path
-        from .gpu import timeline as tl
-        from .gpu.compose import compose
-        from .kit.theme import Theme
-
-        try:
-            if not timeline.is_file():  # every Episode writes one, even with no layers: something went wrong
-                raise RenderError(f"{ep.stem} wrote no GPU timeline ({timeline}); is its scene a manimvox Episode?")
-            layers = tl.load(timeline)
-            roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
-            if layers and backend is not None:
-                note(f"gpu: drawing {len(layers)} layer{'s' if len(layers) != 1 else ''} under the picture ...")
-            compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every(note))
-        except RenderError:
-            raise
-        except Exception as e:  # a shader, device, frame or timeline fault, named for the episode it hit
-            raise RenderError(f"gpu compose failed for {ep.stem}: {type(e).__name__}: {e}") from e
-        finally:
-            made.unlink(missing_ok=True)  # a clear 1080p .mov is gigabytes; the MP4 is what stays
+    try:
+        r = subprocess.run(manim_command(ep, quality, media, transparent=gpu), check=False, cwd=project.root, env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        if r.returncode != 0 or not made.exists():
+            tail = "\n".join((r.stderr or r.stdout).strip().splitlines()[-25:])
+            raise RenderError(f"manim failed for {ep.stem}:\n{tail}")
+        if gpu:
+            _compose(project, ep, made, built, timeline, backend, note)
+    finally:
+        if gpu:
+            made.unlink(missing_ok=True)  # a clear 1080p .mov is gigabytes, finished or not; the MP4 is what stays
     return built
+
+
+def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline: Path, backend,
+             note: Callable[[str], None]) -> None:
+    """Draw the episode's GPU layers under Manim's clear render `made`, into `built`."""
+    from .blocks import blocks_path
+    from .gpu import timeline as tl
+    from .gpu.compose import compose
+    from .kit.theme import Theme
+
+    try:
+        if not timeline.is_file():  # every Episode writes one, even with no layers: something went wrong
+            raise RenderError(f"{ep.stem} wrote no GPU timeline ({timeline}); is its scene a manimvox Episode?")
+        layers = tl.load(timeline)
+        roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
+        if layers and backend is not None:
+            note(f"gpu: drawing {len(layers)} layer{'s' if len(layers) != 1 else ''} under the picture ...")
+        compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every(note))
+    except RenderError:
+        raise
+    except Exception as e:  # a shader, device, frame or timeline fault, named for the episode it hit
+        raise RenderError(f"gpu compose failed for {ep.stem}: {type(e).__name__}: {e}") from e
 
 
 def _every(note: Callable[[str], None], seconds: float = 10.0) -> Callable[[int], None]:

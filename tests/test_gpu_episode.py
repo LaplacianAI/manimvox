@@ -247,6 +247,17 @@ def test_a_child_is_placed_where_the_group_put_it(monkeypatch):
     assert (h.layer.events[0].t, h.layer.events[0].dur) == (0.5, 1.0)
 
 
+def test_a_block_cannot_name_a_uniform_after_a_verb_argument(monkeypatch):
+    from manimvox.kit import gpu
+
+    monkeypatch.setenv("MANIMVOX_GPU", "1")
+    b, data = gpu._block("nebula-bg")
+    data = {**data, "uniforms": [*data["uniforms"], {"name": "rate", "type": "f32", "default": 1.0}]}
+    monkeypatch.setattr(gpu, "_block", lambda name: (b, data))
+    with pytest.raises(ValueError, match="uniform named 'rate'.*rename it"):
+        gpu.new_layer(_Scene(), "nebula-bg")
+
+
 def test_verbs_refuse_what_the_block_does_not_offer(monkeypatch):
     from manimvox.kit.gpu import new_layer
 
@@ -421,12 +432,18 @@ def _fake_manim(tmp_path, monkeypatch, timeline):
     return pr, ep, built
 
 
-def test_only_an_episode_that_calls_gpu_goes_through_the_compositor(tmp_path):
+@pytest.mark.parametrize("src, calls", [
+    ("class Ep01(Episode):\n    def build(self):\n        sky = self.gpu('nebula-bg')\n", True),
+    ("class Ep01(Episode):\n    def build(self):\n        self.say('no layers')\n", False),
+    ("class Ep01(Episode):\n    def build(self):\n        # sky = self.gpu('nebula-bg')\n        pass\n", False),
+    ('class Ep01(Episode):\n    """Uses self.gpu(...) later."""\n', False),
+    ("x = torch.gpu(0)\n", False),
+    ("def build(self:\n", False),  # Manim reports the syntax error
+])
+def test_only_an_episode_that_calls_self_gpu_goes_through_the_compositor(tmp_path, src, calls):
     ep = type("Ep", (), {"path": tmp_path / "ep.py"})()
-    ep.path.write_text("class Ep01(Episode):\n    def build(self):\n        sky = self.gpu('nebula-bg')\n")
-    assert runner._calls_gpu(ep)
-    ep.path.write_text("class Ep01(Episode):\n    def build(self):\n        self.say('no layers')\n")
-    assert not runner._calls_gpu(ep)
+    ep.path.write_text(src)
+    assert runner._calls_gpu(ep) is calls
 
 
 def test_a_plain_episode_needs_no_renderer(tmp_path, monkeypatch):
@@ -466,6 +483,20 @@ def test_a_render_without_a_gpu_timeline_stops(tmp_path, monkeypatch):
 def test_a_compose_failure_names_the_episode(tmp_path, monkeypatch):
     pr, ep, built = _fake_manim(tmp_path, monkeypatch, '{"version": 99, "layers": []}')
     with pytest.raises(runner.RenderError, match="gpu compose failed for ep01_x: ValueError"):
+        runner._render(pr, ep, "draft", None, built, True, None, lambda s: None)
+    assert not built.with_suffix(".mov").exists()
+
+
+def test_a_failed_manim_run_leaves_no_clear_mov(tmp_path, monkeypatch):
+    pr, ep, built = _fake_manim(tmp_path, monkeypatch, None)
+
+    def fail(cmd, **kw):
+        built.parent.mkdir(parents=True, exist_ok=True)
+        _clear_clip(built.with_suffix(".mov"))  # a partial clip
+        return runner.subprocess.CompletedProcess(cmd, 1, "", "scene raised")
+
+    monkeypatch.setattr(runner.subprocess, "run", fail)
+    with pytest.raises(runner.RenderError, match="manim failed"):
         runner._render(pr, ep, "draft", None, built, True, None, lambda s: None)
     assert not built.with_suffix(".mov").exists()
 

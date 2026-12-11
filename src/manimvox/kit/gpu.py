@@ -131,6 +131,9 @@ class GpuHandle:
         return GpuEvent(self, "set", run_time, values=values, rate=rate)
 
 
+RESERVED = frozenset({"block", "shown", "seed", "run_time", "rate"})  # the verbs' own arguments, not uniforms
+
+
 def new_layer(scene, block: str, shown: bool = True, seed: int = 1, **values) -> GpuHandle:
     """What Episode.gpu() does: check the block and values, and start a layer at the scene's time now."""
     if os.environ.get("MANIMVOX_GPU") == "plain":
@@ -143,6 +146,10 @@ def new_layer(scene, block: str, shown: bool = True, seed: int = 1, **values) ->
         raise ValueError(f"seed must be a whole number from 0 to 4294967295, got {seed!r}")
     _b, data = _block(block)
     uniforms = list(data.get("uniforms", ()))
+    taken = sorted({u["name"] for u in uniforms} & RESERVED)
+    if taken:  # set(rate=...) would be read as the easing, gpu(seed=...) as the seed: never the uniform
+        raise ValueError(f"block {block!r} has a uniform named {taken[0]!r}, which the GPU verbs use for their own "
+                         f"arguments ({', '.join(sorted(RESERVED))}); rename it in the block")
     start = {u["name"]: u["default"] for u in uniforms if "default" in u}
     start.update(values)
     _check_values(uniforms, start)

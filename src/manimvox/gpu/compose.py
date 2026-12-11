@@ -57,7 +57,7 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
     from .theme import ThemeUniform
 
     w, h, fps = video_info(src)
-    fps = Fraction(fps)
+    fps = Fraction(fps).limit_denominator(1001)  # the rate Writer encodes at, so both clocks agree
     base = ground_rgb(theme, (w, h))
     code = shaders(layers, roots) if backend is not None else {}
     tu = ThemeUniform.from_theme(theme)
