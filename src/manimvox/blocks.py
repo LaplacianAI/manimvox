@@ -48,7 +48,15 @@ class Block:
 
     @property
     def import_line(self) -> str:
+        """How an episode reaches the block: an import, or for a GPU block (used by name) the call itself."""
+        if self.kind == "gpu":
+            return f'self.gpu("{self.name}")'
         return f"from blocks.{self.module} import {', '.join((self.function, *self.helpers))}"
+
+    def installed(self, project_root: Path) -> Path:
+        """Where `add` puts this block in a project: blocks/<module>.py, or for a GPU block its folder."""
+        d = Path(project_root) / "blocks"
+        return d / self.name if self.kind == "gpu" else d / f"{self.module}.py"
 
 
 def blocks_path() -> Path:
@@ -183,14 +191,27 @@ def _where(project_root: Path, source: Path) -> str:
 
 
 def install_block(project_root: Path, b: Block, force: bool = False) -> Path:
-    """Copy the block `b` to <project>/blocks/<module>.py; the header says where it came from if not the bundled registry."""
-    if b.kind == "gpu":
-        raise ValueError(f"block {b.name!r} is a GPU block (experimental): `add` cannot copy its shader yet")
+    """Copy the block `b` to <project>/blocks/<module>.py; the header says where it came from if not the bundled
+    registry. A GPU block is copied as its folder, blocks/<name>/ (block.json, block.py and its shader), where
+    `self.gpu(name)`
+    finds it before the bundled one, so the copy is the one to edit."""
     d = Path(project_root) / "blocks"
-    dest = d / f"{b.module}.py"
+    dest = b.installed(project_root)
     if dest.exists() and not force:
         raise ValueError(f"{dest} exists and may hold your edits; pass --force to replace it")
     d.mkdir(exist_ok=True)
+    if b.kind == "gpu":
+        import shutil
+
+        data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
+        shader = gpu_shader_file(b.path, data)
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.mkdir()
+        for f in (b.path / "block.json", b.path / "block.py", shader):  # what `blocks check` needs; no demo or preview
+            if f.is_file():
+                shutil.copyfile(f, dest / f.name)
+        return dest
     if not (d / "__init__.py").exists():
         (d / "__init__.py").write_text(INIT, encoding="utf-8")
     src = (b.path / "block.py").read_text(encoding="utf-8")
@@ -253,9 +274,9 @@ def gallery_markdown(blocks: list[Block], images: str) -> str:
         rows = "\n".join(f"| `{p['name']}` | {p['description']} |" for p in b.parameters)
         gpu = b.kind == "gpu"
         image = f"![{b.name}]({images}/{b.name}.png)\n\n" if (b.path / "preview.png").is_file() or not gpu else ""
-        # a GPU block cannot be added yet, so it has no import to show either
-        how = ("GPU block (experimental): a WGSL shader layer; `manimvox add` does not copy it yet."
-               if gpu else f"```bash\nmanimvox add {b.name}\n```\n\n```python\n{b.import_line}\n```")
+        how = (f"GPU block (experimental): a WGSL shader layer, used by name with `{b.import_line}`. `manimvox add "
+               f"{b.name}` copies it into the project to change it." if gpu
+               else f"```bash\nmanimvox add {b.name}\n```\n\n```python\n{b.import_line}\n```")
         out.append(f"### `{b.name}`\n\n{image}{b.description}\n\n{how}\n\n"
                    f"| Parameter | What it is |\n|---|---|\n{rows}\n\n**Returns:** {b.returns}\n")
     return "\n".join(out)

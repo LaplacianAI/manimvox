@@ -10,7 +10,7 @@ A block is a function that builds one kind of scene component from the kit's sha
 
 ## Find one
 
-Run `manimvox add --list`. Each line is a block's name, what it draws, and its tags. Check the list before you draw a chart, a set diagram, a sequence diagram or a code change by hand. GPU shader blocks are experimental: they are listed only while the `gpu` feature is on, and `add` cannot copy them yet. An episode uses one by name, under its picture, with `self.gpu("nebula-bg", ...)` once `series.json` has `"post": {"gpu": {"enabled": true}}`. Turn it on only after asking the user ([experimental features](../manimvox-cli/SKILL.md#experimental-features)).
+Run `manimvox add --list`. Each line is a block's name, what it draws, and its tags. Check the list before you draw a chart, a set diagram, a sequence diagram or a code change by hand. GPU shader blocks are experimental: they are listed only while the `gpu` feature is on. An episode uses one by name, with no import, under, over or after its picture as the block's `layer` says: `self.gpu("nebula-bg", ...)`, once `series.json` has `"post": {"gpu": {"enabled": true}}`. `manimvox add nebula-bg` copies one into the project to change it, and [writing a GPU block](references/writing-a-gpu-block.md) covers making your own. Turn the feature on only after asking the user ([experimental features](../manimvox-cli/SKILL.md#experimental-features)).
 
 | Block | Draws |
 |---|---|

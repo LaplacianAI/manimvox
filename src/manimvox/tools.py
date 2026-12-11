@@ -431,7 +431,7 @@ class BlockInfo:
     tags: list[str]
     import_line: str  # the line an episode uses after add_block
     source: str  # the registry folder the block was read from
-    kind: str = "manim"  # "gpu": an experimental WGSL layer that add_block cannot copy yet
+    kind: str = "manim"  # "gpu": an experimental WGSL layer, used by name with self.gpu("name")
 
 
 @dataclass(frozen=True)
@@ -511,8 +511,8 @@ def _roots(root: str | None) -> list[Path]:
 @_tool
 def list_blocks(root: str | None = None, project: str | None = None) -> BlocksResult:
     """List the blocks: ready-made charts and diagrams that add_block copies into a project. Blocks whose kind is
-    "gpu" (experimental shader layers that add_block cannot copy yet) are listed only while the experimental
-    feature "gpu" is on (see the experimental tool).
+    "gpu" (experimental shader layers, used by name with self.gpu("name"); add_block copies one to change it) are
+    listed only while the experimental feature "gpu" is on (see the experimental tool).
 
     Args:
         root: A registry folder of your own to read instead of the bundled one, or several joined by the path
@@ -533,12 +533,13 @@ def _add_blocks(project: str, names: list[str], force: bool, hint: str, roots: l
     from .blocks import blocks_path, get_block_multi, install_block
 
     blocks = [get_block_multi(n, roots or [blocks_path()]) for n in names]  # every name checked before anything is copied
-    gpu = [b.name for b in blocks if b.kind == "gpu"]
-    if gpu:  # refused for every name up front, so nothing is copied when any one is a GPU block
-        raise ValueError(f"{', '.join(gpu)}: a GPU block (experimental); `add` cannot copy its shader yet")
     pr = _open(project)
+    if any(b.kind == "gpu" for b in blocks):  # checked up front, so nothing is copied when the feature is off
+        from .experimental import require
+
+        require("gpu", pr.root)
     if not force:
-        clash = [b.name for b in blocks if (pr.root / "blocks" / f"{b.module}.py").exists()]
+        clash = [b.name for b in blocks if b.installed(pr.root).exists()]
         if clash:
             raise ValueError(f"already in this project: {', '.join(clash)} (they may hold your edits); {hint}")
     return AddResult(True, [AddedBlock(b.name, str(install_block(pr.root, b, force)), b.import_line, str(b.source))

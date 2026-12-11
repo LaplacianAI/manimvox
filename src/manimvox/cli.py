@@ -186,7 +186,7 @@ def _cmd_add(args) -> int:
         for b in all_blocks_multi(roots):
             if b.kind == "gpu" and not gpu_on:
                 continue
-            gpu = "  GPU block, experimental: add cannot copy it yet" if b.kind == "gpu" else ""
+            gpu = f"  GPU block, experimental: use it as {b.import_line}" if b.kind == "gpu" else ""
             print(f"{b.name:<18} {b.description}  [{', '.join(b.tags)}]  (from {b.source}){gpu}")
         if not args.list:
             print("add one: manimvox add <block>")

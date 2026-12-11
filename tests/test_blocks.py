@@ -710,9 +710,9 @@ def test_docs_gallery_lists_every_block_with_its_preview(tmp_path):
     assert len(blocks) == len(BLOCKS)
     for b in BLOCKS:
         assert f"### `{b.name}`" in page
-        if b.kind == "gpu":  # experimental: no `add` or import line, and a preview only once someone has drawn it
-            assert f"manimvox add {b.name}" not in page and "GPU block (experimental)" in page
-            assert b.import_line not in page
+        if b.kind == "gpu":  # experimental: used by name, copied only to change it; a preview once someone drew it
+            assert "GPU block (experimental)" in page and b.import_line in page
+            assert f"`manimvox add {b.name}` copies it into the project to change it" in page
         else:
             assert f"manimvox add {b.name}" in page and b.import_line in page
         if (b.path / "preview.png").is_file():
@@ -722,12 +722,35 @@ def test_docs_gallery_lists_every_block_with_its_preview(tmp_path):
             assert f"![{b.name}]" not in page
 
 
-def test_a_gpu_block_is_listed_but_not_added(tmp_path):
+def test_add_copies_a_gpu_block_as_its_folder(tmp_path):
+    from manimvox.blocks import get_block_multi
+
     nebula = get_block("nebula-bg", REG)
-    assert nebula.kind == "gpu" and all(b.kind == "manim" for b in BLOCKS if b.name != "nebula-bg")
-    with pytest.raises(ValueError, match="GPU block"):
+    assert nebula.kind == "gpu" and nebula.import_line == 'self.gpu("nebula-bg")'
+    dest = add_block(tmp_path, "nebula-bg", root=REG)
+    assert dest == tmp_path / "blocks" / "nebula-bg"
+    assert sorted(p.name for p in dest.iterdir()) == ["block.json", "block.py", "block.wgsl"]
+    assert get_block_multi("nebula-bg", [tmp_path / "blocks", REG]).path == dest  # the copy wins over the bundled one
+    with pytest.raises(ValueError, match="may hold your edits"):
         add_block(tmp_path, "nebula-bg", root=REG)
-    assert not (tmp_path / "blocks").exists()
+    (dest / "block.wgsl").write_text("// edited\n")
+    add_block(tmp_path, "nebula-bg", force=True, root=REG)
+    assert "edited" not in (dest / "block.wgsl").read_text()
+
+
+def test_the_add_tool_copies_a_gpu_block_only_with_the_feature_on(tmp_path, monkeypatch):
+    from manimvox.scaffold import new_project
+    from manimvox.tools import ToolError
+    from manimvox.tools import add_block as add_tool
+
+    root = new_project(tmp_path / "video", series="S", voice="fake:tone")
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    with pytest.raises(ToolError, match="experimental and off"):
+        add_tool(str(root), ["nebula-bg", "venn"])
+    assert not (root / "blocks" / "venn.py").exists()  # nothing copied when one name is refused
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    out = add_tool(str(root), ["nebula-bg"])
+    assert out.added[0].import_line == 'self.gpu("nebula-bg")' and (root / "blocks" / "nebula-bg" / "block.json").exists()
 
 
 def test_gpu_preview_needs_a_backend_to_write_and_says_it_skipped_a_check(tmp_path, monkeypatch, capsys):
@@ -805,7 +828,7 @@ def test_add_list_marks_a_gpu_block(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert main(["add", "--list"]) == 0
     line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("nebula-bg"))
-    assert "GPU block, experimental: add cannot copy it yet" in line
+    assert 'GPU block, experimental: use it as self.gpu("nebula-bg")' in line
 
 
 def test_an_unknown_block_kind_is_refused(tmp_path):
