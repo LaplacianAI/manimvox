@@ -736,6 +736,16 @@ def test_add_copies_a_gpu_block_as_its_folder(tmp_path):
     (dest / "block.wgsl").write_text("// edited\n")
     add_block(tmp_path, "nebula-bg", force=True, root=REG)
     assert "edited" not in (dest / "block.wgsl").read_text()
+    (dest / "block.wgsl").write_text("// edited\n")
+    add_block(tmp_path, "nebula-bg", force=True, root=tmp_path / "blocks")  # the copy onto itself keeps the edit
+    assert (dest / "block.wgsl").read_text() == "// edited\n"
+    assert sorted(p.name for p in (tmp_path / "blocks").iterdir()) == ["nebula-bg"]  # no temp folder left
+    import shutil
+
+    shutil.rmtree(dest)
+    dest.write_text("stray")  # a file in the folder's place is replaced, not a traceback
+    add_block(tmp_path, "nebula-bg", force=True, root=REG)
+    assert (dest / "block.json").is_file()
 
 
 def test_the_add_tool_copies_a_gpu_block_only_with_the_feature_on(tmp_path, monkeypatch):

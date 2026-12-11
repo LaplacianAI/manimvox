@@ -205,12 +205,24 @@ def install_block(project_root: Path, b: Block, force: bool = False) -> Path:
 
         data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
         shader = gpu_shader_file(b.path, data)
-        if dest.exists():
-            shutil.rmtree(dest)
-        dest.mkdir()
-        for f in (b.path / "block.json", b.path / "block.py", shader):  # what `blocks check` needs; no demo or preview
-            if f.is_file():
-                shutil.copyfile(f, dest / f.name)
+        if dest.resolve() == b.path.resolve():  # the copy is already where it would go: replacing it would wipe it
+            return dest
+        tmp = d / f".{b.name}.adding"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir()
+        try:
+            for f in (b.path / "block.json", b.path / "block.py", shader):  # what `blocks check` needs; no demo
+                if f.is_file():
+                    shutil.copyfile(f, tmp / f.name)
+            if dest.is_dir() and not dest.is_symlink():
+                shutil.rmtree(dest)
+            elif dest.exists() or dest.is_symlink():
+                dest.unlink()
+            tmp.rename(dest)
+        except OSError as e:
+            raise ValueError(f"could not copy {b.name} to {dest}: {e}") from e
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         return dest
     if not (d / "__init__.py").exists():
         (d / "__init__.py").write_text(INIT, encoding="utf-8")
