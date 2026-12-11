@@ -98,7 +98,7 @@ Chromium is started only when no wgpu renderer works, since `auto` reaches it on
 
 ### GPU layers in an episode
 
-With `gpu` on and `"post": {"gpu": {"enabled": true}}` in `series.json`, an episode can put a GPU block under its picture: `sky = self.gpu("nebula-bg", hue="accent")` (see the [author guide](../manimvox-core/references/author-guide.md)). Manim then renders with a clear background and `draft` and `render` draw the layers under it on the renderer `post.gpu.renderer` names (`auto` by default), printing `gpu: layers on <id>`. With no working renderer, `render` stops before Manim and says so; pass `--gpu-fallback` (`gpu_fallback=true` for the tool) only when the user accepts a video without the layers. A `draft` leaves them out on its own, with a `warning:` line, so drafts never need a GPU.
+With `gpu` on and `"post": {"gpu": {"enabled": true}}` in `series.json`, an episode can put a GPU block under its picture: `sky = self.gpu("nebula-bg", hue="accent")` (see the [author guide](../manimvox-core/references/author-guide.md)). Manim then renders with a clear background and `draft` and `render` draw the layers under it on the renderer `post.gpu.renderer` names (`auto` by default), printing `gpu: layers on <id>`. With no working renderer (or the `gpu` feature off), `render` stops before Manim and says so; pass `--gpu-fallback` (`gpu_fallback=true` for the tool) only when the user accepts a video without the layers. A `draft` leaves them out on its own, with a `warning:` line, so drafts never need a GPU.
 
 ## Reading the output
 

@@ -119,7 +119,9 @@ class GpuHandle:
 
     def set(self, run_time: float = 0.0, rate: str = "smooth", **values) -> GpuEvent:
         """Ease uniforms to new values over `run_time` (0: at once). Only an f32 uniform eases: a theme role, an
-        integer or a vector changes at once, so setting one needs run_time=0."""
+        integer or a vector changes at once, so setting one needs run_time=0. This run_time decides: a set() made with
+        run_time=0 stays instant inside say() or a play(run_time=...), while one made with a run_time eases over the
+        time the play gives it, like show() and pulse()."""
         if not values:
             raise ValueError("set() needs at least one uniform, such as set(intensity=0.3)")
         _check_values(self._uniforms, {**self.layer.values, **values})

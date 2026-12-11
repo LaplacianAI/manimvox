@@ -79,7 +79,7 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
                 a = px[..., 3:] * (s.opacity / 255.0)
                 img += (np.minimum(px[..., :3] * s.gain, 255.0) - img) * a
             a = rgba[..., 3:].astype(np.float32) / 255.0
-            img += (rgba[..., :3].astype(np.float32) - img) * a
+            img = img * (1.0 - a) + rgba[..., :3]  # Manim's clear render is premultiplied (cairo ARGB32)
             out.add(np.clip(img + 0.5, 0, 255).astype(np.uint8))
             n += 1
             if progress is not None:

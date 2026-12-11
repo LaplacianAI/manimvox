@@ -537,7 +537,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--voice", default=None, help="engine:voice (overrides series.json)")
     s.add_argument("-y", "--yes", action="store_true", default=argparse.SUPPRESS, help="answer yes to confirmations")
     s.add_argument("--gpu-fallback", action="store_true",
-                   help="with post.gpu on (experimental), leave the GPU layers out when no GPU renderer works here")
+                   help="with post.gpu on (experimental), leave the GPU layers out when no GPU renderer works here "
+                        "or the gpu feature is off")
     s.set_defaults(func=_cmd_render)
 
     s = p._sub.add_parser("sheets", help="contact sheets of the finished video (else the last draft)")

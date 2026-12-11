@@ -48,9 +48,9 @@ def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Calla
     try:
         require("gpu", project.root)
     except ExperimentalOff as e:
-        if quality != "draft":
+        if quality != "draft" and not fallback:
             raise
-        note(f"warning: the GPU layers are left out of this draft: {e}")
+        note(f"warning: the GPU layers are left out: {e}")
         return None
     try:
         found, be = select(project.post.gpu.renderer)
@@ -189,19 +189,20 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
         roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
         if layers and backend is not None:
             note(f"gpu: drawing {len(layers)} layer{'s' if len(layers) != 1 else ''} under the picture ...")
-        compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every(note))
+        compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every())
     except RenderError:
         raise
     except Exception as e:  # a shader, device, frame or timeline fault, named for the episode it hit
         raise RenderError(f"gpu compose failed for {ep.stem}: {type(e).__name__}: {e}") from e
 
 
-def _every(note: Callable[[str], None], seconds: float = 10.0) -> Callable[[int], None]:
-    """A compose progress callback that notes the frame count at most once every `seconds`."""
+def _every(seconds: float = 10.0) -> Callable[[int], None]:
+    """A compose progress callback that prints the frame count to stderr at most once every `seconds`: a sign of
+    life on a long composite, kept out of the notes a render returns to an agent."""
     last = [time.monotonic()]
 
     def progress(n: int) -> None:
         if time.monotonic() - last[0] >= seconds:
             last[0] = time.monotonic()
-            note(f"gpu: {n} frames composited")
+            print(f"gpu: {n} frames composited", file=sys.stderr, flush=True)
     return progress

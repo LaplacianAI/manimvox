@@ -286,14 +286,17 @@ def test_verbs_refuse_what_the_block_does_not_offer(monkeypatch):
 W, H = 64, 36
 
 
-def _clear_clip(path: Path, n: int = 3) -> Path:
-    """A transparent clip like Manim's: clear everywhere but an opaque white square in the middle."""
+def _clear_clip(path: Path, n: int = 3, half: bool = False) -> Path:
+    """A transparent clip like Manim's: clear everywhere but an opaque white square in the middle, and with `half`
+    a 50% white square in a corner, premultiplied as Manim writes it (128, 128, 128, 128)."""
     with av.open(str(path), "w") as c:
         s = c.add_stream("qtrle", rate=10)
         s.width, s.height, s.pix_fmt = W, H, "argb"
         for _ in range(n):
             rgba = np.zeros((H, W, 4), np.uint8)
             rgba[12:24, 24:40] = 255
+            if half:
+                rgba[0:12, 0:16] = 128
             for p in s.encode(av.VideoFrame.from_ndarray(rgba, format="rgba")):
                 c.mux(p)
         for p in s.encode():
@@ -347,6 +350,14 @@ def test_compose_without_a_backend_draws_the_ground_and_manim_only(tmp_path):
     compose(src, [_layer(t0=0.0)], THEME, tmp_path / "out.mp4", None, [blocks_path()])
     f = _frames(tmp_path / "out.mp4")[0]
     assert f[2, 2].max() < 30 and (f[18, 32] > 200).all()
+
+
+def test_a_half_clear_manim_pixel_is_blended_premultiplied(tmp_path):
+    src = _clear_clip(tmp_path / "clear.mov", half=True)
+    compose(src, [_layer(t0=0.0)], THEME, tmp_path / "out.mp4", _Flat(), [blocks_path()])
+    r, g, b = (int(c) for c in _frames(tmp_path / "out.mp4")[0][6, 8])
+    # 50% white over the blue layer is (128, 128, 255); a straight-alpha blend would halve it again to (64, 64, 191)
+    assert abs(r - 128) < 16 and abs(g - 128) < 16 and b > 235
 
 
 def test_compose_removes_the_output_when_it_fails(tmp_path):
@@ -417,14 +428,16 @@ def test_gpu_backend_falls_back_for_drafts_and_when_asked(tmp_path, monkeypatch,
 def test_gpu_backend_needs_the_experimental_feature(tmp_path, monkeypatch):
     monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     with pytest.raises(ExperimentalOff):
-        runner._gpu_backend(_project(tmp_path), "final", True, lambda s: None)
+        runner._gpu_backend(_project(tmp_path), "final", False, lambda s: None)
 
 
-def test_a_draft_without_the_experimental_feature_leaves_the_layers_out(tmp_path, monkeypatch):
+@pytest.mark.parametrize("quality, fallback", [("draft", False), ("final", True)])
+def test_without_the_experimental_feature_a_draft_or_fallback_leaves_the_layers_out(tmp_path, monkeypatch, quality,
+                                                                                     fallback):
     monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     notes = []
-    assert runner._gpu_backend(_project(tmp_path), "draft", False, notes.append) is None
-    assert "left out of this draft" in notes[0]
+    assert runner._gpu_backend(_project(tmp_path), quality, fallback, notes.append) is None
+    assert "GPU layers are left out" in notes[0]
 
 
 def test_gpu_backend_refuses_an_unknown_renderer_name(tmp_path, monkeypatch):
@@ -546,14 +559,15 @@ def test_a_render_with_no_layers_still_draws_the_ground(tmp_path, monkeypatch):
     assert built.exists() and not built.with_suffix(".mov").exists()
 
 
-def test_compose_progress_is_throttled(monkeypatch):
-    notes, now = [], [0.0]
+def test_compose_progress_is_throttled(monkeypatch, capsys):
+    now = [0.0]
     monkeypatch.setattr(runner.time, "monotonic", lambda: now[0])
-    progress = runner._every(notes.append, seconds=10)
+    progress = runner._every(seconds=10)
     for n in range(1, 31):
         now[0] = n  # a frame a second
         progress(n)
-    assert notes == ["gpu: 10 frames composited", "gpu: 20 frames composited", "gpu: 30 frames composited"]
+    err = capsys.readouterr().err.splitlines()
+    assert err == ["gpu: 10 frames composited", "gpu: 20 frames composited", "gpu: 30 frames composited"]
 
 
 # ------------------------------------------------------------------ on a real GPU
