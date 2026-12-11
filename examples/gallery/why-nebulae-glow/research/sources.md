@@ -31,6 +31,9 @@ Fetched 2026-12-11 with the user's go-ahead. Short quotes only; OpenStax is CC B
   - Pleiades: "The bluish light surrounding the stars in this image is an example of a reflection nebula."; the cluster "is about 400 light-years from the Sun".
   - Stars cooler than about 25,000 K have little UV shorter than 91.2 nm, "the wavelength required to ionize hydrogen", so their reflection nebulae outshine emission nebulae; hotter stars' emission nebulae "generally outshine the reflection nebulae."
   - Grains are 10 to 100 nanometres across.
+- **HUB** ESA/Hubble, heic0601a "Hubble's sharpest view of the Orion Nebula": https://esahubble.org/images/heic0601a/
+  - Credit: "NASA, ESA, M. Robberto (Space Telescope Science Institute/ESA) and the Hubble Space Telescope Orion Treasury Project Team". Licence CC BY 4.0 per https://esahubble.org/copyright/ (credit unaltered; changes beyond resizing and cropping must be noted).
+  - Same credit line, Orion Treasury Project and 520 exposures as the image on NASA's Messier 42 page; the pages do not name each other, so the colour key is quoted as NASA's.
 - **M42** NASA Science, "Messier 42 (The Orion Nebula)": https://science.nasa.gov/mission/hubble/science/explore-the-night-sky/hubble-messier-catalog/messier-42/
   - "1,500 light-years"; "the closest large star-forming region to Earth"; a "stellar nursery".
   - "four massive, young stars that shape the nebula", "called the Trapezium".

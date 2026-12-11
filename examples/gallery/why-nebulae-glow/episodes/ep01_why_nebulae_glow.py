@@ -1,8 +1,9 @@
 """Why nebulae glow: one hydrogen atom's round trip, from the Orion Nebula and back.
 
-The nebula behind the opening, chapter 1, chapter 5 and the ending is the experimental GPU block nebula-bg, its
-frames rendered by tools/nebula_frames.py on the renderer `manimvox gpu status` picks (build/nebula/*.jpg), and
-played here as an ImageMobject whose pixels change every frame. It is an illustration, and says so on screen.
+The nebula behind the opening, chapter 1, chapter 5 and the ending is rendered on the GPU: shaders/orion.wgsl, a
+raymarched emission nebula, drawn by tools/nebula_frames.py on the renderer `manimvox gpu status` picks, as three
+clips (build/orion-wide, orion-fly, orion-close) played here as an ImageMobject whose pixels change every frame.
+Chapter 5 shows Hubble's real image of the Orion Nebula (build/hubble/heic0601a.jpg, ESA/Hubble, CC BY 4.0).
 """
 from pathlib import Path
 
@@ -10,9 +11,13 @@ from PIL import Image
 
 from manimvox.kit import *
 
-FRAMES = Path(__file__).resolve().parent.parent / "build" / "nebula"
+BUILD = Path(__file__).resolve().parent.parent / "build"
+CLIPS = {"wide": "orion-wide", "fly": "orion-fly", "close": "orion-close"}
+HUBBLE = BUILD / "hubble" / "heic0601a.jpg"
+HUBBLE_CREDIT = ("Image: NASA, ESA, M. Robberto (Space Telescope Science Institute/ESA) and the Hubble Space Telescope "
+                 "Orion Treasury Project Team · CC BY 4.0 · cropped")
 FPS = 30
-F = np.array([1.1, 0.35, 0.0])  # the Trapezium, in the opening framing
+F = np.array([1.1, 0.35, 0.0])  # the Trapezium, in the opening framing (the shader's fx, fy)
 ATOM = np.array([0.0, -0.25, 0.0])
 RINGS = (0.75, 1.35, 1.95)
 # the energy staircase: level -> (x0, x1, y); level 1 is the ground, the 2 -> 1 step is the tall one
@@ -20,57 +25,88 @@ LEVELS = {3: (-1.6, 0.6, 1.55), 2: (-3.8, -1.6, 0.15), 1: (-6.0, -3.8, -2.0)}
 
 
 # ------------------------------------------------------------------ the GPU nebula
-def nebula(zoom):
-    """The nebula-bg frames, full frame, playing at 30 frames a second (forwards, then backwards) while on stage.
-    `zoom` (a ValueTracker) scales it about F, so the view can push into the Trapezium and back."""
-    files = sorted(FRAMES.glob("*.jpg"))
-    if not files:
-        raise RuntimeError("no nebula frames: run  uv run python tools/nebula_frames.py build/nebula 0 60")
+def nebula():
+    """The GPU clips, full frame, at 30 frames a second while on stage. "wide" plays forwards then backwards and keeps
+    its place between scenes; fly() plays "fly" once from its start (the push into the Trapezium) and then "close";
+    view("wide") goes back."""
+    seqs = {k: sorted((BUILD / d).glob("*.jpg")) for k, d in CLIPS.items()}
+    missing = [d for k, d in CLIPS.items() if not seqs[k]]
+    if missing:
+        raise RuntimeError(f"no GPU frames in build/{', build/'.join(missing)}: see README.md, Make it")
 
-    def frame(i):
-        return np.array(Image.open(files[i]).convert("RGBA"))
+    def load(path):
+        return np.array(Image.open(path).convert("RGBA"))
 
-    img = ImageMobject(frame(0)).set_z_index(-10)
-    w, h = config.frame_width + 0.05, config.frame_height + 0.05
-    img.stretch_to_fit_width(w).stretch_to_fit_height(h).move_to(ORIGIN)
-    img.t, img.i = 0.0, 0
+    img = ImageMobject(load(seqs["wide"][0])).set_z_index(-10)
+    img.stretch_to_fit_width(config.frame_width + 0.05).stretch_to_fit_height(config.frame_height + 0.05)
+    img.move_to(ORIGIN)
+    img.seq, img.clock, img.key = "wide", {"wide": 0.0, "fly": 0.0, "close": 0.0}, None
 
     def tick(m, dt):
-        m.t += dt
-        n = len(files)
-        k = int(m.t * FPS) % (2 * n - 2)
-        i = k if k < n else 2 * n - 2 - k
-        if i != m.i:
-            m.pixel_array = frame(i)
-            m.i = i
-        z = zoom.get_value()
-        m.stretch_to_fit_width(w * z).stretch_to_fit_height(h * z).move_to(F + (ORIGIN - F) * z)
+        m.clock[m.seq] += dt
+        files = seqs[m.seq]
+        n, k = len(files), int(m.clock[m.seq] * FPS)
+        if m.seq == "fly" and k >= n:
+            m.seq, m.clock["close"] = "close", 0.0
+            files, n, k = seqs["close"], len(seqs["close"]), 0
+        i = min(k, n - 1) if m.seq == "fly" else (k % (2 * n - 2) if k % (2 * n - 2) < n else 2 * n - 2 - k % (2 * n - 2))
+        if (m.seq, i) != m.key:
+            m.pixel_array = load(files[i])
+            m.key = (m.seq, i)
 
+    def fly():
+        img.seq, img.clock["fly"] = "fly", 0.0
+
+    def view(name):
+        img.seq = name
+
+    img.fly, img.view = fly, view
     img.add_updater(tick)
     return img
 
 
+def hubble():
+    """Hubble's Orion mosaic, cropped to 16:9 around the Trapezium, full frame."""
+    im = Image.open(HUBBLE).convert("RGB")
+    w, h = im.size
+    ch = int(w * 9 / 16)
+    top = int(h * 0.47) - ch // 2
+    im = im.crop((0, top, w, top + ch)).resize((1920, 1080), Image.LANCZOS)
+    pic = ImageMobject(np.array(im.convert("RGBA"))).set_z_index(-6)
+    return pic.stretch_to_fit_width(config.frame_width + 0.05).stretch_to_fit_height(config.frame_height + 0.05)
+
+
 def zoomed(group, zoom):
-    """Keep `group` (stars) scaled about F with the nebula."""
+    """Keep `group` scaled about F as the view pushes in."""
     home = group.copy()
     group.add_updater(lambda m: m.become(home.copy().scale(zoom.get_value(), about_point=F)))
     return group
 
 
+def glow(colour, r, core=None, layers=7, peak=0.55, spread=0.55):
+    """A light source: a bright core in soft rings that fade outwards, like a bloom on a photograph."""
+    halo = VGroup(*[Dot(radius=r * (1 + i * spread), color=colour).set_opacity(peak * 0.6 ** i)
+                    for i in range(layers)][::-1])
+    return VGroup(halo, Dot(radius=r * 0.55, color=core or INK))
+
+
+def star(p, size=1.0):
+    """A bright star as a telescope sees it: a blue-white core, a bloom, and four diffraction spikes."""
+    g = glow(interpolate_color(ManimColor(BLUE), ManimColor(INK), 0.5), 0.05 * size, layers=6, peak=0.6)
+    spikes = VGroup()
+    for d in (RIGHT, LEFT, UP, DOWN):
+        for k in range(6):
+            a, b = 0.06 * size + k * 0.07 * size, 0.06 * size + (k + 1) * 0.07 * size
+            spikes.add(Line(d * a, d * b).set_stroke(INK, 1.6, 0.75 * (1 - k / 6) ** 2))
+    return VGroup(spikes, g).move_to(p)
+
+
 def sky():
-    """Faint stars and the four bright stars of the Trapezium at F."""
-    rng = np.random.default_rng(7)
-    dots = VGroup()
-    for _ in range(150):
-        x, y = rng.uniform(-7.1, 7.1), rng.uniform(-4.0, 4.0)
-        r = rng.uniform(0.006, 0.026)
-        dots.add(Dot([x, y, 0], radius=r, color=INK).set_opacity(rng.uniform(0.25, 0.85)))
-    trap = VGroup()
-    for dx, dy in ((-0.26, 0.15), (0.2, 0.24), (0.28, -0.12), (-0.12, -0.22)):
-        p = F + np.array([dx, dy, 0])
-        trap.add(VGroup(Dot(p, radius=0.15, color=INK).set_opacity(0.06), Dot(p, radius=0.09, color=INK).set_opacity(0.1),
-                         Dot(p, radius=0.045, color=INK)))
-    return dots.set_z_index(-9), trap.set_z_index(-9)
+    """The four bright stars of the Trapezium at F."""
+    trap = VGroup(*[star(F + np.array([dx, dy, 0]), s)
+                    for (dx, dy), s in zip(((-0.26, 0.15), (0.2, 0.24), (0.28, -0.12), (-0.12, -0.22)),
+                                           (1.25, 1.0, 1.1, 0.85))])
+    return trap.set_z_index(-9)
 
 
 def soft(colour, w, h, at, peak=0.16, layers=6, angle=0.0):
@@ -85,13 +121,33 @@ def cover(opacity):
                      fill_color=BG, fill_opacity=opacity).set_z_index(-8)
 
 
+def wavelength(nm):
+    """The colour of light of a wavelength in nanometres, 380 to 750, as a screen can show it (Bruton's fit)."""
+    if nm < 440:
+        r, g, b = -(nm - 440) / 60, 0.0, 1.0
+    elif nm < 490:
+        r, g, b = 0.0, (nm - 440) / 50, 1.0
+    elif nm < 510:
+        r, g, b = 0.0, 1.0, -(nm - 510) / 20
+    elif nm < 580:
+        r, g, b = (nm - 510) / 70, 1.0, 0.0
+    elif nm < 645:
+        r, g, b = 1.0, -(nm - 645) / 65, 0.0
+    else:
+        r, g, b = 1.0, 0.0, 0.0
+    fade = 0.3 + 0.7 * (nm - 380) / 40 if nm < 420 else (0.3 + 0.7 * (750 - nm) / 50 if nm > 700 else 1.0)
+    return ManimColor.from_rgb(tuple(max(0.0, c * fade) ** 0.8 for c in (r, g, b)))
+
+
 # ------------------------------------------------------------------ pieces of the atom
 def photon(colour, length=1.3, cycles=4):
-    """A short wave packet along +x, centred on the origin."""
+    """A short wave packet of light along +x, centred on the origin: a bright core inside a soft glow."""
     def f(t):
         env = np.sin(np.pi * (t + length / 2) / length)
         return np.array([t, 0.13 * env * np.sin(2 * np.pi * cycles * t / length), 0])
-    return ParametricFunction(f, t_range=[-length / 2, length / 2, 0.01]).set_stroke(colour, 4)
+    core = interpolate_color(ManimColor(colour), ManimColor(INK), 0.35)
+    return VGroup(*[ParametricFunction(f, t_range=[-length / 2, length / 2, 0.01]).set_stroke(c, w, o)
+                    for c, w, o in ((colour, 16, 0.10), (colour, 8, 0.28), (core, 3, 1.0))])
 
 
 def sent(colour, start, direction, dist=3.0, run_time=1.2):
@@ -134,16 +190,15 @@ class Ep01(Episode):
 
     def build(self):
         zoom = ValueTracker(1.0)
-        neb = nebula(zoom)
-        stars, trap = sky()
-        zoomed(stars, zoom)
+        neb = nebula()
+        trap = sky()
         zoomed(trap, zoom)
         shade = cover(0.0)
-        tag = note("illustration: drawn by a GPU shader (nebula-bg), not a photograph")
+        tag = note("rendered on the GPU: a simulated nebula, not a photograph")
         tag.move_to([6.5 - tag.width / 2, -3.3, 0])
 
         # ---------------------------------------------------------- opening: the cold open
-        self.add(neb, stars, trap, shade)
+        self.add(neb, trap, shade)
         self.say("This is the Orion Nebula, about fifteen hundred light-years away: a cloud of gas, glowing red "
                  "around four young stars.",
                  FadeIn(tag), Indicate(trap, color=INK, scale_factor=1.3), run_time=1.6)
@@ -157,9 +212,10 @@ class Ep01(Episode):
                    "gives back.", question="Nothing here is burning. So why does it glow?", card=False, leave=[q])
 
         # ---------------------------------------------------------- 1 the light from the stars
-        self.chapter("The light from the stars", card=False, keep=[neb, stars, trap, shade, tag])
+        self.chapter("The light from the stars", card=False, keep=[neb, trap, shade, tag])
         t1, t1_in = self.title("The light from the stars", blur_in)
         trap_lbl = chip("the Trapezium", INK, 18)
+        neb.fly()  # the GPU's push into the Trapezium, frame for frame with the zoom below
         self.say("At the heart of the nebula sit four massive, young stars, called the Trapezium.",
                  t1_in, zoom.animate.set_value(2.6), shade.animate.set_fill(opacity=0.25), run_time=2.4)
         trap_lbl.next_to(trap, DOWN, buff=0.35)
@@ -169,11 +225,11 @@ class Ep01(Episode):
         self.say("Stars this hot pour out ultraviolet: light with waves too short for our eyes to see.",
                  LaggedStart(*[w.animate.scale(14).set_stroke(opacity=0) for w in waves], lag_ratio=0.3),
                  FadeIn(uv_lbl), run_time=3.0)
-        hollow = soft(BG, 5.2, 3.6, trap.get_center(), peak=0.6, layers=8)
+        hollow = DashedVMobject(Ellipse(width=5.0, height=3.4).move_to(trap), num_dashes=40).set_stroke(MUTED, 2, 0.7)
         temp = chip("about 10,000 K", WARN, 18).move_to(trap.get_center() + np.array([2.9, 1.2, 0]))
         self.say("That ultraviolet is strong enough to carve a hollow in the nebula, and it heats the gas around "
                  "the stars to about ten thousand kelvin.",
-                 FadeIn(hollow), FadeIn(temp, shift=DOWN * 0.2), run_time=2.0)
+                 Create(hollow), FadeIn(temp, shift=DOWN * 0.2), run_time=2.0)
         gas = chip("mostly hydrogen", ACCENT, 18).move_to([-4.0, -1.2, 0])
         self.say("And most of that gas is hydrogen, the simplest atom there is.", FadeIn(gas, scale=1.1))
         tk1 = self.takeaway("The stars shine ultraviolet into a cloud of hydrogen.", y=-2.45)
@@ -185,8 +241,8 @@ class Ep01(Episode):
                      transition=iris(trap.get_center()), entrance=words_in, number=False)
         zoom.set_value(1.0)
         shade.set_fill(opacity=0.0)
-        proton = Dot(ATOM, radius=0.2, color=ORANGE)
-        electron = Dot(ATOM + RIGHT * RINGS[0], radius=0.09, color=INK)
+        proton = glow(ORANGE, 0.17, core=interpolate_color(ManimColor(ORANGE), ManimColor(INK), 0.5)).move_to(ATOM)
+        electron = glow(BLUE, 0.07, layers=5, peak=0.5).move_to(ATOM + RIGHT * RINGS[0])
         p_lbl = T("proton", 18, ORANGE).next_to(proton, DOWN, buff=0.2)
         e_lbl = T("electron", 18, INK).next_to(electron, RIGHT, buff=0.15)
         self.say("Here is one hydrogen atom: a single proton, and a single electron bound to it.",
@@ -212,7 +268,7 @@ class Ep01(Episode):
         while len(field) < 26:
             p = np.array([rng.uniform(-6.2, 6.2), rng.uniform(-3.0, 2.8), 0])
             if np.linalg.norm(p - ATOM) > 2.4:
-                field.add(Dot(p, radius=rng.uniform(0.07, 0.12), color=ORANGE).set_opacity(0.55))
+                field.add(glow(ORANGE, rng.uniform(0.06, 0.1), layers=4, peak=0.3).move_to(p))
         self.say("Near a hot star, this is the normal state. At any moment, most of the atoms there have lost their "
                  "electron.", LaggedStart(*[FadeIn(d, scale=0.4) for d in field], lag_ratio=0.08), run_time=2.6)
         tk2 = self.takeaway("Ultraviolet strips hydrogen to a bare proton.", y=2.7)
@@ -224,7 +280,7 @@ class Ep01(Episode):
         self.chapter("The fall", bridge="But a bare proton doesn't stay bare for long.", transition="dip",
                      card=False, keep=[proton, p_lbl, rings, nums])
         t3, t3_in = self.title("The fall", lambda m: slot([T("The catch", 34, MUTED, BOLD)], m))
-        free = Dot([6.4, 2.6, 0], radius=0.09, color=INK)
+        free = glow(BLUE, 0.07, layers=5, peak=0.5).move_to([6.4, 2.6, 0])
         pull = always_redraw(lambda: DashedLine(proton.get_center(), free.get_center(), dash_length=0.1)
                              .set_stroke(MUTED, 1.5, 0.6))
         self.add(free, pull)
@@ -262,7 +318,7 @@ class Ep01(Episode):
                  "over.", FadeOut(fast), FadeIn(cyc), Create(arcs), run_time=2.2)
         box_c = np.array([3.4, -1.9, 0])
         inn = arrow(box_c + LEFT * 2.2, box_c + LEFT * 0.35, color=VIOLET)
-        dot = Dot(box_c, radius=0.14, color=ORANGE)
+        dot = glow(ORANGE, 0.12, layers=5).move_to(box_c)
         out = arrow(box_c + RIGHT * 0.35, box_c + RIGHT * 2.2, color=ACCENT)
         fl = T("fluorescence", 20, INK, BOLD).next_to(dot, DOWN, buff=0.35)
         self.say("So the gas takes in light we can't see and gives it back as light we can. That swap is called "
@@ -288,20 +344,22 @@ class Ep01(Episode):
                       color=INK)
         vis_t = T("visible", 18, INK).next_to(down2, RIGHT, buff=0.2)
         self.say("But a step that lands on level two gives out visible light.", Create(down2), FadeIn(vis_t))
-        # the visible strip: violet to red, a dim band with hydrogen's line on it
+        # the visible strip in the colours of real light (not theme roles: the colour of a wavelength is physics),
+        # dim, with hydrogen's one bright line on it as a spectrograph shows an emission line
         x0, x1, y = -5.6, 5.6, -2.95
-        cols = [VIOLET, BLUE, TEAL, OK, WARN, ORANGE, ERROR, ACCENT]
         band = VGroup()
-        n = 70
+        n = 150
         for i in range(n):
-            a = i / (n - 1) * (len(cols) - 1)
-            c = interpolate_color(ManimColor(cols[int(a)]), ManimColor(cols[min(int(a) + 1, len(cols) - 1)]), a % 1)
-            band.add(Rectangle(width=(x1 - x0) / n + 0.01, height=0.32, stroke_width=0, fill_color=c,
-                               fill_opacity=0.22).move_to([x0 + (i + 0.5) * (x1 - x0) / n, y, 0]))
+            nm_i = 400 + 300 * (i + 0.5) / n
+            band.add(Rectangle(width=(x1 - x0) / n + 0.01, height=0.32, stroke_width=0, fill_color=wavelength(nm_i),
+                               fill_opacity=0.28).move_to([x0 + (i + 0.5) * (x1 - x0) / n, y, 0]))
         ends = VGroup(T("violet", 16, MUTED).next_to(band, DOWN, buff=0.08).align_to(band, LEFT),
                       T("red", 16, MUTED).next_to(band, DOWN, buff=0.08).align_to(band, RIGHT))
         line_x = x0 + (656 - 400) / 300 * (x1 - x0)  # placed by wavelength on a violet-to-red strip
-        hline = Line([line_x, y - 0.22, 0], [line_x, y + 0.22, 0]).set_stroke(ACCENT, 7)
+        red_656 = wavelength(656)
+        hline = VGroup(*[Line([line_x, y - 0.22 - e, 0], [line_x, y + 0.22 + e, 0]).set_stroke(c, w, o)
+                         for c, w, o, e in ((red_656, 26, 0.12, 0.12), (red_656, 12, 0.35, 0.05),
+                                            (interpolate_color(red_656, ManimColor(INK), 0.4), 4, 1.0, 0.0))])
         nm = T("656 nm", 20, ACCENT, BOLD).next_to(hline, UP, buff=0.12)
         start = [LEVELS[3][0] + 0.35, (LEVELS[3][2] + LEVELS[2][2]) / 2, 0]
         ph = photon(ACCENT).move_to(start)
@@ -322,24 +380,26 @@ class Ep01(Episode):
         # ---------------------------------------------------------- 5 other colours, and back out
         self.chapter("Other colours, and back out", bridge="So is all of it red?", transition="blur",
                      entrance=letters_in, number=False)
-        h_atom = VGroup(Dot(radius=0.18, color=ORANGE), Circle(radius=0.6).set_stroke(ACCENT, 3))
-        o_atom = VGroup(Dot(radius=0.22, color=MUTED), Circle(radius=0.6).set_stroke(TEAL, 3),
-                        Circle(radius=0.95).set_stroke(TEAL, 2, 0.5))
+        h_atom = VGroup(glow(ACCENT, 0.5, core=ORANGE, layers=5, peak=0.3), glow(ORANGE, 0.14, layers=4))
+        o_atom = VGroup(glow(TEAL, 0.62, core=MUTED, layers=5, peak=0.3), glow(MUTED, 0.18, layers=4))
         pair = VGroup(VGroup(h_atom, T("hydrogen", 18, ACCENT).next_to(h_atom, DOWN, buff=0.4)),
                       VGroup(o_atom, T("oxygen", 18, TEAL).next_to(o_atom, DOWN, buff=0.25))).arrange(RIGHT, buff=2.4)
         pair.move_to([0, 0.2, 0])
         self.say("Not quite. Other atoms near the stars are stripped and caught too, and give back colours of their "
                  "own.", FadeIn(pair[0]), FadeIn(pair[1], shift=LEFT * 0.3), run_time=1.6)
-        self.add(neb, stars, trap, shade)
-        shade.set_fill(opacity=1.0)
-        patch = VGroup(soft(TEAL, 4.6, 2.6, [-3.4, 1.3, 0], peak=0.3, layers=8),
-                       soft(TEAL, 2.6, 1.6, [-2.8, 1.6, 0], peak=0.2, layers=6))
-        hub = note("in Hubble's image of the Orion Nebula: orange = hydrogen, green = oxygen")
-        hub.move_to([0, -2.85, 0])
+        # the real thing: Hubble's image of the Orion Nebula, with its credit, then back to the GPU's nebula
+        photo = hubble()
+        hub = chip("Hubble's image of the Orion Nebula · NASA: orange = hydrogen, green = oxygen", INK, 18)
+        hub.move_to([0, 2.75, 0])
+        credit = P(HUBBLE_CREDIT, 14, INK, max_w=12.6, align="center").move_to([0, -3.2, 0])
+        credit_bg = box(credit.width + 0.4, credit.height + 0.2, fill=BG, stroke=BG).move_to(credit).set_opacity(0.6)
         with self.narrate("In Hubble's image of the Orion Nebula, the green marks oxygen."):
-            self.play(FadeOut(pair), shade.animate.set_fill(opacity=0.25), FadeIn(patch), FadeIn(tag),
-                      run_time=1.2)
-            self.play(FadeIn(hub), run_time=0.6)
+            self.play(FadeOut(pair), run_time=0.5)
+            self.play(FadeIn(photo), run_time=1.0)
+            self.play(FadeIn(hub, shift=DOWN * 0.15), FadeIn(credit_bg), FadeIn(credit), run_time=0.6)
+        neb.view("wide")
+        shade.set_fill(opacity=0.25)
+        self.add(neb, trap, shade)
         haze = VGroup(soft(BLUE, 5.0, 1.8, [3.8, -1.4, 0], peak=0.28, layers=8, angle=0.3),
                       soft(BLUE, 2.6, 1.0, [4.4, -1.1, 0], peak=0.16, layers=6, angle=0.3))
         dust = VGroup()
@@ -351,19 +411,20 @@ class Ep01(Episode):
                          for v in (UR * 0.75, RIGHT, DR * 0.75, UP * 0.9)])
         size = T("dust grains: 10 to 100 nm across", 16, MUTED).next_to(panel, DOWN, buff=0.12)
         dust.add(panel, ray, grains, blues, size)
-        self.say("Blue at the edges of some clouds is something else: dust. Grains a few dozen nanometres across "
-                 "scatter blue starlight more than red.",
-                 FadeOut(hub), FadeIn(haze), FadeIn(panel), Create(ray), FadeIn(grains), FadeIn(size),
-                 LaggedStart(*[Create(b) for b in blues], lag_ratio=0.2), run_time=2.6)
+        self.steps("Blue at the edges of some clouds is something else: dust. Grains a few dozen nanometres across "
+                   "scatter blue starlight more than red.",
+                   [[FadeOut(photo), FadeOut(hub), FadeOut(credit), FadeOut(credit_bg), FadeIn(tag)],
+                    [FadeIn(haze), FadeIn(panel), Create(ray), FadeIn(grains), FadeIn(size)],
+                    LaggedStart(*[Create(b) for b in blues], lag_ratio=0.2)], run_time=1.0)
         refl = chip("reflection nebula: starlight scattered by dust", BLUE, 18).move_to([0, -2.6, 0])
         ple_box = box(3.0, 1.9, fill=PANEL, stroke=LINE).move_to([-4.3, -1.3, 0])
         rng = np.random.default_rng(11)
-        ple = VGroup(*[VGroup(Dot(radius=0.2, color=BLUE).set_opacity(0.18), Dot(radius=0.05, color=INK))
+        ple = VGroup(*[star(ORIGIN, 0.55)
                        .move_to(ple_box.get_center() + np.array([rng.uniform(-1.0, 1.0), rng.uniform(-0.45, 0.6), 0]))
                        for _ in range(7)])
         ple_t = T("the Pleiades (illustration)", 15, MUTED).next_to(ple_box, DOWN, buff=0.1)
         self.say("A cloud that shines only that way is called a reflection nebula, like the blue haze around the "
-                 "Pleiades.", FadeIn(refl), FadeIn(ple_box), FadeIn(ple), FadeIn(ple_t), FadeOut(patch), run_time=1.8)
+                 "Pleiades.", FadeIn(refl), FadeIn(ple_box), FadeIn(ple), FadeIn(ple_t), run_time=1.8)
         therm = VGroup(RoundedRectangle(width=0.36, height=3.0, corner_radius=0.18).set_stroke(INK, 2),
                        Circle(radius=0.32).set_stroke(INK, 2))
         therm[1].next_to(therm[0], DOWN, buff=-0.12)
@@ -384,28 +445,27 @@ class Ep01(Episode):
         self.beat()
 
         # ---------------------------------------------------------- ending: back on the nebula
-        self.clear(keep=[neb, stars, trap, shade, tag])
-        centre = Dot(F + np.array([-0.9, -0.7, 0]), radius=0.06, color=ACCENT)
-        glow = Dot(centre.get_center(), radius=0.3, color=ACCENT).set_opacity(0.2)
+        self.clear(keep=[neb, trap, shade, tag])
+        centre = glow(ACCENT, 0.06, layers=6, peak=0.6).move_to(F + np.array([-0.9, -0.7, 0]))
         red2, red2_go = sent(ACCENT, centre.get_center(), LEFT + DOWN * 0.2, dist=3.4, run_time=1.6)
         nm2 = chip("656 nm", ACCENT, 18).next_to(centre, DOWN, buff=0.3)
         with self.narrate("So this is what we were looking at: not fire, and not a mirror."):
-            self.play(FadeIn(centre), FadeIn(glow), run_time=0.6)
+            self.play(FadeIn(centre), run_time=0.6)
             self.play(red2_go[0], run_time=0.4)
             self.play(red2_go[1], FadeIn(nm2), run_time=1.6)
         rng = np.random.default_rng(5)
-        many = VGroup(*[Dot([rng.uniform(-6.6, 6.6), rng.uniform(-3.3, 3.0), 0], radius=0.025, color=ACCENT)
-                        .set_opacity(rng.uniform(0.4, 0.9)) for _ in range(160)])
+        many = VGroup(*[glow(ACCENT, 0.022, layers=3, peak=rng.uniform(0.3, 0.6))
+                        .move_to([rng.uniform(-6.6, 6.6), rng.uniform(-3.3, 3.0), 0]) for _ in range(160)])
         with self.narrate("Countless atoms, each stripped by starlight, each catching an electron and letting it fall, "
                           "each giving back hydrogen's red."):
-            self.play(FadeOut(centre), FadeOut(glow), FadeOut(nm2),
+            self.play(FadeOut(centre), FadeOut(nm2),
                       LaggedStart(*[FadeIn(d, scale=0.3) for d in many], lag_ratio=0.02), run_time=3.6)
             self.play(FadeOut(many), shade.animate.set_fill(opacity=0.55), run_time=1.6)
         self.remove(red2)
         # Kit workaround: outro() clears everything on the stage, and keep= places the answer outside a kept
         # mobject's box, which a full-frame picture leaves no room for. The kit never clears its own chrome, so the
         # nebula joins it for the outro and stays behind the answer and the end card.
-        self._chrome += [neb, stars, trap, shade]
+        self._chrome += [neb, trap, shade]
         self.outro([], "Next time you see a red nebula, you're seeing one step down a staircase, repeated in countless "
                        "atoms.",
                    answer="It glows because starlight strips its hydrogen, and each electron that's caught falls from "

@@ -25,6 +25,8 @@ Recommendation: **A**, because the brief's angle is "the whole sky through one a
 
 **Look: a night sky seen through a telescope.** Ground `bg` #07090F with light grain (0.2); ink #E9ECF5, muted #8D96AB. One accent, hydrogen red #E8506A, only on hydrogen-alpha (the 3→2 fall, its photon, its label, and the nebula). Teal #4FD1C5 only for oxygen, blue #6FA8FF only for dust-scattered light, warm white for starlight and ultraviolet shown as violet #9C8CF0. Title 40 pt, body 26, labels 18. `CHROME = ()`.
 
+**Realism (second pass, at the person's request).** The nebula is a raymarched GPU simulation (`shaders/orion.wgsl`) rather than flat clouds: emission, absorption by dust, blue scattering near the stars, and stars with diffraction spikes that dim behind dust. The Trapezium's stars have blooms and spikes. The proton and electron are light sources with blooms, and photons are glowing wave packets. The spectrum uses the real colours of each wavelength, with hydrogen's line shown bright, as a spectrograph shows an emission line. Chapter 5 shows Hubble's real image when the voice names it.
+
 **Motion by role.** Calm: entrances 1.0 s, moves 0.8 s, exits 0.5 s, at most 3 things moving at once. Electrons move on arcs, photons as short wave packets that travel in straight lines. Titles land and hold still.
 
 **Opening shot.** Frame 0 is the GPU nebula (nebula-bg, rendered on the renderer `manimvox gpu status` picks), stars, the Trapezium as four bright points, a small corner note "illustration: drawn by a GPU shader, not a photograph". `intro(card=False)`.

@@ -37,7 +37,7 @@ Finished videos made with manimvox, most of them by an AI agent. Each one shows 
   </span>
   <span class="mvx-body">
     <span class="mvx-title">Why nebulae glow</span>
-    <span class="mvx-desc">One hydrogen atom's round trip, from the Orion Nebula and back. The nebula is drawn by the experimental GPU block nebula-bg, on the renderer 0.10.0's probe picks.</span>
+    <span class="mvx-desc">One hydrogen atom's round trip, from the Orion Nebula and back. The nebula is raymarched on the GPU, on the renderer 0.10.0's probe picks, beside Hubble's real image.</span>
     <span class="mvx-meta">Claude Code · Opus 5.5 · Kokoro voice</span>
   </span>
 </a>

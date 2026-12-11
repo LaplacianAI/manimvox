@@ -39,7 +39,8 @@ Every claim the video puts on screen or in the voice comes from this file, one c
 ## Other colours
 
 - [SOURCE] Other elements near hot stars are ionised too, catch electrons and emit light of their own. — OS20.2
-- [SOURCE] In Hubble's image of the Orion Nebula, orange is hydrogen and green is oxygen. — M42
+- [SOURCE] In Hubble's image of the Orion Nebula, orange is hydrogen and green is oxygen. — M42 (NASA's description; shown over ESA/Hubble's heic0601a, which carries the same credit and Treasury Project, see research/sources.md)
+- [SOURCE] The image shown in chapter 5 is Hubble's mosaic of the Orion Nebula, credited NASA, ESA, M. Robberto (STScI/ESA) and the Hubble Space Telescope Orion Treasury Project Team, CC BY 4.0. — HUB
 - [SOURCE] Blue at the edges of some clouds is dust scattering the hot stars' light. — OS20.2, fig. 20.3
 - [SOURCE] A dust cloud lit by starlight is a reflection nebula: we see starlight reflected off the grains. — OS20.3
 - [SOURCE] Small grains scatter blue light more than red, so a reflection nebula looks bluer than its star. — OS20.3
@@ -50,4 +51,4 @@ Every claim the video puts on screen or in the voice comes from this file, one c
 
 - How many atoms a nebula holds, or its density: not in the sources, so the video says "countless" and gives no number.
 - Neon signs: not in the sources, dropped.
-- The nebula drawn on screen is a GPU shader (the nebula-bg block), not a photograph: marked on screen as an illustration.
+- The nebula behind the opening, chapter 1, chapter 5 and the ending is a GPU simulation (shaders/orion.wgsl), not a photograph: marked on screen. Its look (red hydrogen, dust lanes, a hollow round the stars) follows the facts above; its shapes are invented.
