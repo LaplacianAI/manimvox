@@ -191,10 +191,9 @@ def _where(project_root: Path, source: Path) -> str:
 
 
 def install_block(project_root: Path, b: Block, force: bool = False) -> Path:
-    """Copy the block `b` to <project>/blocks/<module>.py; the header says where it came from if not the bundled
-    registry. A GPU block is copied as its folder, blocks/<name>/ (block.json, block.py and its shader), where
-    `self.gpu(name)`
-    finds it before the bundled one, so the copy is the one to edit."""
+    """Copy the block `b` to <project>/blocks/<module>.py, its first line saying where it came from. A GPU block is
+    copied as its folder, blocks/<name>/ (every file but its demo, preview and caches; block.py gets the same first
+    line), where `self.gpu(name)` finds it before the bundled one, so the copy is the one to edit."""
     d = Path(project_root) / "blocks"
     dest = b.installed(project_root)
     if dest.exists() and not force:
@@ -207,13 +206,17 @@ def install_block(project_root: Path, b: Block, force: bool = False) -> Path:
         shader = gpu_shader_file(b.path, data)
         if dest.resolve() == b.path.resolve():  # the copy is already where it would go: replacing it would wipe it
             return dest
+        if not shader.is_file():
+            raise ValueError(f"{b.name}: its shader {shader.name} is missing")
         tmp = d / f".{b.name}.adding"
         shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir()
         try:
-            for f in (b.path / "block.json", b.path / "block.py", shader):  # what `blocks check` needs; no demo
-                if f.is_file():
-                    shutil.copyfile(f, tmp / f.name)
+            # the whole folder, so a helper block.py imports comes too; not the demo, the preview or caches
+            shutil.copytree(b.path, tmp, symlinks=False,
+                            ignore=shutil.ignore_patterns("demo.py", "preview.png", "__pycache__", ".*"))
+            py = tmp / "block.py"
+            if py.is_file():
+                py.write_text(_header(project_root, b) + py.read_text(encoding="utf-8"), encoding="utf-8")
             if dest.is_dir() and not dest.is_symlink():
                 shutil.rmtree(dest)
             elif dest.exists() or dest.is_symlink():
@@ -227,12 +230,15 @@ def install_block(project_root: Path, b: Block, force: bool = False) -> Path:
     if not (d / "__init__.py").exists():
         (d / "__init__.py").write_text(INIT, encoding="utf-8")
     src = (b.path / "block.py").read_text(encoding="utf-8")
-    if is_bundled(b.source):
-        head = f"# manimvox block {b.name!r}, copied from manimvox {__version__}.\n"
-    else:
-        head = f"# manimvox block {b.name!r}, copied from {_where(project_root, b.source)} (manimvox {__version__}).\n"
-    dest.write_text(head + src, encoding="utf-8")
+    dest.write_text(_header(project_root, b) + src, encoding="utf-8")
     return dest
+
+
+def _header(project_root: Path, b: Block) -> str:
+    """The first line of a copied block.py: which block it is and where it was copied from."""
+    if is_bundled(b.source):
+        return f"# manimvox block {b.name!r}, copied from manimvox {__version__}.\n"
+    return f"# manimvox block {b.name!r}, copied from {_where(project_root, b.source)} (manimvox {__version__}).\n"
 
 
 def render_demo(b: Block, work: Path):

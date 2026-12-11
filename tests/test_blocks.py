@@ -740,12 +740,26 @@ def test_add_copies_a_gpu_block_as_its_folder(tmp_path):
     add_block(tmp_path, "nebula-bg", force=True, root=tmp_path / "blocks")  # the copy onto itself keeps the edit
     assert (dest / "block.wgsl").read_text() == "// edited\n"
     assert sorted(p.name for p in (tmp_path / "blocks").iterdir()) == ["nebula-bg"]  # no temp folder left
-    import shutil
-
     shutil.rmtree(dest)
     dest.write_text("stray")  # a file in the folder's place is replaced, not a traceback
     add_block(tmp_path, "nebula-bg", force=True, root=REG)
     assert (dest / "block.json").is_file()
+    assert (dest / "block.py").read_text().startswith("# manimvox block 'nebula-bg', copied from manimvox ")
+
+
+def test_add_copies_a_gpu_blocks_helpers_and_says_where_it_came_from(tmp_path):
+    reg = tmp_path / "team" / "reg"
+    shutil.copytree(REG / "nebula-bg", reg / "glow")
+    data = json.loads((reg / "glow" / "block.json").read_text())
+    data["name"] = "glow"
+    (reg / "glow" / "block.json").write_text(json.dumps(data))
+    (reg / "glow" / "helper.py").write_text("X = 1\n")
+    (reg / "glow" / "demo.py").write_text("# demo\n")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dest = add_block(proj, "glow", root=reg)
+    assert sorted(p.name for p in dest.iterdir()) == ["block.json", "block.py", "block.wgsl", "helper.py"]
+    assert (dest / "block.py").read_text().startswith("# manimvox block 'glow', copied from reg (manimvox ")
 
 
 def test_the_add_tool_copies_a_gpu_block_only_with_the_feature_on(tmp_path, monkeypatch):
