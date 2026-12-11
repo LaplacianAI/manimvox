@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import ast
+import errno
+import hashlib
+import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -173,9 +177,82 @@ def _local_modules(node: ast.AST, path: Path, root: Path) -> list[Path]:
 
 def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path, gpu: bool,
             backend, note: Callable[[str], None]) -> Path:
+    timeline = project.build_dir / ep.stem / "gpu.json"
+    made = built.with_suffix(".mov") if gpu else built
+    # A final GPU render keeps what it has done when compositing fails or is stopped: Manim's clear render, the
+    # chunks drawn so far, and the files the Manim run wrote. The next final render with the same inputs goes on
+    # from there. A draft is quick, and always starts again.
+    keep = gpu and quality == "final"
+    resume = project.build_dir / ep.stem / "gpu_resume"
+    # `kept`: on the way out, leave Manim's render and the resume folder as they are. True while an earlier run's
+    # resume point may be all there is (a Ctrl-C now must not throw it away); false from the moment this run starts
+    # Manim again, until a failed composite is found worth going on from.
+    kept = keep
+    try:
+        stamp = _input_stamp(project, ep, quality, voice) if keep else ""
+        resuming = keep and made.is_file() and _read(resume / "stamp") == stamp and _read(resume / "made") == \
+            str(made.stat().st_size)
+        if resuming:
+            _restore(project, ep, resume, timeline)
+            note("gpu: resuming: Manim's render is reused")  # compose says how many frames it keeps
+        else:
+            kept = False
+            _start_fresh(project, ep, quality, voice, built, gpu, made, timeline, resume, note)
+            if keep and _input_stamp(project, ep, quality, voice) == stamp:
+                _save(project, ep, resume, timeline, stamp, made)
+                kept = True  # saved: from here a stop keeps it, until a failure is judged not worth keeping
+            elif keep:  # the run changed project files (or someone did meanwhile): a resume could not be told apart
+                note("note: this render changed files in the project, so a stopped composite could not resume safely")
+                keep = False
+        if gpu:
+            try:
+                _compose(project, ep, made, built, timeline, backend, note,
+                         chunks=resume / "chunks" if keep else None, key=stamp)
+            except BaseException as e:
+                kept = keep and _worth_retrying(e)
+                if kept:
+                    size = sum(f.stat().st_size for f in (made, *resume.rglob("*")) if f.is_file()) / 1e9
+                    where = (f"the frames drawn so far are kept ({size:.1f} GB in {made.parent} and {resume}): run "
+                             "the same render again to go on from there")
+                    if isinstance(e, RenderError):
+                        raise RenderError(f"{e}\n{where}") from e
+                    note(where)  # stopped (Ctrl-C): no error of ours to carry it
+                raise
+            kept = False  # done: nothing to keep
+    finally:
+        if gpu and not kept:
+            made.unlink(missing_ok=True)  # a clear 1080p .mov is gigabytes; the MP4 is what stays
+            if quality == "final":  # a draft never touches a final's resume point
+                shutil.rmtree(resume, ignore_errors=True)
+    return built
+
+
+def _worth_retrying(e: BaseException) -> bool:
+    """Whether a failed composite may go further next time: stopped (Ctrl-C), the GPU lost or busy, the disk full.
+    A shader that does not compile, or a bad value, fails the same way again, so nothing is kept for it."""
+    from .gpu.backend import BackendUnavailable, FrameRejected
+
+    chain, seen = [], set()
+    while e is not None and id(e) not in seen:  # our errors wrap the real one (RenderError, PostError, ...)
+        seen.add(id(e))
+        chain.append(e)
+        e = e.__cause__ or e.__context__
+    if any(isinstance(c, FrameRejected) for c in chain):
+        return False
+    for c in chain:
+        if isinstance(c, OSError) and c.errno in (errno.ENOSPC, errno.EIO, errno.EPIPE,
+                                                   getattr(errno, "EDQUOT", errno.ENOSPC)):
+            return True  # a full disk or an I/O fault may pass; a missing or unreadable file will not
+    return any(isinstance(c, (KeyboardInterrupt, SystemExit, BackendUnavailable, MemoryError)) for c in chain)
+
+
+def _start_fresh(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path,
+                 gpu: bool, made: Path, timeline: Path, resume: Path, note: Callable[[str], None]) -> None:
+    """Run Manim for `ep`, into `made`."""
+    if gpu and quality == "final":  # an older final's chunks are of another picture; a draft leaves them be
+        shutil.rmtree(resume, ignore_errors=True)
     if quality == "draft":  # a failed draft must not leave the last good run's layout behind
         (project.build_dir / ep.stem / "layout.json").unlink(missing_ok=True)
-    timeline = project.build_dir / ep.stem / "gpu.json"
     timeline.unlink(missing_ok=True)  # nor the last run's GPU layers
     env = {k: v for k, v in os.environ.items() if not k.startswith("MANIMVOX_") or k == "MANIMVOX_CACHE"}
     env |= {"MANIMVOX_PROJECT": str(project.root), "MANIMVOX_STEM": ep.stem, "PYTHONUTF8": "1"}
@@ -187,26 +264,108 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
         env["MANIMVOX_NOTTS"] = "1"
     else:
         env["MANIMVOX_VOICE_RESOLVED"] = str(voice)
-    media = built.parents[3]
-    made = built.with_suffix(".mov") if gpu else built
     made.unlink(missing_ok=True)
     try:
-        r = subprocess.run(manim_command(ep, quality, media, transparent=gpu), check=False, cwd=project.root, env=env,
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace")
-        if r.returncode != 0 or not made.exists():
-            tail = "\n".join((r.stderr or r.stdout).strip().splitlines()[-25:])
-            raise RenderError(f"manim failed for {ep.stem}:\n{tail}")
+        r = subprocess.run(manim_command(ep, quality, built.parents[3], transparent=gpu), check=False,
+                           cwd=project.root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+    except BaseException:
         if gpu:
-            _compose(project, ep, made, built, timeline, backend, note)
-    finally:
+            made.unlink(missing_ok=True)
+        raise
+    if r.returncode != 0 or not made.exists():
         if gpu:
-            made.unlink(missing_ok=True)  # a clear 1080p .mov is gigabytes, finished or not; the MP4 is what stays
-    return built
+            made.unlink(missing_ok=True)  # a partial clear render is gigabytes and of no use
+        tail = "\n".join((r.stderr or r.stdout).strip().splitlines()[-25:])
+        raise RenderError(f"manim failed for {ep.stem}:\n{tail}")
+
+
+_SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".ruff_cache"}
+
+
+def _input_stamp(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None) -> str:
+    """What Manim's render of `ep` depends on, as a digest: the path, size and time of change of every file in the
+    project (but what the render itself writes, and tool caches) and in the manimvox package (its kit and built-in
+    blocks), the MANIMVOX_ settings, the voice, the quality and the versions. The
+    same stamp means Manim would draw the same picture, so its clear render can be reused."""
+    import manim
+
+    from . import __version__
+
+    # what manimvox and Manim write themselves: the build, output and sheet folders, the voice cache (.manimvox),
+    # and Manim's own media folder; the render must not change its own stamp
+    skip = {d.resolve() for d in (project.build_dir, project.out_dir, project.sheets_dir, project.root / ".manimvox",
+                                  project.root / "media")}
+    if os.environ.get("MANIMVOX_CACHE"):  # the voice models' cache, wherever it is
+        skip.add(Path(os.environ["MANIMVOX_CACHE"]).resolve())
+    env = sorted((k, v) for k, v in os.environ.items() if k.startswith("MANIMVOX_"))  # what Manim's run is told
+    h = hashlib.sha256(json.dumps([__version__, manim.__version__, quality, str(voice), ep.stem, ep.cls, env]).encode())
+    # the kit itself (a checkout being edited, the built-in blocks), as the project's files are
+    kit = Path(__file__).resolve().parent
+    for f in sorted(kit.rglob("*")):
+        if f.is_file() and "__pycache__" not in f.parts:
+            st = f.stat()
+            h.update(f"kit/{f.relative_to(kit).as_posix()}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+    for path in _episode_code(ep, project.root):  # the code itself by content: an edit that keeps the time counts
+        h.update(hashlib.sha256(path.read_bytes()).digest())
+    for dirpath, dirnames, filenames in os.walk(project.root):
+        d = Path(dirpath)
+        dirnames[:] = sorted(n for n in dirnames if n not in _SKIP_DIRS and (d / n).resolve() not in skip)
+        for name in sorted(filenames):
+            try:
+                st = (d / name).stat()
+            except OSError:
+                continue
+            h.update(f"{(d / name).relative_to(project.root).as_posix()}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()
+
+
+def _episode_code(ep: EpisodeRef, root: Path) -> list[Path]:
+    """The episode file and the project modules it imports, as `_calls_gpu` follows them."""
+    seen: list[Path] = []
+    todo = [ep.path.resolve()]
+    root = root.resolve()
+    while todo:
+        path = todo.pop()
+        if path in seen or not path.is_file():
+            continue
+        seen.append(path)
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+        except (SyntaxError, ValueError):
+            continue
+        for n in ast.walk(tree):
+            todo += _local_modules(n, path, root)
+    return sorted(seen)
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _save(project: Project, ep: EpisodeRef, resume: Path, timeline: Path, stamp: str, made: Path) -> None:
+    """Keep what the Manim run wrote that a resumed render needs: the GPU timeline and the subtitles (`render`
+    removes out/<stem>.srt before it starts)."""
+    resume.mkdir(parents=True, exist_ok=True)
+    for src, name in ((timeline, "gpu.json"), (project.out_dir / f"{ep.stem}.srt", "episode.srt")):
+        if src.is_file():
+            shutil.copyfile(src, resume / name)
+    (resume / "made").write_text(str(made.stat().st_size), encoding="utf-8")  # a cut-short render is not resumed
+    (resume / "stamp").write_text(stamp, encoding="utf-8")  # last: a stamp means the rest is there
+
+
+def _restore(project: Project, ep: EpisodeRef, resume: Path, timeline: Path) -> None:
+    for name, dst in (("gpu.json", timeline), ("episode.srt", project.out_dir / f"{ep.stem}.srt")):
+        if (resume / name).is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(resume / name, dst)
 
 
 def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline: Path, backend,
-             note: Callable[[str], None]) -> None:
+             note: Callable[[str], None], chunks: Path | None = None, key: str = "") -> None:
     """Draw the episode's GPU layers and post.gpu's effects around Manim's clear render `made`, into `built`."""
     from .blocks import blocks_path
     from .gpu import timeline as tl
@@ -227,7 +386,7 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
             what += [", ".join(fx)] if fx else []
             note(f"gpu: drawing {' and '.join(what)}, text {project.post.gpu.text} ...")
         compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every(),
-                text=project.post.gpu.text, effects=fx)
+                text=project.post.gpu.text, effects=fx, chunks=chunks, key=key, note=note)
     except RenderError:
         raise
     except Exception as e:  # a shader, device, frame or timeline fault, named for the episode it hit

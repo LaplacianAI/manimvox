@@ -144,3 +144,104 @@ class Writer:
     def abort(self) -> None:
         with contextlib.suppress(Exception):  # the file is deleted next; a failed close changes nothing
             self.c.close()
+
+
+class ChunkWriter:
+    """RGB frames in, a video-only H.264 MP4 out, with `Writer`'s codec, pixel format and quality settings, so
+    `join_chunks` can copy several of them into one file without decoding them again. Each chunk starts on a
+    keyframe of its own."""
+
+    def __init__(self, dst: Path, size: tuple[int, int], fps, crf: int = 18, preset: str = "medium"):
+        self.fps = Fraction(fps).limit_denominator(1001)
+        self.c = av.open(str(dst), "w")
+        self.v = self.c.add_stream("libx264", rate=self.fps)
+        self.v.width, self.v.height = size
+        self.v.pix_fmt = "yuv420p"
+        self.v.options = {"crf": str(crf), "preset": preset}
+        self.frames = 0
+
+    def add(self, rgb: np.ndarray) -> None:
+        f = av.VideoFrame.from_ndarray(np.ascontiguousarray(rgb), format="rgb24")
+        f.pts = self.frames
+        f.time_base = 1 / self.fps
+        self.frames += 1
+        for p in self.v.encode(f):
+            self.c.mux(p)
+
+    def close(self) -> None:
+        for p in self.v.encode():
+            self.c.mux(p)
+        self.c.close()
+
+    def abort(self) -> None:
+        with contextlib.suppress(Exception):
+            self.c.close()
+
+
+def join_chunks(chunks: list[Path], audio: np.ndarray, dst: Path, fps) -> int:
+    """Copy the H.264 of `chunks` (from `ChunkWriter`, in order) into one MP4 with `audio` (stereo float at RATE), cut
+    or padded to the video's length, as `Writer` does. Nothing is decoded or encoded again but the sound. Returns the
+    number of frames. Raises PostError when the chunks were not encoded alike (they cannot be joined by copying)."""
+    fps = Fraction(fps).limit_denominator(1001)
+    if not chunks:
+        raise PostError("no chunks to join")
+    total = sum(frame_count(c) for c in chunks)
+    want = round(total * RATE / fps)  # the sound cut or padded to the video, as Writer.sync does
+    sound = np.asarray(audio, np.float32)[:, :want]
+    if sound.shape[1] < want:
+        sound = np.concatenate([sound, np.zeros((2, want - sound.shape[1]), np.float32)], axis=1)
+    out = av.open(str(dst), "w", options=FASTSTART)
+    try:
+        frames, v, a, extradata, first, done = 0, None, None, None, None, 0
+
+        def sound_until(upto: int) -> int:
+            """Encode the sound up to sample `upto`, so it is interleaved with the video as Writer writes it."""
+            i = done
+            while i < min(upto, want):
+                n = min(AAC_FRAME, want - i)
+                fr = av.AudioFrame.from_ndarray(np.ascontiguousarray(sound[:, i:i + n]), format="fltp",
+                                                layout="stereo")
+                fr.sample_rate, fr.pts, fr.time_base = RATE, i, Fraction(1, RATE)
+                for p in a.encode(fr):
+                    out.mux(p)
+                i += n
+            return i
+
+        for path in chunks:
+            with av.open(str(path)) as inp:
+                s = inp.streams.video[0]
+                shape = (s.codec_context.width, s.codec_context.height)  # the rate is `fps`; an estimate may vary
+                if v is None:
+                    v, first = out.add_stream_from_template(s), shape
+                    extradata = bytes(s.codec_context.extradata or b"")
+                    a = out.add_stream("aac", rate=RATE, layout="stereo")
+                    a.bit_rate = 192_000
+                elif bytes(s.codec_context.extradata or b"") != extradata or shape != first:
+                    raise PostError(f"{path.name} was encoded differently from the chunks before it")
+                shift = None
+                count = 0
+                for pkt in inp.demux(s):
+                    if pkt.dts is None or not pkt.size:  # the demuxer's empty last packet; as frame_count counts
+                        continue
+                    if shift is None:
+                        shift = round(frames / fps / pkt.time_base)  # this chunk starts where the last one ended
+                    pkt.pts += shift
+                    pkt.dts += shift
+                    at = round(float(pkt.dts * pkt.time_base) * RATE)  # before muxing, which may rescale it
+                    pkt.stream = v
+                    out.mux(pkt)
+                    count += 1
+                    done = sound_until(at)
+                frames += count
+        if frames != total:
+            raise PostError(f"the chunks hold {frames} frames, but {total} were counted")
+        done = sound_until(want)
+        for p in a.encode():
+            out.mux(p)
+        out.close()
+    except BaseException:
+        with contextlib.suppress(Exception):
+            out.close()
+        Path(dst).unlink(missing_ok=True)
+        raise
+    return frames
