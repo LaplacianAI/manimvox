@@ -210,7 +210,7 @@ def join_chunks(chunks: list[Path], audio: np.ndarray, dst: Path, fps) -> int:
         for path in chunks:
             with av.open(str(path)) as inp:
                 s = inp.streams.video[0]
-                shape = (s.codec_context.width, s.codec_context.height, s.average_rate)
+                shape = (s.codec_context.width, s.codec_context.height)  # the rate is `fps`; an estimate may vary
                 if v is None:
                     v, first = out.add_stream_from_template(s), shape
                     extradata = bytes(s.codec_context.extradata or b"")

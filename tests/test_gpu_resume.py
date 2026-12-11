@@ -386,3 +386,37 @@ def test_an_edit_that_keeps_the_time_and_size_still_changes_the_stamp(tmp_path):
     ep.path.write_text(ep.path.read_text().replace("nebula-bg", "nebula-xy"))  # same size
     os.utime(ep.path, ns=(st.st_atime_ns, st.st_mtime_ns))  # and the same time, as a restore might leave it
     assert runner._input_stamp(pr, ep, "final", None) != first
+
+
+def test_a_draft_leaves_a_finals_resume_point_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    final = runner.built_path(pr, ep, "final")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, final)
+    with pytest.raises(runner.RenderError, match="kept"):
+        runner._render(pr, ep, "final", None, final, True, _Count(fail_at=3), lambda s: None)
+    draft = runner.built_path(pr, ep, "draft")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, draft)
+    runner._render(pr, ep, "draft", None, draft, True, _Count(), lambda s: None)
+    assert (pr.build_dir / ep.stem / "gpu_resume" / "stamp").exists() and final.with_suffix(".mov").exists()
+
+
+def test_a_one_frame_last_chunk_joins(tmp_path):
+    paths = _chunks(tmp_path, [30, 30, 1])
+    assert join_chunks(paths, np.zeros((2, 0), np.float32), tmp_path / "out.mp4", 30000 / 1001) == 61
+
+
+def test_a_cut_short_chunk_is_drawn_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    src = _clear_clip(tmp_path / "clear.mov", n=6)
+    chunks = tmp_path / "chunks"
+    with pytest.raises(BackendUnavailable):
+        comp.compose(src, [_layer(t0=0.0)], THEME, tmp_path / "out.mp4", _Count(fail_at=5), [blocks_path()],
+                     chunks=chunks, key="k")
+    w = ChunkWriter(chunks / "00001.mp4", (64, 36), 10)  # chunk 1 loses a frame: one, not two
+    w.add(_frame(0))
+    w.close()
+    be = _Count()
+    assert comp.compose(src, [_layer(t0=0.0)], THEME, tmp_path / "out.mp4", be, [blocks_path()], chunks=chunks,
+                        key="k") == 6
+    assert [t for _v, t in be.calls] == [0.2, 0.3, 0.4, 0.5]  # chunk 0 kept; 1 drawn again, then the rest

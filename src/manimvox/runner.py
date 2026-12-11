@@ -222,7 +222,8 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
     finally:
         if gpu and not kept:
             made.unlink(missing_ok=True)  # a clear 1080p .mov is gigabytes; the MP4 is what stays
-            shutil.rmtree(resume, ignore_errors=True)
+            if quality == "final":  # a draft never touches a final's resume point
+                shutil.rmtree(resume, ignore_errors=True)
     return built
 
 
@@ -248,7 +249,8 @@ def _worth_retrying(e: BaseException) -> bool:
 def _start_fresh(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path,
                  gpu: bool, made: Path, timeline: Path, resume: Path, note: Callable[[str], None]) -> None:
     """Run Manim for `ep`, into `made`."""
-    shutil.rmtree(resume, ignore_errors=True)  # an older run's chunks are of another picture
+    if gpu and quality == "final":  # an older final's chunks are of another picture; a draft leaves them be
+        shutil.rmtree(resume, ignore_errors=True)
     if quality == "draft":  # a failed draft must not leave the last good run's layout behind
         (project.build_dir / ep.stem / "layout.json").unlink(missing_ok=True)
     timeline.unlink(missing_ok=True)  # nor the last run's GPU layers

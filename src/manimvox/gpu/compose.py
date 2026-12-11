@@ -197,10 +197,21 @@ def _compose_chunked(src: Path, dst: Path, chunks: Path, digest: str, size: tupl
         tmp = chunks / "key.tmp"
         tmp.write_text(digest, encoding="utf-8")
         tmp.replace(stamp)  # whole or not at all
-    keep = done_chunks(chunks)
-    if keep:
-        from ..post.encode import frame_count
+    from ..post.encode import frame_count
 
+    keep = done_chunks(chunks)
+    total = frame_count(src) if keep else 0
+    for i in range(keep):  # a kept chunk is trusted only whole: CHUNK frames, or the very end of the video
+        try:
+            whole = frame_count(chunks / f"{i:05d}.mp4") == min(CHUNK, total - i * CHUNK)
+        except PostError:  # unreadable: not whole
+            whole = False
+        if not whole:
+            for j in range(i, keep):
+                (chunks / f"{j:05d}.mp4").unlink(missing_ok=True)
+            keep = i
+            break
+    if keep:
         note(f"gpu: {sum(frame_count(chunks / f'{i:05d}.mp4') for i in range(keep))} frames already composited "
              "are kept")
     part = chunks / "part.mp4"
