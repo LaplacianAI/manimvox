@@ -364,8 +364,9 @@ def render(project: str, episode: str, voice: str | None = None, allow_download:
         allow_download: True only when the user has agreed to download the voice model if it is missing.
         allow_online: True only when the user has agreed that the narration text is sent to an online voice's service
             (openai, elevenlabs, sarvam, gnani, edge); without it an online voice is refused.
-        gpu_fallback: With series.json post.gpu on (experimental), render without the GPU layers when no GPU renderer
-            works here or the experimental feature "gpu" is off, instead of stopping. The notes say so.
+        gpu_fallback: With series.json post.gpu on (experimental), render without the GPU layers and effects when no
+            GPU renderer works here or the experimental feature "gpu" is off, instead of stopping. The notes say so.
+            It changes nothing for an episode without GPU layers or effects.
     """
     return _render(project, episode, voice, _consent(allow_download, allow_online), None, gpu_fallback)
 

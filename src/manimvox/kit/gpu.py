@@ -1,6 +1,7 @@
 """GPU layers in an episode (experimental, feature "gpu"): `self.gpu("nebula-bg", hue="accent")` and its handle.
 
-A GPU layer is a block's WGSL shader drawn under Manim's picture by the compositor after Manim has rendered
+A GPU layer is a block's WGSL shader drawn under, over or after (post) Manim's picture, as the block's "layer"
+says, by the compositor after Manim has rendered
 (`manimvox.gpu.compose`). In the episode it is a handle whose verbs return animations, so they go where any
 animation goes and run on the narration clock:
 
@@ -16,9 +17,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from manim import Animation, AnimationGroup, Mobject, config, rate_functions
 
+from ..gpu.header import LAYERS
 from ..gpu.timeline import RATES, Event, Layer
 
 
@@ -32,6 +35,13 @@ def _block(name: str):
         raise ValueError(f"block {name!r} is a Manim block, not a GPU block: copy it with `manimvox add {name}`")
     data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
     gpu_shader_file(b.path, data)  # the shader must be there now, not when the compositor runs
+    where = data.get("layer", "under")
+    if where not in LAYERS:
+        raise ValueError(f"block {name!r} has layer {where!r}; it must be one of {', '.join(LAYERS)}")
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", gpu_shader_file(b.path, data).read_text(encoding="utf-8"), flags=re.DOTALL)
+    if where != "post" and re.search(r"\bmanim_tex\b", code):
+        # an under or over layer is drawn alone, with no frame to read: it would fail mid-render
+        raise ValueError(f"block {name!r} reads manim_tex, which only a post layer has; set its layer to \"post\"")
     return b, data
 
 
@@ -68,7 +78,14 @@ class GpuEvent(Animation):
         super().__init__(Mobject(), run_time=max(run_time, 1 / config.frame_rate),
                          rate_func=getattr(rate_functions, rate), remover=True)
 
-    def record(self, start: float, dur: float) -> None:
+    def record(self, start: float, dur: float, play: object = None) -> None:
+        # stamped twice by one play at one time (the same object twice in a group): one event, not a stacked one.
+        # The same object in another play, or at another time in this one (Succession(p, p)), records again.
+        seen = self.__dict__.setdefault("_recorded", set())
+        key = (play, round(start, 6), round(dur, 6))  # group offsets may differ in the last bit
+        if play is not None and key in seen:
+            return
+        seen.add(key)
         # play(rate_func=...) replaces the verb's rate; one the timeline cannot name keeps the verb's own
         rate = next((n for n in RATES if getattr(rate_functions, n) is self.rate_func
                      and (self.verb == "pulse" or n not in RETURNING)), self.rate_name)
@@ -76,7 +93,7 @@ class GpuEvent(Animation):
                                               dict(self.values), rate))
 
 
-def stamp(anim: Animation, start: float, scale: float = 1.0) -> None:
+def stamp(anim: Animation, start: float, scale: float = 1.0, play: object = None) -> None:
     """Record every GPU event in `anim`, which a play() at scene time `start` has just begun.
 
     Called once the play's keywords are applied, so an event gets the run time it really plays for (say() and
@@ -84,16 +101,16 @@ def stamp(anim: Animation, start: float, scale: float = 1.0) -> None:
     A group's rate_func, if not linear, is not followed: its children are placed as if it were.
     """
     if isinstance(anim, GpuEvent):
-        anim.record(start, anim.run_time * scale)
+        anim.record(start, anim.run_time * scale, play)
     elif isinstance(anim, AnimationGroup):
         span = anim.max_end_time
         s = scale * (anim.run_time / span if span > 0 else 1.0)
         for child, t0, t1 in anim.anims_with_timings:  # where Manim places each child, whatever its run_time now
             if isinstance(child, GpuEvent):
-                child.record(start + t0 * s, (t1 - t0) * s)
+                child.record(start + t0 * s, (t1 - t0) * s, play)
             else:
                 span_c = child.run_time
-                stamp(child, start + t0 * s, s * ((t1 - t0) / span_c if span_c > 0 else 1.0))
+                stamp(child, start + t0 * s, s * ((t1 - t0) / span_c if span_c > 0 else 1.0), play)
 
 
 class GpuHandle:
