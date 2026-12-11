@@ -48,6 +48,9 @@ def _check_values(uniforms: list[dict], values: dict) -> None:
     pack_params(uniforms, values, ThemeUniform.from_theme(THEME))
 
 
+RETURNING = ("there_and_back",)  # rates that end where they start: only a pulse may
+
+
 class GpuEvent(Animation):
     """An animation that draws nothing; `stamp` records its GPU event when the play() holding it begins."""
 
@@ -55,6 +58,8 @@ class GpuEvent(Animation):
                  rate: str = "smooth"):
         if rate not in RATES:
             raise ValueError(f"rate must be one of {', '.join(RATES)}, got {rate!r}")
+        if rate in RETURNING and verb != "pulse":  # it would end where it began, then snap to the target
+            raise ValueError(f"{verb}() cannot use rate {rate!r}, which comes back to the start; use pulse() for that")
         if not run_time >= 0:
             raise ValueError(f"run_time must be 0 or more, got {run_time!r}")
         self.handle, self.verb, self.values, self.rate_name = handle, verb, values or {}, rate
@@ -65,7 +70,8 @@ class GpuEvent(Animation):
 
     def record(self, start: float, dur: float) -> None:
         # play(rate_func=...) replaces the verb's rate; one the timeline cannot name keeps the verb's own
-        rate = next((n for n in RATES if getattr(rate_functions, n) is self.rate_func), self.rate_name)
+        rate = next((n for n in RATES if getattr(rate_functions, n) is self.rate_func
+                     and (self.verb == "pulse" or n not in RETURNING)), self.rate_name)
         self.handle.layer.events.append(Event(round(start, 4), 0.0 if self.instant else round(dur, 4), self.verb,
                                               dict(self.values), rate))
 

@@ -49,7 +49,8 @@ def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Calla
         require("gpu", project.root)
     except ExperimentalOff as e:
         if quality != "draft" and not fallback:
-            raise
+            raise RenderError(f"{e}\nor render with --gpu-fallback to leave the GPU layers out, "
+                              "or set post.gpu.enabled to false") from e
         note(f"warning: the GPU layers are left out: {e}")
         return None
     try:
@@ -133,7 +134,10 @@ def _local_modules(node: ast.AST, path: Path, root: Path) -> list[Path]:
     for base in bases:
         for name in names:
             stem = base.joinpath(*name.split(".")) if name else base
-            for cand in (stem.with_suffix(".py"), stem / "__init__.py"):
+            if not stem.name:  # a relative import above the filesystem root
+                continue
+            # stem.parent / name.py, not with_suffix: a folder named my.proj must not become my.py
+            for cand in (stem.parent / f"{stem.name}.py", stem / "__init__.py"):
                 cand = cand.resolve()
                 if cand.is_relative_to(root) and cand.is_file():
                     out.append(cand)

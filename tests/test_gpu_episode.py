@@ -240,6 +240,23 @@ def test_a_pulse_needs_time_and_keeps_its_rate(monkeypatch):
     assert tl.state(h.layer, 0.9).gain == pytest.approx(1 + tl.PULSE * tl.rate("rush_into", 0.9))
 
 
+def test_only_a_pulse_may_come_back_to_where_it_started(monkeypatch):
+    from manim import rate_functions
+
+    from manimvox.kit.gpu import new_layer, stamp
+
+    monkeypatch.setenv("MANIMVOX_GPU", "1")
+    h = new_layer(_Scene(), "nebula-bg")
+    for verb in (lambda: h.show(rate="there_and_back"), lambda: h.hide(rate="there_and_back"),
+                 lambda: h.set(intensity=0.2, run_time=1, rate="there_and_back")):
+        with pytest.raises(ValueError, match="comes back to the start; use pulse"):
+            verb()
+    ev = h.show()
+    ev.rate_func = rate_functions.there_and_back  # play(sky.show(), rate_func=there_and_back)
+    stamp(ev, 0.0)
+    assert h.layer.events[-1].rate == "smooth"  # keeps its own, rather than pop at the end
+
+
 def test_a_child_is_placed_where_the_group_put_it(monkeypatch):
     from manim import LaggedStart, Wait
 
@@ -427,8 +444,9 @@ def test_gpu_backend_falls_back_for_drafts_and_when_asked(tmp_path, monkeypatch,
 
 def test_gpu_backend_needs_the_experimental_feature(tmp_path, monkeypatch):
     monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
-    with pytest.raises(ExperimentalOff):
+    with pytest.raises(runner.RenderError, match="(?s)experimental and off.*--gpu-fallback") as err:
         runner._gpu_backend(_project(tmp_path), "final", False, lambda s: None)
+    assert isinstance(err.value.__cause__, ExperimentalOff)
 
 
 @pytest.mark.parametrize("quality, fallback", [("draft", False), ("final", True)])
@@ -496,6 +514,15 @@ def test_a_layer_from_a_project_module_the_episode_imports_counts(tmp_path, file
     assert runner._calls_gpu(ep, tmp_path)
     ep.path.write_text("from manimvox.kit import *\nimport os\n")
     assert not runner._calls_gpu(ep, tmp_path)
+
+
+def test_imports_that_climb_out_or_dotted_folders_do_not_break_the_scan(tmp_path):
+    proj = tmp_path / "my.proj"
+    (proj / "episodes").mkdir(parents=True)
+    (proj / "lib.py").write_text("def f(self):\n    self.gpu('nebula-bg')\n")
+    ep = type("Ep", (), {"path": proj / "episodes" / "ep01.py"})()
+    ep.path.write_text("from " + "." * 40 + " import helpers\nfrom lib import f\n")
+    assert runner._calls_gpu(ep, proj)  # no traceback from the climb, and lib.py is found under my.proj
 
 
 def test_a_plain_episode_needs_no_renderer(tmp_path, monkeypatch):
