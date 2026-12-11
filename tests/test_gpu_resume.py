@@ -48,6 +48,10 @@ def test_joined_chunks_match_one_file_written_whole(tmp_path):
     assert max(np.abs(a.astype(int) - b).mean() for a, b in zip(joined, whole, strict=True)) < 2
     with av.open(str(tmp_path / "joined.mp4")) as c:
         assert sum(f.samples for f in c.decode(audio=0)) == round(47 * 48000 / 30)  # the sound cut to the video
+    with av.open(str(tmp_path / "joined.mp4")) as c:  # sound and picture interleaved, not one after the other
+        kinds = [p.stream.type for p in c.demux() if p.size]
+    first_audio, last_video = kinds.index("audio"), len(kinds) - 1 - kinds[::-1].index("video")
+    assert first_audio < len(kinds) // 4 and last_video > 3 * len(kinds) // 4
 
 
 def test_chunks_encoded_differently_are_not_joined(tmp_path):
@@ -155,7 +159,7 @@ def test_a_final_render_stopped_while_compositing_goes_on_without_manim(tmp_path
     notes, be = [], _Count()
     assert runner._render(pr, ep, "final", None, built, True, be, notes.append) == built
     assert len(runs) == 1  # Manim ran once
-    assert any("resuming" in n and "2 frames were composited" in n for n in notes)
+    assert any("resuming" in n for n in notes) and "gpu: 2 frames already composited are kept" in notes
     assert [t for _v, t in be.calls] == [0.2, 0.3, 0.4]
     assert (pr.out_dir / f"{ep.stem}.srt").exists()  # the subtitles the first run wrote are back
     assert len(_frames(built)) == 5
@@ -274,7 +278,7 @@ def test_the_resume_note_never_counts_past_the_episode(tmp_path, monkeypatch):
     monkeypatch.setattr(enc, "join_chunks", real_join)
     notes = []
     runner._render(pr, ep, "final", None, built, True, _Count(), notes.append)
-    assert any("5 frames were composited" in n for n in notes)  # both chunks whole; not 8
+    assert "gpu: 5 frames already composited are kept" in notes  # both chunks whole; not 8
 
 
 def test_a_missing_file_or_a_cut_short_render_is_not_resumed(tmp_path, monkeypatch):
@@ -316,3 +320,43 @@ def test_a_failure_after_manim_but_before_the_composite_leaves_no_clear_render(t
     with pytest.raises(OSError):
         runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
     assert not built.with_suffix(".mov").exists() and not (pr.build_dir / ep.stem / "gpu_resume").exists()
+
+
+def test_a_changed_drawing_says_every_frame_is_drawn_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    src = _clear_clip(tmp_path / "clear.mov", n=4)
+    chunks, notes = tmp_path / "chunks", []
+    comp.compose(src, [_layer(t0=0.0)], THEME, tmp_path / "a.mp4", _Count(), [blocks_path()], chunks=chunks, key="k")
+    comp.compose(src, [_layer(t0=0.0)], THEME, tmp_path / "b.mp4", _Count(), [blocks_path()], chunks=chunks, key="k",
+                 effects={"grain": 0.5}, note=notes.append)
+    assert notes == ["gpu: the layers, theme, effects or renderer changed, so every frame is drawn again"]
+
+
+def test_a_stop_says_where_the_work_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+
+    class Stopped(_Count):
+        def render(self, *a, **k):
+            if len(self.calls) == 3:
+                raise KeyboardInterrupt
+            return super().render(*a, **k)
+
+    notes = []
+    with pytest.raises(KeyboardInterrupt):
+        runner._render(pr, ep, "final", None, built, True, Stopped(), notes.append)
+    assert any(n.startswith("the frames drawn so far are kept") for n in notes)
+    assert built.with_suffix(".mov").exists()
+
+
+def test_a_stop_just_after_the_resume_point_is_saved_keeps_it(tmp_path, monkeypatch):
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+    monkeypatch.setattr(runner, "_compose", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
+    assert built.with_suffix(".mov").exists() and (pr.build_dir / ep.stem / "gpu_resume" / "stamp").exists()
+

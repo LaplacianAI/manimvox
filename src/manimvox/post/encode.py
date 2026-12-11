@@ -183,9 +183,30 @@ def join_chunks(chunks: list[Path], audio: np.ndarray, dst: Path, fps) -> int:
     or padded to the video's length, as `Writer` does. Nothing is decoded or encoded again but the sound. Returns the
     number of frames. Raises PostError when the chunks were not encoded alike (they cannot be joined by copying)."""
     fps = Fraction(fps).limit_denominator(1001)
+    if not chunks:
+        raise PostError("no chunks to join")
+    total = sum(frame_count(c) for c in chunks)
+    want = round(total * RATE / fps)  # the sound cut or padded to the video, as Writer.sync does
+    sound = np.asarray(audio, np.float32)[:, :want]
+    if sound.shape[1] < want:
+        sound = np.concatenate([sound, np.zeros((2, want - sound.shape[1]), np.float32)], axis=1)
     out = av.open(str(dst), "w", options=FASTSTART)
     try:
-        frames, v, extradata = 0, None, None
+        frames, v, a, extradata, first, done = 0, None, None, None, None, 0
+
+        def sound_until(upto: int) -> int:
+            """Encode the sound up to sample `upto`, so it is interleaved with the video as Writer writes it."""
+            i = done
+            while i < min(upto, want):
+                n = min(AAC_FRAME, want - i)
+                fr = av.AudioFrame.from_ndarray(np.ascontiguousarray(sound[:, i:i + n]), format="fltp",
+                                                layout="stereo")
+                fr.sample_rate, fr.pts, fr.time_base = RATE, i, Fraction(1, RATE)
+                for p in a.encode(fr):
+                    out.mux(p)
+                i += n
+            return i
+
         for path in chunks:
             with av.open(str(path)) as inp:
                 s = inp.streams.video[0]
@@ -206,22 +227,13 @@ def join_chunks(chunks: list[Path], audio: np.ndarray, dst: Path, fps) -> int:
                         shift = round(frames / fps / pkt.time_base)  # this chunk starts where the last one ended
                     pkt.pts += shift
                     pkt.dts += shift
+                    at = round(float(pkt.dts * pkt.time_base) * RATE)  # before muxing, which may rescale it
                     pkt.stream = v
                     out.mux(pkt)
                     count += 1
+                    done = sound_until(at)
                 frames += count
-        if v is None:
-            raise PostError("no chunks to join")
-        want = round(frames * RATE / fps)
-        sound = np.asarray(audio, np.float32)[:, :want]
-        if sound.shape[1] < want:
-            sound = np.concatenate([sound, np.zeros((2, want - sound.shape[1]), np.float32)], axis=1)
-        for i in range(0, want, AAC_FRAME):
-            fr = av.AudioFrame.from_ndarray(np.ascontiguousarray(sound[:, i:i + AAC_FRAME]), format="fltp",
-                                            layout="stereo")
-            fr.sample_rate, fr.pts, fr.time_base = RATE, i, Fraction(1, RATE)
-            for p in a.encode(fr):
-                out.mux(p)
+        done = sound_until(want)
         for p in a.encode():
             out.mux(p)
         out.close()

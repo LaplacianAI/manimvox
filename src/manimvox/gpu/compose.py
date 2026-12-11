@@ -71,7 +71,8 @@ def _rgba(img: np.ndarray) -> bytes:
 
 def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend | None, roots: list[Path],
             progress: Callable[[int], None] | None = None, text: str = "crisp",
-            effects: dict[str, float] | None = None, chunks: Path | None = None, key: str = "") -> int:
+            effects: dict[str, float] | None = None, chunks: Path | None = None, key: str = "",
+            note: Callable[[str], None] | None = None) -> int:
     """Write `dst`: `src` (Manim's clear render) with the theme's ground, the GPU `layers` and the `effects` (name ->
     amount, see `passes`), stacked as `text` says, with `src`'s sound. Returns the number of frames. On any failure
     `dst` is removed.
@@ -151,7 +152,7 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
                               getattr(backend, "adapter", None), sorted(code.items()), [w, h], str(fps), CHUNK],
                              sort_keys=True, default=str)
         return _compose_chunked(src, dst, chunks, hashlib.sha256(drawing.encode()).hexdigest(), (w, h), fps, draw,
-                                progress)
+                                progress, note or (lambda line: None))
     out = Writer(dst, (w, h), fps)
     n = 0
     try:
@@ -179,16 +180,25 @@ def done_chunks(chunks: Path) -> int:
 
 
 def _compose_chunked(src: Path, dst: Path, chunks: Path, digest: str, size: tuple[int, int], fps: Fraction,
-                     draw: Callable[[int, np.ndarray], np.ndarray], progress: Callable[[int], None] | None) -> int:
+                     draw: Callable[[int, np.ndarray], np.ndarray], progress: Callable[[int], None] | None,
+                     note: Callable[[str], None]) -> int:
     from ..post.audio import read_audio
     from ..post.encode import ChunkWriter, frames, join_chunks
+    from ..post.options import PostError
 
     stamp = chunks / "key"
     if not stamp.is_file() or stamp.read_text(encoding="utf-8") != digest:  # another drawing: start again
+        if done_chunks(chunks):
+            note("gpu: the layers, theme, effects or renderer changed, so every frame is drawn again")
         shutil.rmtree(chunks, ignore_errors=True)
         chunks.mkdir(parents=True)
         stamp.write_text(digest, encoding="utf-8")
     keep = done_chunks(chunks)
+    if keep:
+        from ..post.encode import frame_count
+
+        note(f"gpu: {sum(frame_count(chunks / f'{i:05d}.mp4') for i in range(keep))} frames already composited "
+             "are kept")
     part = chunks / "part.mp4"
     part.unlink(missing_ok=True)  # a chunk cut short by the last failure
     writer, n = None, 0
@@ -209,6 +219,8 @@ def _compose_chunked(src: Path, dst: Path, chunks: Path, digest: str, size: tupl
             writer.close()
             part.replace(chunks / f"{n // CHUNK:05d}.mp4")
             writer = None
+        if n == 0:
+            raise PostError(f"{Path(src).name} has no frames to composite")
         parts = [chunks / f"{i:05d}.mp4" for i in range(done_chunks(chunks))]
         return join_chunks(parts, read_audio(src), dst, fps)
     except BaseException:

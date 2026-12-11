@@ -194,31 +194,31 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
             str(made.stat().st_size)
         if resuming:
             _restore(project, ep, resume, timeline)
-            from .gpu.compose import CHUNK, done_chunks
-            from .post.encode import frame_count
-
-            done = min(frame_count(made), done_chunks(resume / "chunks") * CHUNK)
-            note(f"gpu: resuming: Manim's render is reused, {done} frames were composited")
+            note("gpu: resuming: Manim's render is reused")  # compose says how many frames it keeps
         else:
             kept = False
             _start_fresh(project, ep, quality, voice, built, gpu, made, timeline, resume, note)
             if keep and _input_stamp(project, ep, quality, voice) == stamp:
                 _save(project, ep, resume, timeline, stamp, made)
+                kept = True  # saved: from here a stop keeps it, until a failure is judged not worth keeping
             elif keep:  # the run changed project files (or someone did meanwhile): a resume could not be told apart
                 note("note: this render changed files in the project, so a stopped composite could not resume safely")
                 keep = False
-        kept = False
         if gpu:
             try:
                 _compose(project, ep, made, built, timeline, backend, note,
                          chunks=resume / "chunks" if keep else None, key=stamp)
             except BaseException as e:
                 kept = keep and _worth_retrying(e)
-                if kept and isinstance(e, RenderError):
+                if kept:
                     size = sum(f.stat().st_size for f in (made, *resume.rglob("*")) if f.is_file()) / 1e9
-                    raise RenderError(f"{e}\nthe frames drawn so far are kept ({size:.1f} GB in {made.parent} and "
-                                      f"{resume}): run the same render again to go on from there") from e
+                    where = (f"the frames drawn so far are kept ({size:.1f} GB in {made.parent} and {resume}): run "
+                             "the same render again to go on from there")
+                    if isinstance(e, RenderError):
+                        raise RenderError(f"{e}\n{where}") from e
+                    note(where)  # stopped (Ctrl-C): no error of ours to carry it
                 raise
+            kept = False  # done: nothing to keep
     finally:
         if gpu and not kept:
             made.unlink(missing_ok=True)  # a clear 1080p .mov is gigabytes; the MP4 is what stays
@@ -288,6 +288,8 @@ def _input_stamp(project: Project, ep: EpisodeRef, quality: Quality, voice: Voic
     # and Manim's own media folder; the render must not change its own stamp
     skip = {d.resolve() for d in (project.build_dir, project.out_dir, project.sheets_dir, project.root / ".manimvox",
                                   project.root / "media")}
+    if os.environ.get("MANIMVOX_CACHE"):  # the voice models' cache, wherever it is
+        skip.add(Path(os.environ["MANIMVOX_CACHE"]).resolve())
     env = sorted((k, v) for k, v in os.environ.items() if k.startswith("MANIMVOX_"))  # what Manim's run is told
     h = hashlib.sha256(json.dumps([__version__, manim.__version__, quality, str(voice), ep.stem, ep.cls, env]).encode())
     # the kit itself (a checkout being edited, the built-in blocks), as the project's files are
@@ -355,7 +357,7 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
             what += [", ".join(fx)] if fx else []
             note(f"gpu: drawing {' and '.join(what)}, text {project.post.gpu.text} ...")
         compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every(),
-                text=project.post.gpu.text, effects=fx, chunks=chunks, key=key)
+                text=project.post.gpu.text, effects=fx, chunks=chunks, key=key, note=note)
     except RenderError:
         raise
     except Exception as e:  # a shader, device, frame or timeline fault, named for the episode it hit
