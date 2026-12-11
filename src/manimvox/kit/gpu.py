@@ -82,8 +82,12 @@ def stamp(anim: Animation, start: float, scale: float = 1.0) -> None:
     elif isinstance(anim, AnimationGroup):
         span = anim.max_end_time
         s = scale * (anim.run_time / span if span > 0 else 1.0)
-        for child, t0, _t1 in anim.anims_with_timings:
-            stamp(child, start + t0 * s, s)
+        for child, t0, t1 in anim.anims_with_timings:  # where Manim places each child, whatever its run_time now
+            if isinstance(child, GpuEvent):
+                child.record(start + t0 * s, (t1 - t0) * s)
+            else:
+                span_c = child.run_time
+                stamp(child, start + t0 * s, s * ((t1 - t0) / span_c if span_c > 0 else 1.0))
 
 
 class GpuHandle:
@@ -106,25 +110,32 @@ class GpuHandle:
         self._verb("hide")
         return GpuEvent(self, "hide", run_time, rate=rate)
 
-    def pulse(self, run_time: float = 0.8) -> GpuEvent:
-        """Brighten the layer and let it settle back."""
+    def pulse(self, run_time: float = 0.8, rate: str = "there_and_back") -> GpuEvent:
+        """Brighten the layer and let it settle back; `rate` is the shape of the flash over `run_time`."""
         self._verb("pulse")
-        return GpuEvent(self, "pulse", run_time, rate="there_and_back")
+        if not run_time > 0:
+            raise ValueError(f"pulse() needs a run_time above 0 to be seen, got {run_time!r}")
+        return GpuEvent(self, "pulse", run_time, rate=rate)
 
     def set(self, run_time: float = 0.0, rate: str = "smooth", **values) -> GpuEvent:
-        """Ease uniforms to new values over `run_time` (0: at once). A theme role cannot ease: setting one needs
-        run_time=0."""
+        """Ease uniforms to new values over `run_time` (0: at once). Only an f32 uniform eases: a theme role, an
+        integer or a vector changes at once, so setting one needs run_time=0."""
         if not values:
             raise ValueError("set() needs at least one uniform, such as set(intensity=0.3)")
         _check_values(self._uniforms, {**self.layer.values, **values})
-        roles = [name for name, new in values.items() if isinstance(new, str)]
-        if run_time and roles:
-            raise ValueError(f"{roles[0]}: a theme role changes at once and cannot ease; set it with run_time=0")
+        types = {u["name"]: u["type"] for u in self._uniforms}
+        stepped = [name for name in values if types[name] != "f32"]
+        if run_time and stepped:  # the timeline eases plain numbers only
+            raise ValueError(f"{stepped[0]}: a {types[stepped[0]]} uniform changes at once and cannot ease; "
+                             "set it with run_time=0")
         return GpuEvent(self, "set", run_time, values=values, rate=rate)
 
 
 def new_layer(scene, block: str, shown: bool = True, seed: int = 1, **values) -> GpuHandle:
     """What Episode.gpu() does: check the block and values, and start a layer at the scene's time now."""
+    if os.environ.get("MANIMVOX_GPU") == "plain":
+        raise ValueError("post.gpu is on, but this episode's file never calls self.gpu(...) itself, so it was "
+                         "rendered without GPU layers: call self.gpu() in the episode file")
     if os.environ.get("MANIMVOX_GPU") != "1":
         raise ValueError('GPU layers are drawn by `manimvox render` and `draft` when series.json sets '
                          '"post": {"gpu": {"enabled": true}} (needs the experimental feature "gpu")')

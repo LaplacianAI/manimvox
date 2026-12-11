@@ -203,15 +203,48 @@ def test_an_event_in_a_group_starts_at_its_own_place_in_it(monkeypatch):
     assert [(e.verb, e.t, e.dur) for e in h.layer.events] == [("pulse", 11.0, 2.0), ("hide", 22.0, 1.0)]
 
 
-def test_a_theme_role_cannot_ease(monkeypatch):
+def test_only_an_f32_uniform_eases(monkeypatch):
     from manimvox.kit.gpu import new_layer
 
     monkeypatch.setenv("MANIMVOX_GPU", "1")
     h = new_layer(_Scene(), "nebula-bg", hue="accent")
-    with pytest.raises(ValueError, match="hue: a theme role changes at once and cannot ease"):
+    with pytest.raises(ValueError, match="hue: a role uniform changes at once and cannot ease"):
         h.set(hue="violet", intensity=0.2, run_time=3)
     h.set(hue="violet")  # at once is fine
-    h.set(intensity=0.2, run_time=3)  # and a number eases
+    h.set(intensity=0.2, run_time=3)  # and an f32 eases
+    h._uniforms = [*h._uniforms, {"name": "octaves", "type": "i32", "default": 4, "min": 1, "max": 8}]
+    with pytest.raises(ValueError, match="octaves: a i32 uniform changes at once"):
+        h.set(octaves=8, run_time=2)  # 4.37 on the way would not pack
+
+
+def test_a_pulse_needs_time_and_keeps_its_rate(monkeypatch):
+    from manim import rate_functions
+
+    from manimvox.kit.gpu import new_layer, stamp
+
+    monkeypatch.setenv("MANIMVOX_GPU", "1")
+    h = new_layer(_Scene(), "nebula-bg")
+    with pytest.raises(ValueError, match="needs a run_time above 0"):
+        h.pulse(run_time=0)
+    ev = h.pulse(run_time=1.0)
+    ev.rate_func = rate_functions.rush_into  # play(sky.pulse(), rate_func=rush_into)
+    stamp(ev, 0.0)
+    assert h.layer.events[-1].rate == "rush_into"
+    assert tl.state(h.layer, 0.9).gain == pytest.approx(1 + tl.PULSE * tl.rate("rush_into", 0.9))
+
+
+def test_a_child_is_placed_where_the_group_put_it(monkeypatch):
+    from manim import LaggedStart, Wait
+
+    from manimvox.kit.gpu import new_layer, stamp
+
+    monkeypatch.setenv("MANIMVOX_GPU", "1")
+    h = new_layer(_Scene(), "nebula-bg")
+    ev = h.show(run_time=1.0)
+    group = LaggedStart(Wait(1.0), ev, lag_ratio=0.5)  # timings fixed here: the show runs 0.5 to 1.5
+    ev.run_time = 4.0  # changed afterwards; Manim still plays it from 0.5 to 1.5
+    stamp(group, 0.0)
+    assert (h.layer.events[0].t, h.layer.events[0].dur) == (0.5, 1.0)
 
 
 def test_verbs_refuse_what_the_block_does_not_offer(monkeypatch):
@@ -386,6 +419,41 @@ def _fake_manim(tmp_path, monkeypatch, timeline):
 
     monkeypatch.setattr(runner.subprocess, "run", run)
     return pr, ep, built
+
+
+def test_only_an_episode_that_calls_gpu_goes_through_the_compositor(tmp_path):
+    ep = type("Ep", (), {"path": tmp_path / "ep.py"})()
+    ep.path.write_text("class Ep01(Episode):\n    def build(self):\n        sky = self.gpu('nebula-bg')\n")
+    assert runner._calls_gpu(ep)
+    ep.path.write_text("class Ep01(Episode):\n    def build(self):\n        self.say('no layers')\n")
+    assert not runner._calls_gpu(ep)
+
+
+def test_a_plain_episode_needs_no_renderer(tmp_path, monkeypatch):
+    from manimvox.gpu import probe
+
+    monkeypatch.setattr(probe, "select", lambda spec: pytest.fail("probed a renderer"))
+    seen = {}
+
+    def run(cmd, env, **kw):
+        seen.update(cmd=cmd, gpu=env.get("MANIMVOX_GPU"))
+        return runner.subprocess.CompletedProcess(cmd, 1, "", "stop here")
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    pr = _project(tmp_path)
+    ep = type("Ep", (), {"stem": "ep02_x", "path": tmp_path / "ep02_x.py", "cls": "Ep02"})()
+    ep.path.write_text("class Ep02(Episode):\n    def build(self):\n        self.say('no layers')\n")
+    with pytest.raises(runner.RenderError, match="manim failed"):
+        runner.render_episode(pr, ep, "final", None, note=lambda s: None)
+    assert "--transparent" not in seen["cmd"] and seen["gpu"] == "plain"
+
+
+def test_a_layer_from_a_plain_episode_says_why(monkeypatch):
+    from manimvox.kit.gpu import new_layer
+
+    monkeypatch.setenv("MANIMVOX_GPU", "plain")
+    with pytest.raises(ValueError, match="never calls self.gpu"):
+        new_layer(_Scene(), "nebula-bg")
 
 
 def test_a_render_without_a_gpu_timeline_stops(tmp_path, monkeypatch):

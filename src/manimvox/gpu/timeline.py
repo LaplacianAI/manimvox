@@ -78,7 +78,7 @@ def state(layer: Layer, t: float) -> State:
     gain = 1.0
     for e in happened:
         if e.verb == "pulse" and _progress(e, t) < 1:
-            gain *= 1.0 + PULSE * rate("there_and_back", _progress(e, t))
+            gain *= 1.0 + PULSE * rate(e.rate, _progress(e, t))
     values = dict(layer.values)
     sets = [e for e in happened if e.verb == "set"]
     for name in {n for e in sets for n in e.values}:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -63,7 +64,7 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
     if not ep.path.exists():
         raise RenderError(f"{ep.path} does not exist")
     note = note or (lambda line: print(line, file=sys.stderr))
-    gpu = project.post.gpu.enabled
+    gpu = project.post.gpu.enabled and _calls_gpu(ep)  # an episode without layers renders as if post.gpu were off
     built = built_path(project, ep, quality)
     built.unlink(missing_ok=True)
     backend = _gpu_backend(project, quality, gpu_fallback, note) if gpu else None
@@ -76,6 +77,12 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
             close_quietly(backend)
 
 
+def _calls_gpu(ep: EpisodeRef) -> bool:
+    """Whether the episode file calls .gpu( (Episode.gpu). Only such an episode is rendered clear and composited, and
+    needs a renderer; another one, even with post.gpu on, renders as usual and may not add a GPU layer."""
+    return re.search(r"\.gpu\s*\(", ep.path.read_text(encoding="utf-8", errors="replace")) is not None
+
+
 def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path, gpu: bool,
             backend, note: Callable[[str], None]) -> Path:
     if quality == "draft":  # a failed draft must not leave the last good run's layout behind
@@ -86,6 +93,8 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
     env |= {"MANIMVOX_PROJECT": str(project.root), "MANIMVOX_STEM": ep.stem, "PYTHONUTF8": "1"}
     if gpu:
         env["MANIMVOX_GPU"] = "1"
+    elif project.post.gpu.enabled:
+        env["MANIMVOX_GPU"] = "plain"  # so a layer added from elsewhere says why it cannot be drawn
     if quality == "draft":
         env["MANIMVOX_NOTTS"] = "1"
     else:
