@@ -47,7 +47,9 @@ def test_joined_chunks_match_one_file_written_whole(tmp_path):
     # the same encoder and settings; each chunk starts on its own keyframe, so the lossy pixels differ a little
     assert max(np.abs(a.astype(int) - b).mean() for a, b in zip(joined, whole, strict=True)) < 2
     with av.open(str(tmp_path / "joined.mp4")) as c:
-        assert sum(f.samples for f in c.decode(audio=0)) == round(47 * 48000 / 30)  # the sound cut to the video
+        heard = sum(f.samples for f in c.decode(audio=0))
+    # the sound cut to the video; decoders differ on whether they drop AAC's priming, at most one frame of 1024
+    assert abs(heard - round(47 * 48000 / 30)) <= 1024
     with av.open(str(tmp_path / "joined.mp4")) as c:  # sound and picture interleaved, not one after the other
         kinds = [p.stream.type for p in c.demux() if p.size]
     first_audio, last_video = kinds.index("audio"), len(kinds) - 1 - kinds[::-1].index("video")
