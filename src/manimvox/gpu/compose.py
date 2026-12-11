@@ -100,6 +100,9 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
             img += (np.minimum(px[..., :3] * s.gain, 255.0) - img) * a
         return img
 
+    # Each post layer and the effects pass read the frame as 8-bit sRGB (what a backend takes), so the frame is
+    # rounded once per post layer on screen, plus once for the effects; the effects run last, with grain last of
+    # all, which dithers the rounding. Under and over layers mix in floats.
     def post(img: np.ndarray, t: float) -> np.ndarray:
         """Post layers, each mixed in by its opacity and its own alpha (a pulse strengthens a layer shown in part,
         never past the effect itself), then the effects."""

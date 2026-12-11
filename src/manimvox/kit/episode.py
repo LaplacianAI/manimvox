@@ -129,11 +129,12 @@ class Episode(Scene):
     def begin_animations(self):
         # A GPU verb's event is recorded here, once play() has applied its run_time and rate_func, so it gets the
         # time it really plays for, and its own start inside a LaggedStart or Succession
+        self._gpu_plays = getattr(self, "_gpu_plays", 0) + 1  # this play's own number, for any renderer
         if self._gpu_layers:
             from .gpu import stamp
 
             for anim in self.animations:
-                stamp(anim, self.time, play=getattr(self.renderer, "num_plays", id(self.animations)))
+                stamp(anim, self.time, play=self._gpu_plays)
         super().begin_animations()
 
     # -- narration ---------------------------------------------------------
