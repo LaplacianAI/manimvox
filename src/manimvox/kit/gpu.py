@@ -1,6 +1,7 @@
 """GPU layers in an episode (experimental, feature "gpu"): `self.gpu("nebula-bg", hue="accent")` and its handle.
 
-A GPU layer is a block's WGSL shader drawn under Manim's picture by the compositor after Manim has rendered
+A GPU layer is a block's WGSL shader drawn under, over or after (post) Manim's picture, as the block's "layer"
+says, by the compositor after Manim has rendered
 (`manimvox.gpu.compose`). In the episode it is a handle whose verbs return animations, so they go where any
 animation goes and run on the narration clock:
 
@@ -69,6 +70,9 @@ class GpuEvent(Animation):
                          rate_func=getattr(rate_functions, rate), remover=True)
 
     def record(self, start: float, dur: float) -> None:
+        if getattr(self, "_recorded_at", None) == start:  # stamped twice for one play: one event, not a stacked one
+            return
+        self._recorded_at = start
         # play(rate_func=...) replaces the verb's rate; one the timeline cannot name keeps the verb's own
         rate = next((n for n in RATES if getattr(rate_functions, n) is self.rate_func
                      and (self.verb == "pulse" or n not in RETURNING)), self.rate_name)

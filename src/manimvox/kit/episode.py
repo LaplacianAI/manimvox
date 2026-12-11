@@ -54,7 +54,10 @@ from .motion import dip as _dip
 from .shading import LitCamera
 from .text import STAGE_BOTTOM, STAGE_CENTER, STAGE_TOP, P, T
 
-config.background_color = BG
+# With GPU layers Manim renders clear, and the compositor reads its frames as premultiplied: a clear pixel must be
+# (0, 0, 0, 0). Cairo leaves the background colour in pixels it never draws (at alpha 0), so it is black then; the
+# compositor paints the theme's background and ground itself.
+config.background_color = "#000000" if os.environ.get("MANIMVOX_GPU") == "1" else BG
 WORDS_PER_SECOND = 2.6
 PAD = 0.7  # silence after every line: the viewer looks at what just changed before the next sentence
 SEAM_PAD = 0.25  # after a line spoken over a chapter seam: the new scene is what the viewer looks at next

@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 KEYS = ("music", "music_db", "duck_db", "captions", "end_card", "card_seconds", "gpu")
-GPU_KEYS = ("enabled", "renderer")
+GPU_KEYS = ("enabled", "renderer", "text", "bloom", "grain", "vignette")
+TEXT_MODES = ("crisp", "soft")
 
 
 class PostError(Exception):
@@ -16,11 +17,22 @@ class PostError(Exception):
 
 @dataclass(frozen=True)
 class GpuOptions:
-    """post.gpu: draw the episode's GPU layers (`self.gpu(...)`) under Manim's picture. Needs the experimental feature
-    "gpu". `renderer` is a name `manimvox gpu status` lists, or "auto"; it is checked when a render starts."""
+    """post.gpu: draw the episode's GPU layers (`self.gpu(...)`) and the built-in effects. Needs the experimental
+    feature "gpu". `renderer` is a name `manimvox gpu status` lists, or "auto"; it is checked when a render starts.
+    `text`: "crisp" keeps Manim's picture on top and untouched by every layer and effect; "soft" puts over and post
+    layers and the effects on top of it too. `bloom`, `grain`, `vignette`: 0 (off, the default) to 1."""
 
     enabled: bool = False
     renderer: str = "auto"
+    text: str = "crisp"
+    bloom: float = 0.0
+    grain: float = 0.0
+    vignette: float = 0.0
+
+    @property
+    def effects(self) -> dict[str, float]:
+        """The built-in effects that are on, by name."""
+        return {k: v for k, v in (("bloom", self.bloom), ("grain", self.grain), ("vignette", self.vignette)) if v > 0}
 
 
 @dataclass(frozen=True)
@@ -38,14 +50,14 @@ class PostOptions:
         return self.music is not None or self.captions == "burn" or bool(self.end_card)
 
 
-def _number(raw: dict, key: str, default: float, lo: float, hi: float) -> float:
+def _number(raw: dict, key: str, default: float, lo: float, hi: float, where: str = "post") -> float:
     v = raw.get(key, default)
     try:
         ok = not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and lo <= v <= hi
     except OverflowError:  # an integer too large for a float is out of range, not a crash
         ok = False
     if not ok:
-        raise ValueError(f"post.{key} must be a number from {lo:g} to {hi:g}, got {v!r}")
+        raise ValueError(f"{where}.{key} must be a number from {lo:g} to {hi:g}, got {v!r}")
     return float(v)
 
 
@@ -82,7 +94,8 @@ def parse_post(raw: object) -> PostOptions:
 
 
 def parse_gpu(raw: object) -> GpuOptions:
-    """post.gpu, checked: {"enabled": bool, "renderer": str}. Raises ValueError naming the bad key."""
+    """post.gpu, checked: {"enabled": bool, "renderer": str, "text": "crisp" | "soft", "bloom" | "grain" |
+    "vignette": 0..1}. Raises ValueError naming the bad key."""
     if raw is None:
         return GpuOptions()
     if not isinstance(raw, dict):
@@ -97,4 +110,8 @@ def parse_gpu(raw: object) -> GpuOptions:
     if not isinstance(renderer, str) or not renderer.strip():
         raise ValueError(f"post.gpu.renderer must be a renderer name from `manimvox gpu status`, or \"auto\", got "
                          f"{renderer!r}")
-    return GpuOptions(enabled, renderer.strip())
+    text = raw.get("text", "crisp")
+    if text not in TEXT_MODES:
+        raise ValueError(f"post.gpu.text must be \"crisp\" or \"soft\", got {text!r}")
+    amounts = {k: _number(raw, k, 0.0, 0, 1, "post.gpu") for k in ("bloom", "grain", "vignette")}
+    return GpuOptions(enabled, renderer.strip(), text, **amounts)

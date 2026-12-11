@@ -26,7 +26,7 @@ def test_post_gpu_defaults_off():
 
 @pytest.mark.parametrize("raw, words", [
     (1, "must be an object"),
-    ({"bloom": 0.3}, "unknown key 'bloom'"),
+    ({"glow": 0.3}, "unknown key 'glow'"),
     ({"enabled": "yes"}, "true or false"),
     ({"enabled": 1}, "true or false"),
     ({"renderer": ""}, "renderer"),
@@ -448,7 +448,7 @@ def test_gpu_backend_falls_back_for_drafts_and_when_asked(tmp_path, monkeypatch,
     monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
     monkeypatch.setattr(probe, "select", _no_renderer)
     assert runner._gpu_backend(_project(tmp_path), quality, fallback, notes.append) is None
-    assert "GPU layers are left out" in notes[0]
+    assert "GPU layers and effects are left out" in notes[0]
 
 
 def test_gpu_backend_needs_the_experimental_feature(tmp_path, monkeypatch):
@@ -464,7 +464,7 @@ def test_without_the_experimental_feature_a_draft_or_fallback_leaves_the_layers_
     monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     notes = []
     assert runner._gpu_backend(_project(tmp_path), quality, fallback, notes.append) is None
-    assert "GPU layers are left out" in notes[0]
+    assert "GPU layers and effects are left out" in notes[0]
 
 
 def test_gpu_backend_refuses_an_unknown_renderer_name(tmp_path, monkeypatch):

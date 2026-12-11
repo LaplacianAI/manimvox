@@ -39,7 +39,7 @@ def built_path(project: Project, ep: EpisodeRef, quality: Quality) -> Path:
 
 
 def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Callable[[str], None]):
-    """The renderer post.gpu names, open, or None to leave the GPU layers out (a draft, or `fallback`). Raises
+    """The renderer post.gpu names, open, or None to leave the GPU layers and effects out (a draft, or `fallback`). Raises
     RenderError when none works and the caller did not ask to fall back, before Manim spends any time."""
     from .experimental import ExperimentalOff, require
     from .gpu.backend import BackendUnavailable
@@ -49,9 +49,9 @@ def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Calla
         require("gpu", project.root)
     except ExperimentalOff as e:
         if quality != "draft" and not fallback:
-            raise RenderError(f"{e}\nor render with --gpu-fallback to leave the GPU layers out, "
+            raise RenderError(f"{e}\nor render with --gpu-fallback to leave the GPU layers and effects out, "
                               "or set post.gpu.enabled to false") from e
-        note(f"warning: the GPU layers are left out: {e}")
+        note(f"warning: the GPU layers and effects are left out: {e}")
         return None
     try:
         found, be = select(project.post.gpu.renderer)
@@ -59,26 +59,29 @@ def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Calla
         raise RenderError(f"post.gpu.renderer: {e}") from e
     except BackendUnavailable as e:
         if quality == "draft" or fallback:
-            note(f"warning: no GPU renderer works here, so the GPU layers are left out: {e}")
+            note(f"warning: no GPU renderer works here, so the GPU layers and effects are left out: {e}")
             return None
         raise RenderError(f"post.gpu is on but no GPU renderer works here: {e}\n"
-                          "render with --gpu-fallback to leave the GPU layers out, or set post.gpu.enabled to false") from e
+                          "render with --gpu-fallback to leave the GPU layers and effects out, "
+                          "or set post.gpu.enabled to false") from e
     note(f"gpu: layers on {found.id} ({getattr(be, 'adapter', '') or found.adapter})")
     return be
 
 
 def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None,
                    gpu_fallback: bool = False, note: Callable[[str], None] | None = None) -> Path:
-    """Render `ep` with Manim and return the video. With post.gpu on, Manim renders with a clear background and the
-    episode's GPU layers are drawn under it (`gpu.compose`); a draft without a working renderer, or `gpu_fallback`,
-    leaves them out with a warning."""
+    """Render `ep` with Manim and return the video. With post.gpu on and GPU layers in the episode or effects in
+    post.gpu, Manim renders with a clear background and `gpu.compose` draws the layers and effects around it; a draft
+    without a working renderer, or `gpu_fallback`, leaves them out with a warning."""
     if not ep.path.exists():
         raise RenderError(f"{ep.path} does not exist")
     note = note or (lambda line: print(line, file=sys.stderr))
-    gpu = project.post.gpu.enabled and _calls_gpu(ep, project.root)  # an episode without layers renders as if post.gpu were off
-    built = built_path(project, ep, quality)
-    built.unlink(missing_ok=True)
+    opts = project.post.gpu
+    # an episode with no layers, in a project with no effects, renders as if post.gpu were off
+    gpu = opts.enabled and (bool(opts.effects) or _calls_gpu(ep, project.root))
     backend = _gpu_backend(project, quality, gpu_fallback, note) if gpu else None
+    built = built_path(project, ep, quality)
+    built.unlink(missing_ok=True)  # only now: a render refused above keeps the last good video
     try:
         return _render(project, ep, quality, voice, built, gpu, backend, note)
     finally:
@@ -120,7 +123,8 @@ def _local_modules(node: ast.AST, path: Path, root: Path) -> list[Path]:
         names, bases = [a.name for a in node.names], [root, path.parent]
     elif isinstance(node, ast.ImportFrom):
         mod = node.module or ""
-        names = [mod] + [f"{mod}.{a.name}".lstrip(".") for a in node.names]
+        # `from . import x` names no module of its own, only x: the folder's __init__.py stands for "."
+        names = ([mod] if mod else []) + [f"{mod}.{a.name}".lstrip(".") for a in node.names]
         if node.level:
             base = path.parent
             for _ in range(node.level - 1):
@@ -191,9 +195,13 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
             raise RenderError(f"{ep.stem} wrote no GPU timeline ({timeline}); is its scene a manimvox Episode?")
         layers = tl.load(timeline)
         roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
-        if layers and backend is not None:
-            note(f"gpu: drawing {len(layers)} layer{'s' if len(layers) != 1 else ''} under the picture ...")
-        compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every())
+        fx = project.post.gpu.effects
+        if backend is not None and (layers or fx):
+            what = [f"{len(layers)} layer{'s' if len(layers) != 1 else ''}"] if layers else []
+            what += [", ".join(fx)] if fx else []
+            note(f"gpu: drawing {' and '.join(what)}, text {project.post.gpu.text} ...")
+        compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every(),
+                text=project.post.gpu.text, effects=fx)
     except RenderError:
         raise
     except Exception as e:  # a shader, device, frame or timeline fault, named for the episode it hit
