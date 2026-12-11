@@ -38,7 +38,7 @@ def set_post(d, post, episodes=None):
 def fake_render(monkeypatch):
     state = {"silent": False}
 
-    def render(project, ep, quality, voice):
+    def render(project, ep, quality, voice, **kw):
         built = built_path(project, ep, quality)
         built.parent.mkdir(parents=True, exist_ok=True)
         make_mp4(built, 3.0, audio=np.zeros(72000) if state["silent"] else None)

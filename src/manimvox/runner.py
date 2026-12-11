@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -17,8 +18,10 @@ class RenderError(Exception):
     pass
 
 
-def manim_command(ep: EpisodeRef, quality: Quality, media_dir: Path) -> list[str]:
+def manim_command(ep: EpisodeRef, quality: Quality, media_dir: Path, transparent: bool = False) -> list[str]:
     q = ["-ql", "--fps", "10", "--disable_caching"] if quality == "draft" else ["-qh", "--fps", "30"]
+    if transparent:  # GPU layers go under the picture afterwards: a .mov with alpha
+        q.append("--transparent")
     return [sys.executable, "-m", "manim", "render", *q, "--progress_bar", "none",
             "--media_dir", str(media_dir), "-o", ep.stem, str(ep.path), ep.cls]
 
@@ -29,23 +32,81 @@ def built_path(project: Project, ep: EpisodeRef, quality: Quality) -> Path:
     return media / "videos" / ep.stem / res / f"{ep.stem}.mp4"
 
 
-def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None) -> Path:
+def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Callable[[str], None]):
+    """The renderer post.gpu names, open, or None to leave the GPU layers out (a draft, or `fallback`). Raises
+    RenderError when none works and the caller did not ask to fall back, before Manim spends any time."""
+    from .experimental import require
+    from .gpu.backend import BackendUnavailable
+    from .gpu.probe import select
+
+    require("gpu", project.root)
+    try:
+        found, be = select(project.post.gpu.renderer)
+    except BackendUnavailable as e:
+        if quality == "draft" or fallback:
+            note(f"warning: no GPU renderer works here, so the GPU layers are left out: {e}")
+            return None
+        raise RenderError(f"post.gpu is on but no GPU renderer works here: {e}\n"
+                          "render with --gpu-fallback to leave the GPU layers out, or set post.gpu.enabled to false") from e
+    note(f"gpu: layers on {found.id} ({getattr(be, 'adapter', '') or found.adapter})")
+    return be
+
+
+def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None,
+                   gpu_fallback: bool = False, note: Callable[[str], None] | None = None) -> Path:
+    """Render `ep` with Manim and return the video. With post.gpu on, Manim renders with a clear background and the
+    episode's GPU layers are drawn under it (`gpu.compose`); a draft without a working renderer, or `gpu_fallback`,
+    leaves them out with a warning."""
     if not ep.path.exists():
         raise RenderError(f"{ep.path} does not exist")
+    note = note or (lambda line: print(line, file=sys.stderr))
+    gpu = project.post.gpu.enabled
     built = built_path(project, ep, quality)
     built.unlink(missing_ok=True)
+    backend = _gpu_backend(project, quality, gpu_fallback, note) if gpu else None
+    try:
+        return _render(project, ep, quality, voice, built, gpu, backend, note)
+    finally:
+        if backend is not None:
+            from .gpu.probe import close_quietly
+
+            close_quietly(backend)
+
+
+def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path, gpu: bool,
+            backend, note: Callable[[str], None]) -> Path:
     if quality == "draft":  # a failed draft must not leave the last good run's layout behind
         (project.build_dir / ep.stem / "layout.json").unlink(missing_ok=True)
+    timeline = project.build_dir / ep.stem / "gpu.json"
+    timeline.unlink(missing_ok=True)  # nor the last run's GPU layers
     env = {k: v for k, v in os.environ.items() if not k.startswith("MANIMVOX_") or k == "MANIMVOX_CACHE"}
     env |= {"MANIMVOX_PROJECT": str(project.root), "MANIMVOX_STEM": ep.stem, "PYTHONUTF8": "1"}
+    if gpu:
+        env["MANIMVOX_GPU"] = "1"
     if quality == "draft":
         env["MANIMVOX_NOTTS"] = "1"
     else:
         env["MANIMVOX_VOICE_RESOLVED"] = str(voice)
     media = built.parents[3]
-    r = subprocess.run(manim_command(ep, quality, media), check=False, cwd=project.root, env=env,
+    made = built.with_suffix(".mov") if gpu else built
+    made.unlink(missing_ok=True)
+    r = subprocess.run(manim_command(ep, quality, media, transparent=gpu), check=False, cwd=project.root, env=env,
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode != 0 or not built.exists():
+    if r.returncode != 0 or not made.exists():
         tail = "\n".join((r.stderr or r.stdout).strip().splitlines()[-25:])
         raise RenderError(f"manim failed for {ep.stem}:\n{tail}")
+    if gpu:
+        from .blocks import blocks_path
+        from .gpu import timeline as tl
+        from .gpu.compose import compose
+        from .kit.theme import Theme
+
+        layers = tl.load(timeline)
+        roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
+        if layers and backend is not None:
+            note(f"gpu: drawing {len(layers)} layer{'s' if len(layers) != 1 else ''} under the picture ...")
+        try:
+            compose(made, layers, Theme.from_dict(project.theme), built, backend, roots)
+        finally:
+            made.unlink(missing_ok=True)  # a clear 1080p .mov is gigabytes; the MP4 is what stays
     return built

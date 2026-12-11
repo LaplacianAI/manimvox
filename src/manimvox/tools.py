@@ -298,7 +298,7 @@ def _consent(allow: bool, online: bool = False) -> Callable[[str], bool]:
 
 
 def _render(project: str, episode: str, voice: str | None, confirm: Callable[[str], bool],
-            say: Say | None) -> RenderResult:
+            say: Say | None, gpu_fallback: bool = False) -> RenderResult:
     import shutil
 
     from . import runner
@@ -330,7 +330,7 @@ def _render(project: str, episode: str, voice: str | None, confirm: Callable[[st
         raise PostError(f"post.music: no file at {pr.root / pr.post.music}")  # before a long render, not after
     out.unlink(missing_ok=True)
     srt.unlink(missing_ok=True)
-    built = runner.render_episode(pr, ep, "final", spec)
+    built = runner.render_episode(pr, ep, "final", spec, gpu_fallback=gpu_fallback, note=note)
     pr.out_dir.mkdir(parents=True, exist_ok=True)
     rep = check_audio(built, srt)  # the narration alone: a music bed would hide a silent line
     if pr.post.active and rep.ok:
@@ -352,7 +352,7 @@ def _render(project: str, episode: str, voice: str | None, confirm: Callable[[st
 
 @_tool
 def render(project: str, episode: str, voice: str | None = None, allow_download: bool = False,
-           allow_online: bool = False) -> RenderResult:
+           allow_online: bool = False, gpu_fallback: bool = False) -> RenderResult:
     """Render the final 1080p episode with the voice, apply series.json post, and run the audio check; takes minutes.
 
     Args:
@@ -362,8 +362,10 @@ def render(project: str, episode: str, voice: str | None = None, allow_download:
         allow_download: True only when the user has agreed to download the voice model if it is missing.
         allow_online: True only when the user has agreed that the narration text is sent to an online voice's service
             (openai, elevenlabs, sarvam, gnani, edge); without it an online voice is refused.
+        gpu_fallback: With series.json post.gpu on (experimental), render without the GPU layers when no GPU renderer
+            works here, instead of stopping. The notes say so.
     """
-    return _render(project, episode, voice, _consent(allow_download, allow_online), None)
+    return _render(project, episode, voice, _consent(allow_download, allow_online), None, gpu_fallback)
 
 
 @_tool

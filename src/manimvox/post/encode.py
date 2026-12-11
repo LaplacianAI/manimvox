@@ -55,8 +55,9 @@ def frame_count(path: Path) -> int:
         raise PostError(f"cannot read {Path(path).name}: {e}") from e
 
 
-def frames(path: Path, size: tuple[int, int] | None = None) -> Iterator[tuple[float, np.ndarray]]:
-    """(time in seconds, RGB frame) for every frame of `path`, scaled to `size` if it differs."""
+def frames(path: Path, size: tuple[int, int] | None = None, fmt: str = "rgb24") -> Iterator[tuple[float, np.ndarray]]:
+    """(time in seconds, frame) for every frame of `path`, scaled to `size` if it differs: RGB, or RGBA with
+    `fmt="rgba"` (a transparent render keeps its alpha)."""
     try:
         with open_media(path) as c:
             s = c.streams.video[0]
@@ -64,7 +65,7 @@ def frames(path: Path, size: tuple[int, int] | None = None) -> Iterator[tuple[fl
                 t = float(f.pts * s.time_base) if f.pts is not None else 0.0
                 if size and (f.width, f.height) != size:
                     f = f.reformat(width=size[0], height=size[1])
-                yield t, f.to_ndarray(format="rgb24")
+                yield t, f.to_ndarray(format=fmt)
     except (av.error.FFmpegError, OSError) as e:
         raise PostError(f"cannot read {Path(path).name}: {e}") from e
 
