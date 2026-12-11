@@ -13,8 +13,11 @@ no backend (no renderer works and the caller chose to fall back) the layers and 
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 from collections.abc import Callable
+from dataclasses import asdict
 from fractions import Fraction
 from pathlib import Path
 
@@ -23,6 +26,8 @@ import numpy as np
 from .backend import Backend, GpuLayer
 from .header import LAYERS
 from .timeline import Layer, state
+
+CHUNK = 300  # frames a chunk: 10 s at 30 fps, so an interrupted render loses at most that
 
 
 def ground_rgb(theme, size: tuple[int, int]) -> np.ndarray:
@@ -66,10 +71,14 @@ def _rgba(img: np.ndarray) -> bytes:
 
 def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend | None, roots: list[Path],
             progress: Callable[[int], None] | None = None, text: str = "crisp",
-            effects: dict[str, float] | None = None) -> int:
+            effects: dict[str, float] | None = None, chunks: Path | None = None, key: str = "") -> int:
     """Write `dst`: `src` (Manim's clear render) with the theme's ground, the GPU `layers` and the `effects` (name ->
     amount, see `passes`), stacked as `text` says, with `src`'s sound. Returns the number of frames. On any failure
-    `dst` is removed."""
+    `dst` is removed.
+
+    With `chunks`, a folder, the frames are written there CHUNK at a time and joined at the end, and a chunk already
+    there from an earlier, interrupted call with the same `key` (what the caller knows of `src`) and the same
+    drawing (layers, theme, effects, renderer, shaders) is kept rather than drawn again."""
     from ..post.audio import read_audio
     from ..post.encode import Writer, frames, video_info
     from .passes import chain
@@ -125,19 +134,30 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
         a = rgba[..., 3:].astype(np.float32) / 255.0
         return img * (1.0 - a) + rgba[..., :3]  # Manim's clear render is premultiplied (cairo ARGB32)
 
+    def draw(n: int, rgba: np.ndarray) -> np.ndarray:
+        t = float(n / fps)  # frames count, not the container's timestamps: the timeline is on Manim's clock
+        img = stack(base.copy(), placed["under"], t)
+        if text == "soft":
+            img = manim_over(img, rgba)
+        img = post(stack(img, placed["over"], t), t)
+        if text == "crisp":
+            img = manim_over(img, rgba)
+        return np.clip(img + 0.5, 0, 255).astype(np.uint8)
+
+    if chunks is not None:
+        drawing = json.dumps([key, [asdict(lay) for lay in layers], tu.pack().hex(),
+                              hashlib.sha256(base.tobytes()).hexdigest(), text, effects or {},
+                              getattr(backend, "name", None),
+                              getattr(backend, "adapter", None), sorted(code.items()), [w, h], str(fps), CHUNK],
+                             sort_keys=True, default=str)
+        return _compose_chunked(src, dst, chunks, hashlib.sha256(drawing.encode()).hexdigest(), (w, h), fps, draw,
+                                progress)
     out = Writer(dst, (w, h), fps)
     n = 0
     try:
         out.audio(read_audio(src))
         for _t, rgba in frames(src, fmt="rgba"):
-            t = float(n / fps)  # frames count, not the container's timestamps: the timeline is on Manim's clock
-            img = stack(base.copy(), placed["under"], t)
-            if text == "soft":
-                img = manim_over(img, rgba)
-            img = post(stack(img, placed["over"], t), t)
-            if text == "crisp":
-                img = manim_over(img, rgba)
-            out.add(np.clip(img + 0.5, 0, 255).astype(np.uint8))
+            out.add(draw(n, rgba))
             n += 1
             if progress is not None:
                 progress(n)
@@ -148,3 +168,52 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
         Path(dst).unlink(missing_ok=True)
         raise
     return n
+
+
+def done_chunks(chunks: Path) -> int:
+    """How many whole chunks are in `chunks`: the frames before the first missing one are CHUNK times that."""
+    n = 0
+    while (chunks / f"{n:05d}.mp4").is_file():
+        n += 1
+    return n
+
+
+def _compose_chunked(src: Path, dst: Path, chunks: Path, digest: str, size: tuple[int, int], fps: Fraction,
+                     draw: Callable[[int, np.ndarray], np.ndarray], progress: Callable[[int], None] | None) -> int:
+    from ..post.audio import read_audio
+    from ..post.encode import ChunkWriter, frames, join_chunks
+
+    stamp = chunks / "key"
+    if not stamp.is_file() or stamp.read_text(encoding="utf-8") != digest:  # another drawing: start again
+        shutil.rmtree(chunks, ignore_errors=True)
+        chunks.mkdir(parents=True)
+        stamp.write_text(digest, encoding="utf-8")
+    keep = done_chunks(chunks)
+    part = chunks / "part.mp4"
+    part.unlink(missing_ok=True)  # a chunk cut short by the last failure
+    writer, n = None, 0
+    try:
+        for _t, rgba in frames(src, fmt="rgba"):
+            if n // CHUNK >= keep:  # an earlier call drew every frame before this chunk
+                if writer is None:
+                    writer = ChunkWriter(part, size, fps)
+                writer.add(draw(n, rgba))
+                if (n + 1) % CHUNK == 0:
+                    writer.close()
+                    part.rename(chunks / f"{n // CHUNK:05d}.mp4")  # whole, so only now under its name
+                    writer = None
+            n += 1
+            if progress is not None:
+                progress(n)
+        if writer is not None:
+            writer.close()
+            part.rename(chunks / f"{n // CHUNK:05d}.mp4")
+            writer = None
+        parts = [chunks / f"{i:05d}.mp4" for i in range(done_chunks(chunks))]
+        return join_chunks(parts, read_audio(src), dst, fps)
+    except BaseException:
+        if writer is not None:
+            writer.abort()
+        part.unlink(missing_ok=True)
+        Path(dst).unlink(missing_ok=True)
+        raise

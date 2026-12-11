@@ -1,0 +1,196 @@
+"""GPU phase 3c: a final GPU render that is stopped while compositing goes on from where it stopped (issue #77)."""
+import av
+import numpy as np
+import pytest
+
+from manimvox import runner
+from manimvox.blocks import blocks_path
+from manimvox.gpu import compose as comp
+from manimvox.gpu import timeline as tl
+from manimvox.gpu.backend import BackendUnavailable
+from manimvox.post.encode import ChunkWriter, Writer, join_chunks
+from manimvox.post.options import PostError
+from tests.test_gpu_episode import THEME, _clear_clip, _Flat, _frames, _layer, _project
+
+
+def _frame(n, size=(64, 36)):
+    x = np.zeros((size[1], size[0], 3), np.uint8)
+    x[:, (n * 3) % size[0]] = 255
+    x[..., 1] = (n * 5) % 256
+    return x
+
+
+def _chunks(tmp_path, counts, size=(64, 36)):
+    paths, n = [], 0
+    for i, k in enumerate(counts):
+        w = ChunkWriter(tmp_path / f"{i}.mp4", size, 30)
+        for _ in range(k):
+            w.add(_frame(n, size))
+            n += 1
+        w.close()
+        paths.append(tmp_path / f"{i}.mp4")
+    return paths
+
+
+def test_joined_chunks_match_one_file_written_whole(tmp_path):
+    sound = np.random.default_rng(0).standard_normal((2, 48000 * 3)).astype(np.float32) * 0.1
+    assert join_chunks(_chunks(tmp_path, [20, 20, 7]), sound, tmp_path / "joined.mp4", 30) == 47
+    w = Writer(tmp_path / "whole.mp4", (64, 36), 30)
+    w.audio(sound)
+    for n in range(47):
+        w.add(_frame(n))
+    w.close()
+    joined, whole = _frames(tmp_path / "joined.mp4"), _frames(tmp_path / "whole.mp4")
+    assert len(joined) == len(whole) == 47
+    # the same encoder and settings; each chunk starts on its own keyframe, so the lossy pixels differ a little
+    assert max(np.abs(a.astype(int) - b).mean() for a, b in zip(joined, whole, strict=True)) < 2
+    with av.open(str(tmp_path / "joined.mp4")) as c:
+        assert sum(f.samples for f in c.decode(audio=0)) == round(47 * 48000 / 30)  # the sound cut to the video
+
+
+def test_chunks_encoded_differently_are_not_joined(tmp_path):
+    (a,) = _chunks(tmp_path / "", [5])
+    (tmp_path / "b").mkdir()
+    (b,) = _chunks(tmp_path / "b", [5], size=(32, 18))
+    with pytest.raises(PostError, match="encoded differently"):
+        join_chunks([a, b], np.zeros((2, 0), np.float32), tmp_path / "out.mp4", 30)
+    assert not (tmp_path / "out.mp4").exists()
+
+
+# ------------------------------------------------------------------ the compositor
+
+
+class _Count(_Flat):
+    def __init__(self, fail_at=None):
+        super().__init__()
+        self.fail_at = fail_at
+
+    def render(self, layers, theme, size, time=0.0, dt=1 / 30, manim=None):
+        if self.fail_at is not None and len(self.calls) == self.fail_at:
+            raise BackendUnavailable("device lost")
+        return super().render(layers, theme, size, time, dt, manim)
+
+
+def test_a_stopped_compose_goes_on_from_its_last_whole_chunk(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    src = _clear_clip(tmp_path / "clear.mov", n=7)
+    chunks = tmp_path / "chunks"
+    with pytest.raises(BackendUnavailable):
+        comp.compose(src, [_layer(t0=0.0)], THEME, tmp_path / "out.mp4", _Count(fail_at=5), [blocks_path()],
+                     chunks=chunks, key="k")
+    assert sorted(p.name for p in chunks.glob("*.mp4")) == ["00000.mp4", "00001.mp4"]  # frames 0-3; 4 was cut short
+    assert not (tmp_path / "out.mp4").exists()
+    be = _Count()
+    assert comp.compose(src, [_layer(t0=0.0)], THEME, tmp_path / "out.mp4", be, [blocks_path()], chunks=chunks,
+                        key="k") == 7
+    assert [t for _v, t in be.calls] == [0.4, 0.5, 0.6]  # only the frames not kept
+    f = _frames(tmp_path / "out.mp4")
+    assert len(f) == 7 and f[0][2, 2, 2] > 200 and f[6][2, 2, 2] > 200
+
+
+@pytest.mark.parametrize("change", ["key", "layer", "effects"])
+def test_kept_chunks_of_another_picture_are_drawn_again(tmp_path, monkeypatch, change):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    src = _clear_clip(tmp_path / "clear.mov", n=4)
+    chunks = tmp_path / "chunks"
+    comp.compose(src, [_layer(t0=0.0)], THEME, tmp_path / "a.mp4", _Count(), [blocks_path()], chunks=chunks, key="k")
+    be = _Count()
+    layer = _layer(t0=0.0, values={"intensity": 0.2, "hue": "violet"}) if change == "layer" else _layer(t0=0.0)
+    comp.compose(src, [layer], THEME, tmp_path / "b.mp4", be, [blocks_path()], chunks=chunks,
+                 key="other" if change == "key" else "k", effects={"grain": 0.5} if change == "effects" else None)
+    assert len({t for _v, t in be.calls}) == 4  # every frame drawn again
+
+
+# ------------------------------------------------------------------ the runner
+
+
+def _ep(tmp_path):
+    ep = type("Ep", (), {"stem": "ep01_x", "path": tmp_path / "ep01_x.py", "cls": "Ep01"})()
+    ep.path.write_text("class Ep01(Episode):\n    def build(self):\n        self.gpu('nebula-bg')\n")
+    return ep
+
+
+def test_the_stamp_follows_the_inputs_but_not_what_the_render_writes(tmp_path):
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    first = runner._input_stamp(pr, ep, "final", None)
+    for d in ("build", "out", "sheets", ".manimvox/tts", "media", "__pycache__"):
+        (tmp_path / d).mkdir(parents=True, exist_ok=True)
+        (tmp_path / d / "x.bin").write_bytes(b"made by a render")
+    assert runner._input_stamp(pr, ep, "final", None) == first
+    assert runner._input_stamp(pr, ep, "draft", None) != first
+    ep.path.write_text(ep.path.read_text() + "# edited\n")
+    assert runner._input_stamp(pr, ep, "final", None) != first
+
+
+def _manim_writes(tmp_path, monkeypatch, pr, ep, built):
+    """runner's Manim stand-in: a clear clip, the GPU timeline and the subtitles, counted."""
+    runs = []
+
+    def run(cmd, **kw):
+        runs.append(cmd)
+        built.parent.mkdir(parents=True, exist_ok=True)
+        _clear_clip(built.with_suffix(".mov"), n=5)
+        (pr.build_dir / ep.stem).mkdir(parents=True, exist_ok=True)
+        (pr.build_dir / ep.stem / "gpu.json").write_text(tl.dump([_layer(t0=0.0)]), encoding="utf-8")
+        pr.out_dir.mkdir(parents=True, exist_ok=True)
+        (pr.out_dir / f"{ep.stem}.srt").write_text("1\n00:00:00,000 --> 00:00:00,400\nHi.\n", encoding="utf-8")
+        return runner.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    return runs
+
+
+def test_a_final_render_stopped_while_compositing_goes_on_without_manim(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    runs = _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+    with pytest.raises(runner.RenderError, match="run the same render again to go on"):
+        runner._render(pr, ep, "final", None, built, True, _Count(fail_at=3), lambda s: None)
+    resume = pr.build_dir / ep.stem / "gpu_resume"
+    assert built.with_suffix(".mov").exists() and (resume / "chunks" / "00000.mp4").exists()
+    (pr.out_dir / f"{ep.stem}.srt").unlink()  # `render` removes it before it starts
+    notes, be = [], _Count()
+    assert runner._render(pr, ep, "final", None, built, True, be, notes.append) == built
+    assert len(runs) == 1  # Manim ran once
+    assert any("resuming" in n and "2 frames were composited" in n for n in notes)
+    assert [t for _v, t in be.calls] == [0.2, 0.3, 0.4]
+    assert (pr.out_dir / f"{ep.stem}.srt").exists()  # the subtitles the first run wrote are back
+    assert len(_frames(built)) == 5
+    assert not built.with_suffix(".mov").exists() and not resume.exists()  # done: nothing left behind
+
+
+def test_an_edit_after_a_stop_renders_again_from_the_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    runs = _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+    with pytest.raises(runner.RenderError):
+        runner._render(pr, ep, "final", None, built, True, _Count(fail_at=3), lambda s: None)
+    ep.path.write_text(ep.path.read_text() + "# a new line of narration\n")
+    runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
+    assert len(runs) == 2
+
+
+def test_a_draft_keeps_nothing(tmp_path, monkeypatch):
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "draft")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+    with pytest.raises(runner.RenderError):
+        runner._render(pr, ep, "draft", None, built, True, _Count(fail_at=1), lambda s: None)
+    assert not built.with_suffix(".mov").exists() and not (pr.build_dir / ep.stem / "gpu_resume").exists()
+
+
+def test_a_failed_manim_run_keeps_nothing(tmp_path, monkeypatch):
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+
+    def fail(cmd, **kw):
+        built.parent.mkdir(parents=True, exist_ok=True)
+        _clear_clip(built.with_suffix(".mov"))
+        return runner.subprocess.CompletedProcess(cmd, 1, "", "scene raised")
+
+    monkeypatch.setattr(runner.subprocess, "run", fail)
+    with pytest.raises(runner.RenderError, match="manim failed"):
+        runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
+    assert not built.with_suffix(".mov").exists() and not (pr.build_dir / ep.stem / "gpu_resume").exists()
