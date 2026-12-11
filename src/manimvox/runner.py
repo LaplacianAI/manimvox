@@ -87,6 +87,8 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
     backend = _gpu_backend(project, quality, gpu_fallback, note) if gpu else None
     if backend is None and not layers:
         gpu = False  # effects only, and nothing to draw them on: the plain render, not a clear one to composite
+    if gpu and opts.bloom:
+        _warn_idle_bloom(project, layers, note)  # before Manim spends any time
     built = built_path(project, ep, quality)
     built.unlink(missing_ok=True)  # only now: a render refused above keeps the last good video
     try:
@@ -96,6 +98,19 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
             from .gpu.probe import close_quietly
 
             close_quietly(backend)
+
+
+def _warn_idle_bloom(project: Project, layers: bool, note: Callable[[str], None]) -> None:
+    """Say when post.gpu.bloom cannot show: it glows only from light above the theme's background."""
+    from .gpu.theme import ThemeUniform
+    from .kit.theme import Theme
+
+    if ThemeUniform.from_theme(Theme.from_dict(project.theme)).bg_luma > 0.8:
+        note("warning: bloom glows from light above the background, and this theme's background is light, so it will "
+             "barely show; leave post.gpu.bloom at 0 for a light theme")
+    elif not layers and project.post.gpu.text == "crisp":
+        note("warning: bloom has nothing to glow from: with text \"crisp\" it works on the GPU layers, and this "
+             "episode has none; set post.gpu.text to \"soft\" to let it glow from Manim's picture")
 
 
 def _calls_gpu(ep: EpisodeRef, root: Path) -> bool:
@@ -207,9 +222,6 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
             layers = []
         roots = [d for d in (project.root / "blocks", blocks_path()) if d.is_dir()]
         fx = project.post.gpu.effects
-        if fx.get("bloom") and not layers and project.post.gpu.text == "crisp":
-            note("warning: bloom has nothing to glow from: with text \"crisp\" it works on the GPU layers, and this "
-                 "episode has none; set post.gpu.text to \"soft\" to let it glow from Manim's picture")
         if backend is not None and (layers or fx):
             what = [f"{len(layers)} layer{'s' if len(layers) != 1 else ''}"] if layers else []
             what += [", ".join(fx)] if fx else []

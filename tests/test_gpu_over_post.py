@@ -385,18 +385,39 @@ def test_an_over_block_that_reads_the_frame_is_refused(tmp_path, monkeypatch):
 
     root = _roots(tmp_path, peek="over")[0]
     shader = next((root / "peek").glob("*.wgsl"))
-    shader.write_text(shader.read_text() + "\n// textureLoad(manim_tex, vec2<i32>(0), 0)\n")
+    shader.write_text(shader.read_text() + "\nfn peek() -> vec4<f32> { return textureLoad(manim_tex, vec2<i32>(0), 0); }\n")
     monkeypatch.setattr(_context, "PROJECT", type("P", (), {"root": tmp_path})())
     with pytest.raises(ValueError, match="block 'peek' reads manim_tex, which only a post layer has"):
         gpu._block("peek")
 
 
-def test_crisp_bloom_without_layers_is_named(tmp_path, monkeypatch):
-    from tests.test_gpu_episode import _fake_manim
+@pytest.mark.parametrize("theme, gpu_call, words", [
+    ({"bg": "#101010"}, False, "bloom has nothing to glow from"),
+    ({"bg": "#F5F5F5"}, True, "this theme's background is light"),
+])
+def test_idle_bloom_is_named_before_manim_starts(tmp_path, monkeypatch, theme, gpu_call, words):
+    from manimvox.gpu import probe
+    from manimvox.project import Project
 
-    pr, ep, built = _fake_manim(tmp_path, monkeypatch, None)
-    pr = _project_with(tmp_path, bloom=0.5)
-    ep.path.write_text("x = 1\n")
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    found = type("Found", (), {"id": "x", "adapter": "y"})()
+    monkeypatch.setattr(probe, "select", lambda spec: (found, _Fake()))
+    monkeypatch.setattr(probe, "close_quietly", lambda be: None)
+    seen = []
+    monkeypatch.setattr(runner, "_render", lambda *a, **k: seen.append(list(notes)) or tmp_path / "v.mp4")
+    ep = type("Ep", (), {"stem": "ep02_x", "path": tmp_path / "ep02_x.py", "cls": "Ep02"})()
+    ep.path.write_text("class E:\n    def build(self):\n        self.gpu('nebula-bg')\n" if gpu_call else "x = 1\n")
     notes = []
-    runner._render(pr, ep, "draft", None, built, True, _Fake(), notes.append)
-    assert any("bloom has nothing to glow from" in n for n in notes)
+    pr = Project(root=tmp_path, series="x", theme=theme, post=PostOptions(gpu=GpuOptions(True, bloom=0.5)))
+    runner.render_episode(pr, ep, "draft", None, note=notes.append)
+    assert any(words in n for n in seen[0])  # already noted when the render began
+
+
+def test_a_comment_naming_manim_tex_is_not_a_read(tmp_path, monkeypatch):
+    from manimvox.kit import _context, gpu
+
+    root = _roots(tmp_path, calm="under")[0]
+    shader = next((root / "calm").glob("*.wgsl"))
+    shader.write_text(shader.read_text() + "\n// this layer never reads manim_tex\n/* nor manim_tex here */\n")
+    monkeypatch.setattr(_context, "PROJECT", type("P", (), {"root": tmp_path})())
+    gpu._block("calm")

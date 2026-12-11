@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from manim import Animation, AnimationGroup, Mobject, config, rate_functions
 
@@ -37,7 +38,8 @@ def _block(name: str):
     where = data.get("layer", "under")
     if where not in LAYERS:
         raise ValueError(f"block {name!r} has layer {where!r}; it must be one of {', '.join(LAYERS)}")
-    if where != "post" and "manim_tex" in gpu_shader_file(b.path, data).read_text(encoding="utf-8"):
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", gpu_shader_file(b.path, data).read_text(encoding="utf-8"), flags=re.DOTALL)
+    if where != "post" and re.search(r"\bmanim_tex\b", code):
         # an under or over layer is drawn alone, with no frame to read: it would fail mid-render
         raise ValueError(f"block {name!r} reads manim_tex, which only a post layer has; set its layer to \"post\"")
     return b, data

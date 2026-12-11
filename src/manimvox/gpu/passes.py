@@ -45,11 +45,15 @@ fn shade(uv: vec2<f32>) -> vec4<f32> {
       let wr = 1.0 / f32(ring);
       for (var k = 0; k < 12; k++) {
         let a = 6.2831853 * (f32(k) + 0.5 * f32(ring)) / 12.0;
-        glow += bright(px(p + r * vec2<f32>(cos(a), sin(a)))) * wr;
+        let tap = p + r * vec2<f32>(cos(a), sin(a));
+        if (any(tap < vec2<f32>(0.0)) || any(tap >= frame.res)) {
+          continue;  // off the frame: an edge pixel must not count many times over
+        }
+        glow += bright(px(tap)) * wr;
         w += wr;
       }
     }
-    c += params.bloom * 1.5 * glow / w;
+    c += params.bloom * 1.5 * glow / max(w, 1e-6);
   }
   // the corners darken: nothing at the centre, the most at the corners
   let aspect = frame.res.x / frame.res.y;
