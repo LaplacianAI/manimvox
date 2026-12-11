@@ -1,4 +1,6 @@
 """GPU phase 3c: a final GPU render that is stopped while compositing goes on from where it stopped (issue #77)."""
+import errno
+
 import av
 import numpy as np
 import pytest
@@ -266,10 +268,51 @@ def test_the_resume_note_never_counts_past_the_episode(tmp_path, monkeypatch):
     import manimvox.post.encode as enc
 
     real_join = enc.join_chunks
-    monkeypatch.setattr(enc, "join_chunks", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setattr(enc, "join_chunks", lambda *a, **k: (_ for _ in ()).throw(OSError(errno.ENOSPC, "disk full")))
     with pytest.raises(runner.RenderError):  # every frame drawn, then the join fails
         runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
     monkeypatch.setattr(enc, "join_chunks", real_join)
     notes = []
     runner._render(pr, ep, "final", None, built, True, _Count(), notes.append)
     assert any("5 frames were composited" in n for n in notes)  # both chunks whole; not 8
+
+
+def test_a_missing_file_or_a_cut_short_render_is_not_resumed(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    runs = _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+    e = runner.RenderError("gpu compose failed")
+    e.__cause__ = FileNotFoundError(errno.ENOENT, "no such texture")
+    assert not runner._worth_retrying(e)
+    e.__cause__ = OSError(errno.ENOSPC, "disk full")
+    assert runner._worth_retrying(e)
+    with pytest.raises(runner.RenderError, match="kept"):
+        runner._render(pr, ep, "final", None, built, True, _Count(fail_at=3), lambda s: None)
+    with built.with_suffix(".mov").open("ab") as f:
+        f.write(b"\0")  # the clear render is not the one the stamp was written for
+    runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
+    assert len(runs) == 2  # so Manim ran again
+
+
+def test_a_stop_before_the_composite_keeps_an_earlier_resume_point(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+    with pytest.raises(runner.RenderError, match="kept"):
+        runner._render(pr, ep, "final", None, built, True, _Count(fail_at=3), lambda s: None)
+    monkeypatch.setattr(runner, "_restore", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
+    assert built.with_suffix(".mov").exists() and (pr.build_dir / ep.stem / "gpu_resume" / "stamp").exists()
+
+
+def test_a_failure_after_manim_but_before_the_composite_leaves_no_clear_render(tmp_path, monkeypatch):
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+    monkeypatch.setattr(runner, "_save", lambda *a: (_ for _ in ()).throw(OSError(errno.ENOSPC, "disk full")))
+    with pytest.raises(OSError):
+        runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
+    assert not built.with_suffix(".mov").exists() and not (pr.build_dir / ep.stem / "gpu_resume").exists()

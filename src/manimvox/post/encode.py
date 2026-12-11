@@ -191,7 +191,8 @@ def join_chunks(chunks: list[Path], audio: np.ndarray, dst: Path, fps) -> int:
                 s = inp.streams.video[0]
                 shape = (s.codec_context.width, s.codec_context.height, s.average_rate)
                 if v is None:
-                    v, extradata, first = out.add_stream_from_template(s), bytes(s.codec_context.extradata or b""), shape
+                    v, first = out.add_stream_from_template(s), shape
+                    extradata = bytes(s.codec_context.extradata or b"")
                     a = out.add_stream("aac", rate=RATE, layout="stereo")
                     a.bit_rate = 192_000
                 elif bytes(s.codec_context.extradata or b"") != extradata or shape != first:

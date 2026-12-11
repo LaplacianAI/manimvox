@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import errno
 import hashlib
 import json
 import os
@@ -183,24 +184,30 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
     # from there. A draft is quick, and always starts again.
     keep = gpu and quality == "final"
     resume = project.build_dir / ep.stem / "gpu_resume"
-    stamp = _input_stamp(project, ep, quality, voice) if keep else ""
-    resuming = keep and made.is_file() and _read(resume / "stamp") == stamp
-    if resuming:
-        _restore(project, ep, resume, timeline)
-        from .gpu.compose import CHUNK, done_chunks
-        from .post.encode import frame_count
-
-        done = min(frame_count(made), done_chunks(resume / "chunks") * CHUNK)
-        note(f"gpu: resuming: Manim's render is reused, {done} frames were composited")
-    else:
-        _start_fresh(project, ep, quality, voice, built, gpu, made, timeline, resume, note)
-        if keep and _input_stamp(project, ep, quality, voice) == stamp:
-            _save(project, ep, resume, timeline, stamp)
-        elif keep:  # the run changed project files (or someone did meanwhile): a resume could not be told apart
-            note("note: this render changed files in the project, so a stopped composite could not resume safely")
-            keep = False
-    kept = False
+    # `kept`: on the way out, leave Manim's render and the resume folder as they are. True while an earlier run's
+    # resume point may be all there is (a Ctrl-C now must not throw it away); false from the moment this run starts
+    # Manim again, until a failed composite is found worth going on from.
+    kept = keep
     try:
+        stamp = _input_stamp(project, ep, quality, voice) if keep else ""
+        resuming = keep and made.is_file() and _read(resume / "stamp") == stamp and _read(resume / "made") == \
+            str(made.stat().st_size)
+        if resuming:
+            _restore(project, ep, resume, timeline)
+            from .gpu.compose import CHUNK, done_chunks
+            from .post.encode import frame_count
+
+            done = min(frame_count(made), done_chunks(resume / "chunks") * CHUNK)
+            note(f"gpu: resuming: Manim's render is reused, {done} frames were composited")
+        else:
+            kept = False
+            _start_fresh(project, ep, quality, voice, built, gpu, made, timeline, resume, note)
+            if keep and _input_stamp(project, ep, quality, voice) == stamp:
+                _save(project, ep, resume, timeline, stamp, made)
+            elif keep:  # the run changed project files (or someone did meanwhile): a resume could not be told apart
+                note("note: this render changed files in the project, so a stopped composite could not resume safely")
+                keep = False
+        kept = False
         if gpu:
             try:
                 _compose(project, ep, made, built, timeline, backend, note,
@@ -215,8 +222,7 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
     finally:
         if gpu and not kept:
             made.unlink(missing_ok=True)  # a clear 1080p .mov is gigabytes; the MP4 is what stays
-            if keep:
-                shutil.rmtree(resume, ignore_errors=True)
+            shutil.rmtree(resume, ignore_errors=True)
     return built
 
 
@@ -228,7 +234,9 @@ def _worth_retrying(e: BaseException) -> bool:
     cause = e.__cause__ if isinstance(e, RenderError) and e.__cause__ is not None else e
     if isinstance(cause, FrameRejected):
         return False
-    return isinstance(cause, (KeyboardInterrupt, SystemExit, BackendUnavailable, OSError, MemoryError))
+    if isinstance(cause, OSError):  # a full disk or an I/O fault may pass; a missing or unreadable file will not
+        return cause.errno in (errno.ENOSPC, errno.EIO, errno.EPIPE, getattr(errno, "EDQUOT", errno.ENOSPC))
+    return isinstance(cause, (KeyboardInterrupt, SystemExit, BackendUnavailable, MemoryError))
 
 
 def _start_fresh(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path,
@@ -307,13 +315,14 @@ def _read(path: Path) -> str | None:
         return None
 
 
-def _save(project: Project, ep: EpisodeRef, resume: Path, timeline: Path, stamp: str) -> None:
+def _save(project: Project, ep: EpisodeRef, resume: Path, timeline: Path, stamp: str, made: Path) -> None:
     """Keep what the Manim run wrote that a resumed render needs: the GPU timeline and the subtitles (`render`
     removes out/<stem>.srt before it starts)."""
     resume.mkdir(parents=True, exist_ok=True)
     for src, name in ((timeline, "gpu.json"), (project.out_dir / f"{ep.stem}.srt", "episode.srt")):
         if src.is_file():
             shutil.copyfile(src, resume / name)
+    (resume / "made").write_text(str(made.stat().st_size), encoding="utf-8")  # a cut-short render is not resumed
     (resume / "stamp").write_text(stamp, encoding="utf-8")  # last: a stamp means the rest is there
 
 

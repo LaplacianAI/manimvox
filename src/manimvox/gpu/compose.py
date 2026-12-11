@@ -200,14 +200,14 @@ def _compose_chunked(src: Path, dst: Path, chunks: Path, digest: str, size: tupl
                 writer.add(draw(n, rgba))
                 if (n + 1) % CHUNK == 0:
                     writer.close()
-                    part.rename(chunks / f"{n // CHUNK:05d}.mp4")  # whole, so only now under its name
+                    part.replace(chunks / f"{n // CHUNK:05d}.mp4")  # whole, so only now under its name
                     writer = None
             n += 1
             if progress is not None:
                 progress(n)
         if writer is not None:
             writer.close()
-            part.rename(chunks / f"{n // CHUNK:05d}.mp4")
+            part.replace(chunks / f"{n // CHUNK:05d}.mp4")
             writer = None
         parts = [chunks / f"{i:05d}.mp4" for i in range(done_chunks(chunks))]
         return join_chunks(parts, read_audio(src), dst, fps)
