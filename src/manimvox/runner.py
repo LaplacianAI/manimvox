@@ -231,12 +231,18 @@ def _worth_retrying(e: BaseException) -> bool:
     A shader that does not compile, or a bad value, fails the same way again, so nothing is kept for it."""
     from .gpu.backend import BackendUnavailable, FrameRejected
 
-    cause = e.__cause__ if isinstance(e, RenderError) and e.__cause__ is not None else e
-    if isinstance(cause, FrameRejected):
+    chain, seen = [], set()
+    while e is not None and id(e) not in seen:  # our errors wrap the real one (RenderError, PostError, ...)
+        seen.add(id(e))
+        chain.append(e)
+        e = e.__cause__ or e.__context__
+    if any(isinstance(c, FrameRejected) for c in chain):
         return False
-    if isinstance(cause, OSError):  # a full disk or an I/O fault may pass; a missing or unreadable file will not
-        return cause.errno in (errno.ENOSPC, errno.EIO, errno.EPIPE, getattr(errno, "EDQUOT", errno.ENOSPC))
-    return isinstance(cause, (KeyboardInterrupt, SystemExit, BackendUnavailable, MemoryError))
+    for c in chain:
+        if isinstance(c, OSError) and c.errno in (errno.ENOSPC, errno.EIO, errno.EPIPE,
+                                                   getattr(errno, "EDQUOT", errno.ENOSPC)):
+            return True  # a full disk or an I/O fault may pass; a missing or unreadable file will not
+    return any(isinstance(c, (KeyboardInterrupt, SystemExit, BackendUnavailable, MemoryError)) for c in chain)
 
 
 def _start_fresh(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path,
@@ -298,6 +304,8 @@ def _input_stamp(project: Project, ep: EpisodeRef, quality: Quality, voice: Voic
         if f.is_file() and "__pycache__" not in f.parts:
             st = f.stat()
             h.update(f"kit/{f.relative_to(kit).as_posix()}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+    for path in _episode_code(ep, project.root):  # the code itself by content: an edit that keeps the time counts
+        h.update(hashlib.sha256(path.read_bytes()).digest())
     for dirpath, dirnames, filenames in os.walk(project.root):
         d = Path(dirpath)
         dirnames[:] = sorted(n for n in dirnames if n not in _SKIP_DIRS and (d / n).resolve() not in skip)
@@ -308,6 +316,25 @@ def _input_stamp(project: Project, ep: EpisodeRef, quality: Quality, voice: Voic
                 continue
             h.update(f"{(d / name).relative_to(project.root).as_posix()}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
     return h.hexdigest()
+
+
+def _episode_code(ep: EpisodeRef, root: Path) -> list[Path]:
+    """The episode file and the project modules it imports, as `_calls_gpu` follows them."""
+    seen: list[Path] = []
+    todo = [ep.path.resolve()]
+    root = root.resolve()
+    while todo:
+        path = todo.pop()
+        if path in seen or not path.is_file():
+            continue
+        seen.append(path)
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+        except (SyntaxError, ValueError):
+            continue
+        for n in ast.walk(tree):
+            todo += _local_modules(n, path, root)
+    return sorted(seen)
 
 
 def _read(path: Path) -> str | None:

@@ -360,3 +360,29 @@ def test_a_stop_just_after_the_resume_point_is_saved_keeps_it(tmp_path, monkeypa
         runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
     assert built.with_suffix(".mov").exists() and (pr.build_dir / ep.stem / "gpu_resume" / "stamp").exists()
 
+
+
+def test_a_full_disk_wrapped_in_our_errors_is_still_worth_keeping():
+    from manimvox.post.options import PostError
+
+    try:
+        try:
+            try:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            except OSError as e:
+                raise PostError("cannot write 00003.mp4") from e
+        except PostError as e:
+            raise runner.RenderError("gpu compose failed for ep01_x") from e
+    except runner.RenderError as e:
+        assert runner._worth_retrying(e)
+
+
+def test_an_edit_that_keeps_the_time_and_size_still_changes_the_stamp(tmp_path):
+    import os
+
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    st = ep.path.stat()
+    first = runner._input_stamp(pr, ep, "final", None)
+    ep.path.write_text(ep.path.read_text().replace("nebula-bg", "nebula-xy"))  # same size
+    os.utime(ep.path, ns=(st.st_atime_ns, st.st_mtime_ns))  # and the same time, as a restore might leave it
+    assert runner._input_stamp(pr, ep, "final", None) != first

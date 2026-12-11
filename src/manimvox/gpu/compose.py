@@ -191,8 +191,12 @@ def _compose_chunked(src: Path, dst: Path, chunks: Path, digest: str, size: tupl
         if done_chunks(chunks):
             note("gpu: the layers, theme, effects or renderer changed, so every frame is drawn again")
         shutil.rmtree(chunks, ignore_errors=True)
-        chunks.mkdir(parents=True)
-        stamp.write_text(digest, encoding="utf-8")
+        chunks.mkdir(parents=True, exist_ok=True)
+        for old in chunks.glob("*.mp4"):  # whatever rmtree could not take
+            old.unlink(missing_ok=True)
+        tmp = chunks / "key.tmp"
+        tmp.write_text(digest, encoding="utf-8")
+        tmp.replace(stamp)  # whole or not at all
     keep = done_chunks(chunks)
     if keep:
         from ..post.encode import frame_count

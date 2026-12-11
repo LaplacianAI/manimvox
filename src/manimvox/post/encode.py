@@ -221,7 +221,7 @@ def join_chunks(chunks: list[Path], audio: np.ndarray, dst: Path, fps) -> int:
                 shift = None
                 count = 0
                 for pkt in inp.demux(s):
-                    if pkt.dts is None:  # the demuxer's empty last packet
+                    if pkt.dts is None or not pkt.size:  # the demuxer's empty last packet; as frame_count counts
                         continue
                     if shift is None:
                         shift = round(frames / fps / pkt.time_base)  # this chunk starts where the last one ended
@@ -233,6 +233,8 @@ def join_chunks(chunks: list[Path], audio: np.ndarray, dst: Path, fps) -> int:
                     count += 1
                     done = sound_until(at)
                 frames += count
+        if frames != total:
+            raise PostError(f"the chunks hold {frames} frames, but {total} were counted")
         done = sound_until(want)
         for p in a.encode():
             out.mux(p)
