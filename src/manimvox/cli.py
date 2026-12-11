@@ -34,6 +34,8 @@ def _cmd_draft(args) -> int:
         print("manimvox: --every must be greater than 0", file=sys.stderr)
         return 2
     r = draft(str(Path.cwd()), args.episode, args.every)
+    for line in r.notes:
+        print(line, file=sys.stderr)
     print(f"draft: {r.video}")
     print(f"sheets: {', '.join(r.sheets)}")
     for f in r.findings:

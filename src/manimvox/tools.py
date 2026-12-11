@@ -101,6 +101,7 @@ class DraftResult:
     sheets: list[str]
     findings: list[str]
     summary: str
+    notes: list[str] = field(default_factory=list)  # such as GPU layers left out of this draft
 
 
 @dataclass(frozen=True)
@@ -152,10 +153,11 @@ def draft(project: str, episode: str, every: float = 5.0) -> DraftResult:
         raise ValueError("every must be greater than 0")
     pr = _open(project)
     ep = pr.episode(episode)
-    mp4 = runner.render_episode(pr, ep, "draft", None)
+    notes: list[str] = []
+    mp4 = runner.render_episode(pr, ep, "draft", None, note=notes.append)
     sheets = contact_sheets(mp4, pr.sheets_dir / ep.stem, every=every)
     found = [str(f) for f in check_layout(load_layout(pr.build_dir / ep.stem / "layout.json"))]
-    return DraftResult(not found, str(mp4), [str(s) for s in sheets], found, _layout_summary(found))
+    return DraftResult(not found, str(mp4), [str(s) for s in sheets], found, _layout_summary(found), notes)
 
 
 @_tool

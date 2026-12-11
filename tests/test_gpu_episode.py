@@ -101,6 +101,15 @@ def test_a_finished_set_is_exactly_the_value_set():
     assert v == big and isinstance(v, int)
 
 
+def test_a_start_rounded_up_still_lands_on_its_own_frame():
+    frame5 = 5 / 30  # 0.16666..., stored as 0.1667
+    t0 = round(sum([1 / 30] * 5), 4)
+    lay = _layer(t0=t0, shown=False, events=[tl.Event(t0, 0.0, "show"), tl.Event(t0, 0.0, "set", {"intensity": 0.2})])
+    s = tl.state(lay, frame5)
+    assert s.opacity == 1.0 and s.values["intensity"] == 0.2
+    assert tl.state(lay, 4 / 30).opacity == 0.0  # and the frame before is still before
+
+
 def test_rate_refuses_an_unknown_name():
     with pytest.raises(ValueError, match="rate must be one of"):
         tl.rate("bounce", 0.5)

@@ -13,6 +13,9 @@ from pathlib import Path
 
 RATES = ("smooth", "linear", "rush_into", "rush_from", "there_and_back")
 VERBS = ("show", "hide", "pulse", "set")
+# Times are stored to 4 places (0.1667 for frame 5 at 30 fps, 0.16666...), so "has it begun" allows that much:
+# far less than a frame at any rate, and enough that a rounded-up start still lands on its own frame
+SLACK = 1e-4
 PULSE = 0.6  # how much brighter a layer gets at the top of a pulse
 VERSION = 1
 
@@ -66,9 +69,9 @@ def state(layer: Layer, t: float) -> State:
     """What `layer` looks like at `t`. Opacity (show, hide) and each uniform (set) change one event at a time: an
     event eases from what the layer was when it began, and the next event on the same thing takes over from wherever
     the last one had got to. Pulses are separate flashes and add up. A layer before its t0 is not there."""
-    if t < layer.t0:
+    if t < layer.t0 - SLACK:
         return State(0.0, 1.0, dict(layer.values))
-    happened = sorted((e for e in layer.events if e.t <= t), key=lambda e: e.t)
+    happened = sorted((e for e in layer.events if e.t <= t + SLACK), key=lambda e: e.t)
     fades = [e for e in happened if e.verb in ("show", "hide")]
     opacity = 1.0 if layer.shown else 0.0
     for i, e in enumerate(fades):

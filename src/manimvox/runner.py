@@ -21,13 +21,13 @@ class RenderError(Exception):
 
 
 def manim_command(ep: EpisodeRef, quality: Quality, media_dir: Path, transparent: bool = False) -> list[str]:
-    q = ["-ql", "--fps", "10", "--disable_caching"] if quality == "draft" else ["-qh", "--fps", "30"]
+    q = ["-ql", "--fps", "10"] if quality == "draft" else ["-qh", "--fps", "30"]
+    if quality == "draft" or transparent:
+        # a draft never keeps a cache; a clear (GPU) render must not use one: a cached play advances scene.time by
+        # its exact run_time, not the whole frames it adds, so the GPU timeline would drift from the video
+        q.append("--disable_caching")
     if transparent:  # GPU layers go under the picture afterwards: a .mov with alpha
         q.append("--transparent")
-        if "--disable_caching" not in q:
-            # a cached play advances scene.time by its exact run_time, not by the whole frames it adds, so the GPU
-            # timeline (stamped from scene.time) would drift from the video a fraction of a frame per play
-            q.append("--disable_caching")
     return [sys.executable, "-m", "manim", "render", *q, "--progress_bar", "none",
             "--media_dir", str(media_dir), "-o", ep.stem, str(ep.path), ep.cls]
 

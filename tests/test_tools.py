@@ -530,3 +530,12 @@ def test_the_lock_waits_while_windows_is_still_deleting_it(tmp_path, monkeypatch
     monkeypatch.setattr(ex, "_writable", lambda folder: pytest.fail("not asked outside Windows"))
     with pytest.raises(ValueError, match="cannot create the lock"), ex._locked(tmp_path / "x.json"):
         pass
+
+
+def test_draft_returns_what_the_render_noted(project, monkeypatch):
+    monkeypatch.setattr("manimvox.checks.sheets.contact_sheets", lambda *a, **k: [])
+    monkeypatch.setattr("manimvox.checks.layout.load_layout", lambda p: [])
+    monkeypatch.setattr("manimvox.checks.layout.check_layout", lambda layout: [])
+    monkeypatch.setattr("manimvox.runner.render_episode",
+                        lambda pr, ep, q, v, note=None, **k: note("warning: the GPU layers are left out") or Path("v.mp4"))
+    assert tools.draft(str(project), "ep01").notes == ["warning: the GPU layers are left out"]
