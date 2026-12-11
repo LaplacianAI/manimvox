@@ -24,6 +24,10 @@ def manim_command(ep: EpisodeRef, quality: Quality, media_dir: Path, transparent
     q = ["-ql", "--fps", "10", "--disable_caching"] if quality == "draft" else ["-qh", "--fps", "30"]
     if transparent:  # GPU layers go under the picture afterwards: a .mov with alpha
         q.append("--transparent")
+        if "--disable_caching" not in q:
+            # a cached play advances scene.time by its exact run_time, not by the whole frames it adds, so the GPU
+            # timeline (stamped from scene.time) would drift from the video a fraction of a frame per play
+            q.append("--disable_caching")
     return [sys.executable, "-m", "manim", "render", *q, "--progress_bar", "none",
             "--media_dir", str(media_dir), "-o", ep.stem, str(ep.path), ep.cls]
 
@@ -37,11 +41,17 @@ def built_path(project: Project, ep: EpisodeRef, quality: Quality) -> Path:
 def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Callable[[str], None]):
     """The renderer post.gpu names, open, or None to leave the GPU layers out (a draft, or `fallback`). Raises
     RenderError when none works and the caller did not ask to fall back, before Manim spends any time."""
-    from .experimental import require
+    from .experimental import ExperimentalOff, require
     from .gpu.backend import BackendUnavailable
     from .gpu.probe import select
 
-    require("gpu", project.root)
+    try:
+        require("gpu", project.root)
+    except ExperimentalOff as e:
+        if quality != "draft":
+            raise
+        note(f"warning: the GPU layers are left out of this draft: {e}")
+        return None
     try:
         found, be = select(project.post.gpu.renderer)
     except ValueError as e:  # a renderer name select() does not know
@@ -64,7 +74,7 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
     if not ep.path.exists():
         raise RenderError(f"{ep.path} does not exist")
     note = note or (lambda line: print(line, file=sys.stderr))
-    gpu = project.post.gpu.enabled and _calls_gpu(ep)  # an episode without layers renders as if post.gpu were off
+    gpu = project.post.gpu.enabled and _calls_gpu(ep, project.root)  # an episode without layers renders as if post.gpu were off
     built = built_path(project, ep, quality)
     built.unlink(missing_ok=True)
     backend = _gpu_backend(project, quality, gpu_fallback, note) if gpu else None
@@ -77,16 +87,57 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
             close_quietly(backend)
 
 
-def _calls_gpu(ep: EpisodeRef) -> bool:
-    """Whether the episode file calls self.gpu(...) (Episode.gpu) in its code, not a comment or a string. Only such
-    an episode is rendered clear and composited, and needs a renderer; another one, even with post.gpu on, renders
-    as usual and may not add a GPU layer. A file that does not parse is left to Manim to report."""
-    try:
-        tree = ast.parse(ep.path.read_bytes(), filename=str(ep.path))
-    except (SyntaxError, ValueError):
-        return False
-    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "gpu"
-               and isinstance(n.func.value, ast.Name) and n.func.value.id == "self" for n in ast.walk(tree))
+def _calls_gpu(ep: EpisodeRef, root: Path) -> bool:
+    """Whether the episode calls self.gpu(...) (Episode.gpu) in its code (not a comment or a string), in its file or
+    in a module of the project it imports, such as a shared base class. Only such an episode is rendered clear and
+    composited, and needs a renderer; another one, even with post.gpu on, renders as usual and may not add a GPU
+    layer (a layer from code this cannot see stops with a hint). A file that does not parse is left to Manim."""
+    seen: set[Path] = set()
+    todo = [ep.path.resolve()]
+    root = root.resolve()
+    while todo:
+        path = todo.pop()
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+        except (SyntaxError, ValueError):
+            continue
+        for n in ast.walk(tree):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "gpu"
+                    and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"):
+                return True
+            todo += _local_modules(n, path, root)
+    return False
+
+
+def _local_modules(node: ast.AST, path: Path, root: Path) -> list[Path]:
+    """The project files an import statement in `path` may load: from the project root or the file's folder (where
+    Manim puts the episode), or relative; `from pkg import mod` may name a module too. Never the kit's own code."""
+    if isinstance(node, ast.Import):
+        names, bases = [a.name for a in node.names], [root, path.parent]
+    elif isinstance(node, ast.ImportFrom):
+        mod = node.module or ""
+        names = [mod] + [f"{mod}.{a.name}".lstrip(".") for a in node.names]
+        if node.level:
+            base = path.parent
+            for _ in range(node.level - 1):
+                base = base.parent
+            bases = [base]
+        else:
+            bases = [root, path.parent]
+    else:
+        return []
+    out = []
+    for base in bases:
+        for name in names:
+            stem = base.joinpath(*name.split(".")) if name else base
+            for cand in (stem.with_suffix(".py"), stem / "__init__.py"):
+                cand = cand.resolve()
+                if cand.is_relative_to(root) and cand.is_file():
+                    out.append(cand)
+    return out
 
 
 def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path, gpu: bool,

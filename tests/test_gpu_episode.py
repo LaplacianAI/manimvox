@@ -94,6 +94,13 @@ def test_an_instant_event_takes_effect_at_its_time():
     assert tl.state(lay, 2.0).values["intensity"] == pytest.approx(0.1)
 
 
+def test_a_finished_set_is_exactly_the_value_set():
+    big = 16777217  # not a float32, and float arithmetic could make it fractional
+    lay = _layer(values={"count": 3}, events=[tl.Event(1.0, 0.0, "set", {"count": big})])
+    v = tl.state(lay, 2.0).values["count"]
+    assert v == big and isinstance(v, int)
+
+
 def test_rate_refuses_an_unknown_name():
     with pytest.raises(ValueError, match="rate must be one of"):
         tl.rate("bounce", 0.5)
@@ -364,6 +371,13 @@ def test_ground_rgb_matches_the_theme():
 # ------------------------------------------------------------------ the runner
 
 
+def test_a_clear_render_never_reuses_manims_cache(tmp_path):
+    ep = type("Ep", (), {"stem": "ep01_x", "path": tmp_path / "x.py", "cls": "Ep01"})()
+    assert "--disable_caching" not in runner.manim_command(ep, "final", tmp_path)  # a plain final keeps its cache
+    for quality in ("draft", "final"):  # a cached play moves scene.time by its run_time, not its whole frames
+        assert runner.manim_command(ep, quality, tmp_path, transparent=True).count("--disable_caching") == 1
+
+
 def test_manim_renders_clear_only_for_gpu_layers(tmp_path):
     ep = type("Ep", (), {"stem": "ep01_x", "path": tmp_path / "x.py", "cls": "Ep01"})()
     assert "--transparent" not in runner.manim_command(ep, "final", tmp_path)
@@ -406,6 +420,13 @@ def test_gpu_backend_needs_the_experimental_feature(tmp_path, monkeypatch):
         runner._gpu_backend(_project(tmp_path), "final", True, lambda s: None)
 
 
+def test_a_draft_without_the_experimental_feature_leaves_the_layers_out(tmp_path, monkeypatch):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    notes = []
+    assert runner._gpu_backend(_project(tmp_path), "draft", False, notes.append) is None
+    assert "left out of this draft" in notes[0]
+
+
 def test_gpu_backend_refuses_an_unknown_renderer_name(tmp_path, monkeypatch):
     monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
     with pytest.raises(runner.RenderError, match="post.gpu.renderer"):
@@ -443,7 +464,25 @@ def _fake_manim(tmp_path, monkeypatch, timeline):
 def test_only_an_episode_that_calls_self_gpu_goes_through_the_compositor(tmp_path, src, calls):
     ep = type("Ep", (), {"path": tmp_path / "ep.py"})()
     ep.path.write_text(src)
-    assert runner._calls_gpu(ep) is calls
+    assert runner._calls_gpu(ep, tmp_path) is calls
+
+
+@pytest.mark.parametrize("files, imp", [
+    ({"common.py": "class Base(Episode):\n    def build(self):\n        self.gpu('nebula-bg')\n"}, "from common import Base"),
+    ({"episodes/base.py": "class Base:\n    def sky(self):\n        return self.gpu('nebula-bg')\n"}, "from base import Base"),
+    ({"lib/__init__.py": "", "lib/look.py": "def f(self):\n    self.gpu('nebula-bg')\n"}, "from lib import look"),
+    ({"episodes/shared.py": "def f(self):\n    self.gpu('nebula-bg')\n"}, "from .shared import f"),
+])
+def test_a_layer_from_a_project_module_the_episode_imports_counts(tmp_path, files, imp):
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    ep = type("Ep", (), {"path": tmp_path / "episodes" / "ep01.py"})()
+    ep.path.parent.mkdir(exist_ok=True)
+    ep.path.write_text(f"from manimvox.kit import *\n{imp}\n\n\nclass Ep01(Base):\n    pass\n")
+    assert runner._calls_gpu(ep, tmp_path)
+    ep.path.write_text("from manimvox.kit import *\nimport os\n")
+    assert not runner._calls_gpu(ep, tmp_path)
 
 
 def test_a_plain_episode_needs_no_renderer(tmp_path, monkeypatch):
@@ -469,7 +508,7 @@ def test_a_layer_from_a_plain_episode_says_why(monkeypatch):
     from manimvox.kit.gpu import new_layer
 
     monkeypatch.setenv("MANIMVOX_GPU", "plain")
-    with pytest.raises(ValueError, match="never calls self.gpu"):
+    with pytest.raises(ValueError, match="calls self.gpu"):
         new_layer(_Scene(), "nebula-bg")
 
 

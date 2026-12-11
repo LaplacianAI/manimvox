@@ -137,8 +137,8 @@ RESERVED = frozenset({"block", "shown", "seed", "run_time", "rate"})  # the verb
 def new_layer(scene, block: str, shown: bool = True, seed: int = 1, **values) -> GpuHandle:
     """What Episode.gpu() does: check the block and values, and start a layer at the scene's time now."""
     if os.environ.get("MANIMVOX_GPU") == "plain":
-        raise ValueError("post.gpu is on, but this episode's file never calls self.gpu(...) itself, so it was "
-                         "rendered without GPU layers: call self.gpu() in the episode file")
+        raise ValueError("post.gpu is on, but neither this episode's file nor a project module it imports calls "
+                         "self.gpu(...), so it was rendered without GPU layers: call self.gpu() there")
     if os.environ.get("MANIMVOX_GPU") != "1":
         raise ValueError('GPU layers are drawn by `manimvox render` and `draft` when series.json sets '
                          '"post": {"gpu": {"enabled": true}} (needs the experimental feature "gpu")')

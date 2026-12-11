@@ -86,9 +86,10 @@ def state(layer: Layer, t: float) -> State:
         for i, e in enumerate(mine):
             until = mine[i + 1].t if i + 1 < len(mine) else t
             old, new = values.get(name), e.values[name]
-            if isinstance(new, (int, float)) and isinstance(old, (int, float)) and not isinstance(new, bool):
-                values[name] = old + (new - old) * _eased(e, until)
-            else:  # a theme role, or a value with nothing to ease from, changes when the event starts
+            k = _eased(e, until)
+            if k < 1 and isinstance(new, (int, float)) and isinstance(old, (int, float)) and not isinstance(new, bool):
+                values[name] = old + (new - old) * k
+            else:  # done, a theme role, or a value with nothing to ease from: exactly the value set (an i32 stays one)
                 values[name] = new
     return State(max(0.0, min(1.0, opacity)), gain, values)
 
