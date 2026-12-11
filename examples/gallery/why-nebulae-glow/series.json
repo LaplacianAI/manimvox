@@ -1,0 +1,43 @@
+{
+  "manimvox": "0.10.0",
+  "series": "Why nebulae glow",
+  "tagline": "Nothing in a nebula is burning. So why does it glow?",
+  "voice": "kokoro:af_heart",
+  "speed": 0.89,
+  "loudness": -16.0,
+  "pron": [],
+  "theme": {
+    "source": "a night sky, chosen by the agent: near-black blue ground; accent is hydrogen-alpha red, teal for oxygen (as in Hubble's Orion image), blue for dust-scattered light",
+    "bg": "#07090F",
+    "panel": "#10141E",
+    "panel2": "#182030",
+    "line": "#2A3448",
+    "code_bg": "#05070B",
+    "ink": "#E9ECF5",
+    "muted": "#8D96AB",
+    "accent": "#E8506A",
+    "ok": "#4FD1C5",
+    "warn": "#F2B25C",
+    "error": "#FF6B6B",
+    "blue": "#6FA8FF",
+    "orange": "#F0955A",
+    "violet": "#9C8CF0",
+    "pink": "#E27BB5",
+    "teal": "#4FD1C5",
+    "ground": {
+      "kind": "grain",
+      "amount": 0.2
+    }
+  },
+  "episodes": [
+    {
+      "n": 1,
+      "stem": "ep01_why_nebulae_glow",
+      "cls": "Ep01",
+      "title": "Why nebulae glow"
+    }
+  ],
+  "experimental": [
+    "gpu"
+  ]
+}
