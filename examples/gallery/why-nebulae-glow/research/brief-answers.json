@@ -1,0 +1,12 @@
+{
+  "audience": "Curious adults with no physics background, who have seen photos of glowing nebulae and never asked why they glow.",
+  "takeaway": "A nebula's glow is not fire and not reflected starlight: ultraviolet from hot young stars knocks the electron off hydrogen, and when a proton catches an electron again it falls down the energy levels and gives the energy back as light. The fall from the third level to the second is red, at 656 nanometres, which is why so many nebulae are red. (chosen by the agent: the wording; the idea is the user's \"one atom\" angle)",
+  "feeling": "Awed, slow and quiet: one picture building into the next, then the answer.",
+  "angle": "The whole sky explained through one atom: start wide on a nebula, go down to a single hydrogen atom, and come back out. Made with manimvox 0.10.0, its nebula drawn by the experimental GPU block nebula-bg on the renderer the new probe picks.",
+  "opening": "A glowing nebula on screen, drawn on the GPU, and the question: nothing there is burning, so why does it glow? Then the zoom into one hydrogen atom.",
+  "ending": "Back out on the nebula, now read as countless atoms each giving back one colour; the red is hydrogen's 656-nanometre line.",
+  "tone": "Plain, warm, spoken English; short sentences; wonder without hype; every number from the sources. (chosen by the agent)",
+  "look": "A night sky: near-black blue ground, hydrogen red as the accent, oxygen teal and dust blue as the other roles, thin light strokes; the nebula-bg GPU layer behind the opening and the ending. (chosen by the agent)",
+  "length": "About five minutes, five chapters, calm pace.",
+  "voice": "kokoro:af_heart (runs offline)."
+}

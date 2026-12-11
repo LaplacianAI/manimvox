@@ -28,6 +28,19 @@ Finished videos made with manimvox, most of them by an AI agent. Each one shows 
     <span class="mvx-meta">Claude Code · Sonnet 5.5 · Kokoro voice</span>
   </span>
 </a>
+<a class="mvx-card" href="why-nebulae-glow/">
+  <span class="mvx-thumb">
+    <img src="../assets/thumbs/why-nebulae-glow.jpg" alt="" width="768" height="432" loading="lazy" decoding="async">
+    <span class="mvx-play" aria-hidden="true"></span>
+    <span class="mvx-tag">GPU, experimental</span>
+    <span class="mvx-len"><span aria-hidden="true">4:49</span><span class="mvx-sr">, 4 minutes 49 seconds</span></span>
+  </span>
+  <span class="mvx-body">
+    <span class="mvx-title">Why nebulae glow</span>
+    <span class="mvx-desc">One hydrogen atom's round trip, from the Orion Nebula and back. The nebula is raymarched on the GPU, on the renderer 0.10.0's probe picks, beside Hubble's real image.</span>
+    <span class="mvx-meta">Claude Code · Opus 5.5 · Kokoro voice</span>
+  </span>
+</a>
 <a class="mvx-card" href="editing-tour/">
   <span class="mvx-thumb">
     <img src="../assets/thumbs/editing-tour.jpg" alt="" width="768" height="432" loading="lazy" decoding="async">
