@@ -147,8 +147,9 @@ class Writer:
 
 
 class ChunkWriter:
-    """RGB frames in, a video-only H.264 MP4 out, encoded exactly as `Writer` encodes, so `join_chunks` can copy
-    several of them into one file without decoding them again."""
+    """RGB frames in, a video-only H.264 MP4 out, with `Writer`'s codec, pixel format and quality settings, so
+    `join_chunks` can copy several of them into one file without decoding them again. Each chunk starts on a
+    keyframe of its own."""
 
     def __init__(self, dst: Path, size: tuple[int, int], fps, crf: int = 18, preset: str = "medium"):
         self.fps = Fraction(fps).limit_denominator(1001)
@@ -188,11 +189,12 @@ def join_chunks(chunks: list[Path], audio: np.ndarray, dst: Path, fps) -> int:
         for path in chunks:
             with av.open(str(path)) as inp:
                 s = inp.streams.video[0]
+                shape = (s.codec_context.width, s.codec_context.height, s.average_rate)
                 if v is None:
-                    v, extradata = out.add_stream_from_template(s), bytes(s.codec_context.extradata or b"")
+                    v, extradata, first = out.add_stream_from_template(s), bytes(s.codec_context.extradata or b""), shape
                     a = out.add_stream("aac", rate=RATE, layout="stereo")
                     a.bit_rate = 192_000
-                elif bytes(s.codec_context.extradata or b"") != extradata:
+                elif bytes(s.codec_context.extradata or b"") != extradata or shape != first:
                     raise PostError(f"{path.name} was encoded differently from the chunks before it")
                 shift = None
                 count = 0

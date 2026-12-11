@@ -194,3 +194,82 @@ def test_a_failed_manim_run_keeps_nothing(tmp_path, monkeypatch):
     with pytest.raises(runner.RenderError, match="manim failed"):
         runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
     assert not built.with_suffix(".mov").exists() and not (pr.build_dir / ep.stem / "gpu_resume").exists()
+
+
+def test_the_stamp_follows_the_kit_and_the_settings_too(tmp_path, monkeypatch):
+    pr, ep = _project(tmp_path / "p"), None
+    (tmp_path / "p").mkdir()
+    ep = _ep(tmp_path / "p")
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    (kit / "episode.py").write_text("A = 1\n")
+    monkeypatch.setattr(runner, "__file__", str(kit / "runner.py"))
+    monkeypatch.delenv("MANIMVOX_CACHE", raising=False)
+    first = runner._input_stamp(pr, ep, "final", None)
+    (kit / "episode.py").write_text("A = 22\n")  # a checkout of the kit, edited
+    second = runner._input_stamp(pr, ep, "final", None)
+    monkeypatch.setenv("MANIMVOX_CACHE", str(tmp_path / "elsewhere"))
+    assert len({first, second, runner._input_stamp(pr, ep, "final", None)}) == 3
+
+
+def test_a_render_that_changes_project_files_keeps_no_resume_point(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    runs = _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+    real = runner.subprocess.run
+
+    def run_and_write(cmd, **kw):
+        (tmp_path / "assets").mkdir(exist_ok=True)
+        (tmp_path / "assets" / f"made{len(runs)}.txt").write_text("written by the scene")
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(runner.subprocess, "run", run_and_write)
+    notes = []
+    with pytest.raises(runner.RenderError) as err:
+        runner._render(pr, ep, "final", None, built, True, _Count(fail_at=3), notes.append)
+    assert "kept" not in str(err.value) and any("could not resume safely" in n for n in notes)
+    assert not built.with_suffix(".mov").exists() and not (pr.build_dir / ep.stem / "gpu_resume").exists()
+
+
+def test_a_failure_that_would_come_again_keeps_nothing(tmp_path, monkeypatch):
+    from manimvox.gpu.backend import FrameRejected
+
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+
+    class Rejects(_Count):
+        def render(self, *a, **k):
+            raise FrameRejected("shader does not compile")
+
+    with pytest.raises(runner.RenderError) as err:
+        runner._render(pr, ep, "final", None, built, True, Rejects(), lambda s: None)
+    assert "kept" not in str(err.value)
+    assert not built.with_suffix(".mov").exists() and not (pr.build_dir / ep.stem / "gpu_resume").exists()
+
+
+def test_a_kept_render_says_where_and_how_big(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 2)
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, built)
+    with pytest.raises(runner.RenderError, match=r"kept \(\d+\.\d GB in .*gpu_resume\)"):
+        runner._render(pr, ep, "final", None, built, True, _Count(fail_at=3), lambda s: None)
+
+
+def test_the_resume_note_never_counts_past_the_episode(tmp_path, monkeypatch):
+    monkeypatch.setattr(comp, "CHUNK", 4)
+    pr, ep = _project(tmp_path), _ep(tmp_path)
+    built = runner.built_path(pr, ep, "final")
+    _manim_writes(tmp_path, monkeypatch, pr, ep, built)  # 5 frames: a chunk of 4, then one of 1
+    import manimvox.post.encode as enc
+
+    real_join = enc.join_chunks
+    monkeypatch.setattr(enc, "join_chunks", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(runner.RenderError):  # every frame drawn, then the join fails
+        runner._render(pr, ep, "final", None, built, True, _Count(), lambda s: None)
+    monkeypatch.setattr(enc, "join_chunks", real_join)
+    notes = []
+    runner._render(pr, ep, "final", None, built, True, _Count(), notes.append)
+    assert any("5 frames were composited" in n for n in notes)  # both chunks whole; not 8

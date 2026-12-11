@@ -188,12 +188,17 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
     if resuming:
         _restore(project, ep, resume, timeline)
         from .gpu.compose import CHUNK, done_chunks
+        from .post.encode import frame_count
 
-        note(f"gpu: resuming: Manim's render is reused, {done_chunks(resume / 'chunks') * CHUNK} frames were composited")
+        done = min(frame_count(made), done_chunks(resume / "chunks") * CHUNK)
+        note(f"gpu: resuming: Manim's render is reused, {done} frames were composited")
     else:
         _start_fresh(project, ep, quality, voice, built, gpu, made, timeline, resume, note)
-        if keep:
+        if keep and _input_stamp(project, ep, quality, voice) == stamp:
             _save(project, ep, resume, timeline, stamp)
+        elif keep:  # the run changed project files (or someone did meanwhile): a resume could not be told apart
+            note("note: this render changed files in the project, so a stopped composite could not resume safely")
+            keep = False
     kept = False
     try:
         if gpu:
@@ -201,10 +206,11 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
                 _compose(project, ep, made, built, timeline, backend, note,
                          chunks=resume / "chunks" if keep else None, key=stamp)
             except BaseException as e:
-                kept = keep
-                if keep and isinstance(e, RenderError):
-                    raise RenderError(f"{e}\nthe frames drawn so far are kept: run the same render again to go on "
-                                      "from there") from e
+                kept = keep and _worth_retrying(e)
+                if kept and isinstance(e, RenderError):
+                    size = sum(f.stat().st_size for f in (made, *resume.rglob("*")) if f.is_file()) / 1e9
+                    raise RenderError(f"{e}\nthe frames drawn so far are kept ({size:.1f} GB in {made.parent} and "
+                                      f"{resume}): run the same render again to go on from there") from e
                 raise
     finally:
         if gpu and not kept:
@@ -212,6 +218,17 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
             if keep:
                 shutil.rmtree(resume, ignore_errors=True)
     return built
+
+
+def _worth_retrying(e: BaseException) -> bool:
+    """Whether a failed composite may go further next time: stopped (Ctrl-C), the GPU lost or busy, the disk full.
+    A shader that does not compile, or a bad value, fails the same way again, so nothing is kept for it."""
+    from .gpu.backend import BackendUnavailable, FrameRejected
+
+    cause = e.__cause__ if isinstance(e, RenderError) and e.__cause__ is not None else e
+    if isinstance(cause, FrameRejected):
+        return False
+    return isinstance(cause, (KeyboardInterrupt, SystemExit, BackendUnavailable, OSError, MemoryError))
 
 
 def _start_fresh(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path,
@@ -252,7 +269,8 @@ _SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_c
 
 def _input_stamp(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None) -> str:
     """What Manim's render of `ep` depends on, as a digest: the path, size and time of change of every file in the
-    project (but what the render itself writes, and tool caches), the voice, the quality and the versions. The
+    project (but what the render itself writes, and tool caches) and in the manimvox package (its kit and built-in
+    blocks), the MANIMVOX_ settings, the voice, the quality and the versions. The
     same stamp means Manim would draw the same picture, so its clear render can be reused."""
     import manim
 
@@ -262,7 +280,14 @@ def _input_stamp(project: Project, ep: EpisodeRef, quality: Quality, voice: Voic
     # and Manim's own media folder; the render must not change its own stamp
     skip = {d.resolve() for d in (project.build_dir, project.out_dir, project.sheets_dir, project.root / ".manimvox",
                                   project.root / "media")}
-    h = hashlib.sha256(json.dumps([__version__, manim.__version__, quality, str(voice), ep.stem, ep.cls]).encode())
+    env = sorted((k, v) for k, v in os.environ.items() if k.startswith("MANIMVOX_"))  # what Manim's run is told
+    h = hashlib.sha256(json.dumps([__version__, manim.__version__, quality, str(voice), ep.stem, ep.cls, env]).encode())
+    # the kit itself (a checkout being edited, the built-in blocks), as the project's files are
+    kit = Path(__file__).resolve().parent
+    for f in sorted(kit.rglob("*")):
+        if f.is_file() and "__pycache__" not in f.parts:
+            st = f.stat()
+            h.update(f"kit/{f.relative_to(kit).as_posix()}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
     for dirpath, dirnames, filenames in os.walk(project.root):
         d = Path(dirpath)
         dirnames[:] = sorted(n for n in dirnames if n not in _SKIP_DIRS and (d / n).resolve() not in skip)
