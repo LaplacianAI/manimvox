@@ -46,9 +46,12 @@ def test_a_broken_block_json_fails_the_listing_naming_the_file_unless_the_block_
     assert str(broken) in capsys.readouterr().err
 
 
-def test_add_refuses_a_gpu_block_before_copying_any_block(tmp_path, monkeypatch, capsys):
+def test_add_copies_no_block_when_a_gpu_block_needs_the_feature(tmp_path, monkeypatch, capsys):
     d = _project(tmp_path, monkeypatch)
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     assert main(["add", "venn", "nebula-bg"]) == 1
-    assert "GPU block" in capsys.readouterr().err
-    assert not (d / "blocks" / "venn.py").exists()
-    assert not (d / "blocks").exists()
+    assert "experimental and off" in capsys.readouterr().err
+    assert not (d / "blocks").exists()  # not even venn
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    assert main(["add", "venn", "nebula-bg"]) == 0
+    assert (d / "blocks" / "venn.py").exists() and (d / "blocks" / "nebula-bg" / "block.wgsl").exists()
