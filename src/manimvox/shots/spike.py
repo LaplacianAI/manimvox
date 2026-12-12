@@ -113,12 +113,16 @@ def main(argv: list[str] | None = None) -> int:
             failed = True
             continue
         ready = next(e for e in events if e["event"] == "ready")
+        device = next((e["device"] for e in events if e["event"] == "device"), ready["device"])
         times = [e["ms"] / 1000 for e in events if e["event"] == "frame"]
         mean = sum(times) / len(times)
-        later = times[1:] or times  # the first frame also builds shaders and the BVH
-        steady = sum(later) / len(later)
-        print(f"{engine}: {ready['device']}, {samples} samples; setup {ready['ms'] / 1000:.1f} s, "
-              f"first frame {times[0]:.1f} s, then {steady:.1f} s a frame (mean {mean:.1f} s)")
+        print(f"{engine}: {device}, {samples} samples; setup {ready['ms'] / 1000:.1f} s, "
+              f"first frame {times[0]:.1f} s (it also builds shaders and the scene)", end="")
+        if len(times) < 2:  # a first frame alone overstates the cost of every frame after it
+            print(f"; render 2 or more frames for a per-frame estimate; frames in {out / engine}")
+            continue
+        steady = sum(times[1:]) / len(times[1:])
+        print(f", then {steady:.1f} s a frame (mean {mean:.1f} s)")
         print(f"  a {EPISODE_SECONDS} s shot at 30 fps: about {steady * EPISODE_SECONDS * 30 / 60:.0f} min; "
               f"frames in {out / engine}")
     return 1 if failed else 0

@@ -132,6 +132,7 @@ def test_a_frame_renders_on_the_real_blender(tmp_path, monkeypatch):
         blender, _ = engine.require_blender()
     except BlenderError as e:
         pytest.skip(str(e))
+    pytest.importorskip("trimesh")
     from PIL import Image
 
     from manimvox.shots.spike import test_model
@@ -142,6 +143,29 @@ def test_a_frame_renders_on_the_real_blender(tmp_path, monkeypatch):
     frame = next(e for e in events if e["event"] == "frame")
     px = Image.open(frame["path"])
     assert px.size == (160, 90) and len(set(px.convert("L").getdata())) > 10  # a lit scene, not a flat frame
+    assert next(e for e in events if e["event"] == "device")["device"].startswith("EEVEE on ")
+
+
+@pytest.mark.blender
+def test_a_model_in_other_units_is_sized_and_lit_like_any_other(tmp_path):
+    try:
+        blender, _ = engine.require_blender()
+    except BlenderError as e:
+        pytest.skip(str(e))
+    trimesh = pytest.importorskip("trimesh")
+    from PIL import Image
+    from trimesh.visual.material import PBRMaterial
+    from trimesh.visual.texture import TextureVisuals
+
+    big = trimesh.creation.box(extents=(800, 800, 800))  # a model in millimetres: 0.8 m drawn as 800 units
+    big.visual = TextureVisuals(material=PBRMaterial(baseColorFactor=[1.0, 0.0, 0.0, 1.0], roughnessFactor=0.8))
+    big.export(tmp_path / "big.glb")
+    job = {"model": str(tmp_path / "big.glb"), "hdri": "studio", "engine": "eevee", "size": [96, 54],
+           "samples": 2, "frames": [1], "length": 2, "out": str(tmp_path / "out"), "ground": False}
+    events = engine.run_job(job, tmp_path / "w", blender)
+    frame = Image.open(next(e for e in events if e["event"] == "frame")["path"]).convert("RGB")
+    r, g, b = frame.getpixel((frame.width // 2, frame.height // 2))
+    assert r > g + 30 and r > b + 30  # the red box in the middle, lit: not clipped away, not black
 
 
 @pytestmark_posix
