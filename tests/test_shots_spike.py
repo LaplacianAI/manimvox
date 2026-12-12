@@ -179,6 +179,35 @@ def test_a_hung_blender_is_stopped_at_the_timeout(tmp_path):
 
 
 @pytestmark_posix
+def test_a_stopped_manimvox_stops_blender_too(tmp_path):
+    import os
+    import signal
+    import subprocess
+    import time
+
+    pid_file = tmp_path / "blender.pid"
+    exe = _fake_blender(tmp_path, f'echo $$ > "{pid_file}"; exec sleep 30')
+    code = ("import sys; from pathlib import Path; from manimvox.shots import engine; "
+            f"engine.run_job({{}}, Path({str(tmp_path / 'w')!r}), Path({str(exe)!r}))")
+    runner = subprocess.Popen([sys.executable, "-c", code])
+    deadline = time.monotonic() + 20
+    while not (pid_file.exists() and pid_file.read_text().strip()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    blender = int(pid_file.read_text())
+    runner.send_signal(signal.SIGTERM)
+    assert runner.wait(timeout=10) == 128 + signal.SIGTERM
+    for _ in range(100):  # the killed stand-in is reaped by init a moment later
+        try:
+            os.kill(blender, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        os.kill(blender, signal.SIGKILL)
+        pytest.fail("Blender was left running after manimvox was stopped")
+
+
+@pytestmark_posix
 def test_a_cut_event_line_is_not_fatal(tmp_path):
     exe = _fake_blender(tmp_path, 'echo \'MANIMVOX {"event": "fra\'\necho \'MANIMVOX {"event": "done", "ms": 1}\'')
     assert [e["event"] for e in engine.run_job({}, tmp_path / "w", exe)] == ["done"]

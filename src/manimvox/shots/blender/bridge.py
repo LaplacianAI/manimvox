@@ -133,7 +133,7 @@ def camera_orbit(center, radius, job):
     w, h = job["size"]
     cam.data.sensor_fit = "AUTO"
     fov = 2 * math.atan(cam.data.sensor_width / (2 * cam.data.lens) * min(w, h) / max(w, h))
-    dist = radius / math.tan(fov / 2) * 1.1
+    dist = radius / math.sin(fov / 2) * 1.1  # the whole bounding sphere inside the view, at any lens
     elev = math.radians(job.get("elevation", 18))
     cam.location = (0, -dist * math.cos(elev), dist * math.sin(elev))
     # clipping follows the model's size, so a model in millimetres or a huge scene is never cut away
@@ -171,6 +171,8 @@ def use_engine(job):
                     d.use = d.type == kind
                 device = f"{kind}: {', '.join(d.name for d in gpus)}"
                 break
+        if device == "CPU":  # no GPU of any kind: no backend is left chosen whose devices are not there
+            prefs.compute_device_type = "NONE"
         scene.cycles.device = "GPU" if device != "CPU" else "CPU"
         scene.cycles.samples = job.get("samples", 128)
         scene.cycles.use_denoising = True

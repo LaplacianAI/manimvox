@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -115,8 +116,6 @@ def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], Non
 
     def kill() -> None:
         if sys.platform != "win32":
-            import signal
-
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
         else:  # the whole tree: taskkill /T, then the process itself in case taskkill is missing
@@ -126,13 +125,22 @@ def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], Non
             proc.kill()
 
     def stop() -> None:  # a hung Blender prints nothing more, so the deadline is kept apart from the reading
-        timed_out.set()
-        kill()
+        if proc.poll() is None:  # one that ended just as the deadline came finished in time
+            timed_out.set()
+            kill()
 
     timer = threading.Timer(timeout, stop) if timeout is not None else None
     if timer is not None:
         timer.daemon = True
         timer.start()
+    # a SIGTERM to manimvox would end it at once and leave Blender running in its own session: while the job runs
+    # it raises here instead, so Blender is stopped like on Ctrl-C (only the main thread may set a handler)
+    on_term = sys.platform != "win32" and threading.current_thread() is threading.main_thread()
+    if on_term:
+        def raise_exit(signum, frame):
+            raise SystemExit(128 + signum)
+
+        term = signal.signal(signal.SIGTERM, raise_exit)
     try:
         for line in proc.stdout:
             # Blender's own output shares the pipe and is buffered apart from the bridge's, so an event may
@@ -153,6 +161,8 @@ def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], Non
             events.append(event)
             if on_event is not None:
                 on_event(event)
+        if timer is not None:  # the output has ended: a deadline that comes now no longer counts
+            timer.cancel()
         code = proc.wait()
     except BaseException:
         kill()
@@ -161,6 +171,8 @@ def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], Non
     finally:
         if timer is not None:
             timer.cancel()
+        if on_term:
+            signal.signal(signal.SIGTERM, term if term is not None else signal.SIG_DFL)  # None: set outside Python
     if timed_out.is_set():
         raise BlenderError(f"Blender did not finish within {timeout:g} s and was stopped")
     errors = [e["message"] for e in events if e.get("event") == "error"]
