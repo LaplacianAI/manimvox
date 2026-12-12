@@ -111,7 +111,7 @@ manimvox gpu preview aurora --time 2 --set hue=accent      # compiles and draws 
 manimvox draft EP                                         # the block in the episode, under the narration
 ```
 
-`gpu preview` (the `preview_gpu_block` tool without a shell) draws one frame of the block as the episode would show it: this project's theme and ground, the block at full opacity with the values you `--set` (a number, `0.5,0.5` for a `vec2` or `vec3`, or a role name), then `post.gpu`'s effects, on `post.gpu`'s renderer. It writes `build/gpu_preview/aurora@2s.png` (or `--out FILE`); read the image. Preview two or three `--time` values to see the motion. The project's `blocks/aurora/` wins over a bundled block of the same name. A post layer has no Manim picture in a preview, so it reads the ground alone.
+`gpu preview` (the `preview_gpu_block` tool without a shell) draws one frame of the block as the episode would show it: this project's theme and ground, the block at full opacity with the values you `--set` (a number, `0.5,0.5` for a `vec2` or `vec3`, or a role name), then `post.gpu`'s effects while `post.gpu` is on, on `post.gpu`'s renderer. It prints the PNG it wrote under `build/gpu_preview/` (or `--out FILE`), named for the time and the values; read that image. Preview two or three `--time` values to see the motion. The project's `blocks/aurora/` wins over a bundled block of the same name. A post layer has no Manim picture in a preview, so it reads the ground alone.
 
 A WGSL error stops the preview, or a draft after Manim has rendered, as `wgpu rejected the shader` with the line it found wrong. Its line number counts from the top of the whole module, header included, so search for the line's text in `block.wgsl`.
 

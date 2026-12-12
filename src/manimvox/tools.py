@@ -435,6 +435,7 @@ class BlockInfo:
     layer: str = ""  # a GPU block's placement: under, over or post ("" for a Manim block)
     uniforms: list[dict] = field(default_factory=list)  # a GPU block's values for self.gpu: name, type, default...
     events: list[str] = field(default_factory=list)  # a GPU block's verbs besides set(): show, hide, pulse
+    error: str = ""  # why this block's block.json could not be read: then layer, uniforms and events are unknown
 
 
 @dataclass(frozen=True)
@@ -545,9 +546,12 @@ def list_blocks(root: str | None = None, project: str | None = None, kind: str |
         if b.kind == "gpu":
             try:
                 data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):  # one broken block must not hide the rest; blocks check names its fault
-                data = {}
-            data = data if isinstance(data, dict) else {}
+                if not isinstance(data, dict):
+                    raise TypeError("it is not a JSON object")
+            except (OSError, ValueError, TypeError) as e:  # one broken block must not hide the rest, nor look valid
+                out.append(BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind,
+                                     error=f"block.json could not be read ({e}); run manimvox blocks check on it"))
+                continue
             extra = {"layer": data.get("layer", "under"), "uniforms": list(data.get("uniforms", ())),
                      "events": list(data.get("events", ("show", "hide", "pulse")))}
         out.append(BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind, **extra))

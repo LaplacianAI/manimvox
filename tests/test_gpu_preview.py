@@ -50,7 +50,7 @@ def fake(monkeypatch):
 def test_preview_draws_the_projects_own_copy_with_the_values(project, fake):
     dest = add_block(project, "nebula-bg")
     r = tools.preview_gpu_block(str(project), "nebula-bg", time=2.5, values=["hue=violet", "intensity=0.7"])
-    assert r.path == str(project / "build" / "gpu_preview" / "nebula-bg@2.5s.png")
+    assert r.path.startswith(str(project / "build" / "gpu_preview" / "nebula-bg@2.5s-")) and r.path.endswith(".png")
     assert r.source == "blocks/nebula-bg" and r.layer == "under" and r.renderer == "fake:test"
     layer, t = fake.layers[0]
     assert t == 2.5 and layer.values["hue"] == "violet" and layer.values["intensity"] == 0.7
@@ -231,4 +231,29 @@ def test_list_blocks_lists_the_rest_when_one_gpu_block_is_broken(tmp_path, monke
 
     monkeypatch.setattr(blocks_mod, "all_blocks_multi", then_break)
     got = {b.name: b for b in tools.list_blocks(root=str(reg)).blocks}
-    assert got["broken"].uniforms == [] and got["nebula-bg"].uniforms
+    assert "block.json could not be read" in got["broken"].error and got["broken"].layer == ""
+    assert got["nebula-bg"].uniforms and got["nebula-bg"].error == ""
+
+
+def test_previews_with_other_values_or_seed_get_their_own_file(project, fake):
+    a = tools.preview_gpu_block(str(project), "nebula-bg", time=2).path
+    b = tools.preview_gpu_block(str(project), "nebula-bg", time=2, values=["hue=warn"]).path
+    c = tools.preview_gpu_block(str(project), "nebula-bg", time=2, values=["hue=teal"]).path
+    d = tools.preview_gpu_block(str(project), "nebula-bg", time=2, seed=7).path
+    assert a.endswith("nebula-bg@2s.png") and len({a, b, c, d}) == 4
+    assert b == tools.preview_gpu_block(str(project), "nebula-bg", time=2, values=["hue=warn"]).path  # stable
+
+
+def test_a_bad_out_type_is_refused_before_a_renderer_opens(project, monkeypatch, capsys):
+    monkeypatch.setattr(probe, "select", lambda spec="auto": pytest.fail("a renderer was opened"))
+    monkeypatch.chdir(project)
+    assert main(["gpu", "preview", "nebula-bg", "--out", "look"]) == 1
+    assert "such as .png" in capsys.readouterr().err and not (project / "look").exists()
+
+
+def test_effects_are_drawn_only_when_post_gpu_is_on(project, fake):
+    conf = json.loads((project / "series.json").read_text())
+    conf["post"] = {"gpu": {"enabled": False, "vignette": 0.5}}
+    (project / "series.json").write_text(json.dumps(conf))
+    r = tools.preview_gpu_block(str(project), "nebula-bg")
+    assert [lay.layer for lay, _t in fake.layers] == ["under"] and "leaves its effects out" in r.note

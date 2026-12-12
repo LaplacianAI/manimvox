@@ -61,9 +61,18 @@ def parse_values(items: list[str] | None) -> dict[str, float | str | list]:
     return values
 
 
-def default_path(root: Path, block: str, time: float) -> Path:
+def default_path(root: Path, block: str, time: float, values: dict | None = None, seed: int = 1) -> Path:
+    """build/gpu_preview/<block>@<time>s.png, with a short hash of the values and seed when any is given, so two
+    previews with different values never share a file."""
     t = repr(float(time)).removesuffix(".0")  # every digit, so two times never share a file
-    return Path(root) / PREVIEWS / f"{block}@{t}s.png"
+    tag = ""
+    if values or seed != 1:
+        import hashlib
+        import json
+
+        key = json.dumps([values or {}, seed], sort_keys=True)
+        tag = "-" + hashlib.sha256(key.encode()).hexdigest()[:8]
+    return Path(root) / PREVIEWS / f"{block}@{t}s{tag}.png"
 
 
 def preview_block(root: Path, block: str, time: float = 4.0, values: dict | None = None, seed: int = 1,
@@ -101,11 +110,15 @@ def preview_block(root: Path, block: str, time: float = 4.0, values: dict | None
     start.update(values or {})
     theme = Theme.from_dict(project.theme)
     _check_values(uniforms, start, theme)
-    out = Path(out) if out is not None else default_path(project.root, block, time)
+    out = Path(out) if out is not None else default_path(project.root, block, time, values, seed)
+    if out.suffix.lower() not in Image.registered_extensions():  # before any renderer opens, not after the frame
+        raise ValueError(f"{out}: give the image a file type Pillow writes, such as .png")
+    # what a render would draw: with post.gpu off, it draws no effects (nor the layer: see the note)
+    effects = project.post.gpu.effects if project.post.gpu.enabled else {}
     found, backend = select(project.post.gpu.renderer)
     try:
         drawing = Drawing([Layer(block, 0.0, start, True, seed)], theme, backend, roots, (w, h),
-                          project.post.gpu.text, project.post.gpu.effects)
+                          project.post.gpu.text, effects)
         px = drawing.frame(float(time), 1 / FINAL_FPS)
     finally:
         close_quietly(backend)
@@ -114,6 +127,6 @@ def preview_block(root: Path, block: str, time: float = 4.0, values: dict | None
     adapter = getattr(backend, "adapter", "") or found.adapter
     own = b.path.resolve().parent == (project.root / "blocks").resolve()
     note = ("" if project.post.gpu.enabled else
-            'post.gpu is off in series.json, so draft and render draw no GPU layers or effects yet; set "post": '
-            '{"gpu": {"enabled": true}} to use them')
+            'post.gpu is off in series.json, so draft and render draw no GPU layers or effects yet, and this preview '
+            'leaves its effects out; set "post": {"gpu": {"enabled": true}} to use them')
     return Preview(out, found.id, adapter, data.get("layer", "under"), b.path, own, note)

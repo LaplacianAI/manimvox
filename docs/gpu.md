@@ -39,7 +39,7 @@ self.say("Then the colour tells you the element.", sky.set(hue="warn"))
 manimvox gpu preview nebula-bg --time 2 --set hue=violet --set intensity=0.8
 ```
 
-draws one frame of the block in this project's theme and effects, on its renderer, to `build/gpu_preview/nebula-bg@2s.png`, in a second or two and without Manim. Preview a few `--time` values to see the motion. The agent tool is `preview_gpu_block`.
+draws one frame of the block in this project's theme and effects (the effects only while `post.gpu` is on, as in a render), on its renderer, to `build/gpu_preview/nebula-bg@2s-<hash>.png` (the hash stands for the values, so each set of values keeps its own file), in a second or two and without Manim. Preview a few `--time` values to see the motion. The agent tool is `preview_gpu_block`.
 
 ## Your own blocks
 
