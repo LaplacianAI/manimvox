@@ -5,6 +5,7 @@ shader, look, fix" loop for agents, without a Manim render. There is no Manim pi
 ground alone."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,16 +19,22 @@ class Preview:
     adapter: str  # the device, its type and API
     layer: str  # under, over or post
     source: Path  # the block's folder: the project's copy or the bundled one
+    own: bool  # True when it is the project's own copy, in its blocks/ folder
+    note: str = ""  # something the render would do differently, such as post.gpu being off
 
 
 FINAL_FPS = 30  # a final render's frame rate (runner.py), so frame.dt in a preview is what the render sees
 
 
+_NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
+
+
 def _number(text: str) -> int | float:
-    try:
-        return int(text)
-    except ValueError:
-        return float(text)
+    """A plain decimal number; ValueError for anything else (no underscores, nan or inf)."""
+    text = text.strip()
+    if not _NUMBER.fullmatch(text):
+        raise ValueError(text)
+    return float(text) if any(c in text for c in ".eE") else int(text)
 
 
 def parse_values(items: list[str] | None) -> dict[str, float | str | list]:
@@ -39,8 +46,16 @@ def parse_values(items: list[str] | None) -> dict[str, float | str | list]:
         if not eq or not name.strip():
             raise ValueError(f"a value is NAME=VALUE, such as hue=accent or center=0.5,0.5, got {item!r}")
         text = text.strip()
+        if "," in text:  # a vector: every part must be a number
+            parts = text.split(",")
+            bad = next((p for p in parts if not _NUMBER.fullmatch(p.strip())), None)
+            if bad is not None:
+                raise ValueError(f"{name.strip()}: {bad.strip()!r} in {text!r} is not a number; a vector is numbers "
+                                 "separated by commas, such as 0.5,0.5")
+            values[name.strip()] = [_number(p) for p in parts]
+            continue
         try:
-            values[name.strip()] = [_number(p) for p in text.split(",")] if "," in text else _number(text)
+            values[name.strip()] = _number(text)
         except ValueError:
             values[name.strip()] = text
     return values
@@ -71,6 +86,7 @@ def preview_block(root: Path, block: str, time: float = 4.0, values: dict | None
     project = load_project(root)
     if not (time >= 0 and time < 1e6):
         raise ValueError(f"time must be from 0 seconds, got {time!r}")
+    time = float(time) + 0.0  # -0.0 is 0
     w, h = size
     if not (16 <= w <= 4096 and 16 <= h <= 4096):
         raise ValueError(f"size must be from 16x16 to 4096x4096, got {w}x{h}")
@@ -96,4 +112,8 @@ def preview_block(root: Path, block: str, time: float = 4.0, values: dict | None
     out.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(px).save(out)  # (h, w, 3) uint8: RGB
     adapter = getattr(backend, "adapter", "") or found.adapter
-    return Preview(out, found.id, adapter, data.get("layer", "under"), b.path)
+    own = b.path.resolve().parent == (project.root / "blocks").resolve()
+    note = ("" if project.post.gpu.enabled else
+            'post.gpu is off in series.json, so draft and render draw no GPU layers or effects yet; set "post": '
+            '{"gpu": {"enabled": true}} to use them')
+    return Preview(out, found.id, adapter, data.get("layer", "under"), b.path, own, note)

@@ -270,6 +270,8 @@ def _cmd_gpu_preview(args) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     print(f"wrote {r.path} ({r.layer} layer from {r.source}, drawn on {r.renderer}: {r.adapter})")
+    if r.note:
+        print(f"note: {r.note}")
     return 0
 
 

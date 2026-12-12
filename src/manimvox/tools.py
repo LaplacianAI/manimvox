@@ -543,7 +543,11 @@ def list_blocks(root: str | None = None, project: str | None = None, kind: str |
             continue
         extra = {}
         if b.kind == "gpu":
-            data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
+            try:
+                data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):  # one broken block must not hide the rest; blocks check names its fault
+                data = {}
+            data = data if isinstance(data, dict) else {}
             extra = {"layer": data.get("layer", "under"), "uniforms": list(data.get("uniforms", ())),
                      "events": list(data.get("events", ("show", "hide", "pulse")))}
         out.append(BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind, **extra))
@@ -768,6 +772,7 @@ class GpuPreviewResult:
     adapter: str  # the device, its type and API
     layer: str  # under, over or post
     source: str  # the block's folder: the project's own copy (blocks/<name>) or the bundled one
+    note: str = ""  # what the render would do differently, such as post.gpu being off
 
 
 @_tool
@@ -788,7 +793,7 @@ def preview_gpu_block(project: str, block: str, time: float = 4.0, values: list[
             number, numbers separated by commas for a vec2 or vec3, or a theme role name, as self.gpu(...) takes them.
         seed: The seed the shader sees as frame.seed.
     """
-    from .blocks import _where, blocks_path
+    from .blocks import _where
     from .gpu.backend import BackendUnavailable
     from .gpu.preview import parse_values, preview_block
 
@@ -797,8 +802,8 @@ def preview_gpu_block(project: str, block: str, time: float = 4.0, values: list[
         r = preview_block(root, block, time=time, values=parse_values(values), seed=seed)
     except BackendUnavailable as e:  # no renderer here, or the shader did not compile: the message says which
         raise ToolError(str(e)) from e
-    source = "bundled" if r.source.parent == blocks_path() else _where(root, r.source)
-    return GpuPreviewResult(str(r.path), r.renderer, r.adapter, r.layer, source)
+    source = _where(root, r.source) if r.own else "bundled"
+    return GpuPreviewResult(str(r.path), r.renderer, r.adapter, r.layer, source, r.note)
 
 
 @_tool

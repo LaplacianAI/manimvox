@@ -151,8 +151,11 @@ def test_a_gpu_block_copied_with_a_new_layer_previews_as_that_layer(project, fak
 def test_values_parse_numbers_vectors_and_roles():
     from manimvox.gpu.preview import parse_values
 
-    assert parse_values(["a=2", "b=0.5", "c=0.5,0.25", "d=1,2,3", "hue=accent", "e= teal "]) == {
-        "a": 2, "b": 0.5, "c": [0.5, 0.25], "d": [1, 2, 3], "hue": "accent", "e": "teal"}
+    assert parse_values(["a=2", "b=0.5", "c=0.5,0.25", "d=1,2,3", "hue=accent", "e= teal ", "f=-1e-3"]) == {
+        "a": 2, "b": 0.5, "c": [0.5, 0.25], "d": [1, 2, 3], "hue": "accent", "e": "teal", "f": -0.001}
+    assert parse_values(["a=1_0", "b=nan"]) == {"a": "1_0", "b": "nan"}  # not numbers: refused later as values
+    with pytest.raises(ValueError, match="'' in '0.5,0.5,' is not a number"):
+        parse_values(["c=0.5,0.5,"])
 
 
 def test_preview_sets_a_vector_uniform(project, fake):
@@ -186,3 +189,46 @@ def test_list_blocks_of_kind_gpu_says_the_feature_is_off(monkeypatch):
     with pytest.raises(tools.ToolError, match="experimental and off"):
         tools.list_blocks(kind="gpu")
     assert tools.list_blocks(kind="manim").blocks
+
+
+def test_preview_of_time_minus_zero_is_time_zero(project, fake):
+    assert tools.preview_gpu_block(str(project), "nebula-bg", time=-0.0).path.endswith("nebula-bg@0s.png")
+
+
+def test_preview_says_when_post_gpu_is_off(project, fake):
+    assert "post.gpu is off" in tools.preview_gpu_block(str(project), "nebula-bg").note
+    conf = json.loads((project / "series.json").read_text())
+    conf["post"] = {"gpu": {"enabled": True}}
+    (project / "series.json").write_text(json.dumps(conf))
+    assert tools.preview_gpu_block(str(project), "nebula-bg").note == ""
+
+
+def test_a_project_whose_blocks_folder_is_the_registry_sees_its_own_copy(project, fake, monkeypatch):
+    add_block(project, "nebula-bg")
+    monkeypatch.setattr("manimvox.blocks.blocks_path", lambda: project / "blocks")
+    assert tools.preview_gpu_block(str(project), "nebula-bg").source == "blocks/nebula-bg"
+
+
+def test_list_blocks_lists_the_rest_when_one_gpu_block_is_broken(tmp_path, monkeypatch):
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "gpu")
+    reg = tmp_path / "reg"
+    shutil.copytree(blocks_path() / "nebula-bg", reg / "nebula-bg")
+    shutil.copytree(blocks_path() / "nebula-bg", reg / "broken")
+    data = json.loads((reg / "broken" / "block.json").read_text())
+    (reg / "broken" / "block.json").write_text(json.dumps({**data, "name": "broken"}))
+    from manimvox.blocks import all_blocks_multi
+
+    listed = {b.name for b in all_blocks_multi([reg])}
+    assert listed == {"nebula-bg", "broken"}
+    from manimvox import blocks as blocks_mod
+
+    real = blocks_mod.all_blocks_multi
+
+    def then_break(roots):  # listed while valid, then broken before list_blocks reads it again
+        found = real(roots)
+        (reg / "broken" / "block.json").write_text("{not json")
+        return found
+
+    monkeypatch.setattr(blocks_mod, "all_blocks_multi", then_break)
+    got = {b.name: b for b in tools.list_blocks(root=str(reg)).blocks}
+    assert got["broken"].uniforms == [] and got["nebula-bg"].uniforms
