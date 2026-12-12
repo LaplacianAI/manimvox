@@ -57,7 +57,7 @@ uv run --extra docs zensical serve
 
 ## Licence
 
-By contributing, you agree that your contribution is licensed under the [MIT licence](https://github.com/LaplacianAI/manimvox/blob/main/LICENSE), like the rest of manimvox.
+By contributing, you agree that your contribution is licensed under the [MIT licence](https://github.com/LaplacianAI/manimvox/blob/main/LICENSE), like the rest of manimvox, except a contribution to `src/manimvox/shots/blender/` (the Blender bridge), which is licensed under the [GPL-3.0-or-later](https://github.com/LaplacianAI/manimvox/blob/main/src/manimvox/shots/blender/LICENSE) like that folder. Only that folder may import Blender's Python API.
 
 ## Releasing
 
