@@ -2,19 +2,19 @@
   "version": "0.11.0",
   "skills": {
     "manimvox": {
-      "sha256": "0f587e41ffa7647a01c582bcc55b7fb7cb3cffd189d198193eae0382f0070dce",
+      "sha256": "d4a550dba59f2280c75fad792c29f233914fd0c498ddbb66be76654256582b80",
       "files": 1
     },
     "manimvox-animation": {
-      "sha256": "f503fd64d2d42096da2ed75dd99113b664cf8b839ff60bbada8d7414006057eb",
+      "sha256": "a60e969ddf4d83e63c17f22340e1b33f62a4554395264b6581a42709364cda16",
       "files": 5
     },
     "manimvox-blocks": {
-      "sha256": "7d9ba377189ef2d126d4f6859bdcfbade8fecc9700c0de7798d4c952138651c8",
+      "sha256": "d68b3307695ec43ee01e87e48571be825d879ffadd969692649f9d751f563d06",
       "files": 3
     },
     "manimvox-cli": {
-      "sha256": "24d399a38345f6af3a2c2676b68369b6206f42de90188bb9cac077efd696c769",
+      "sha256": "7d263f7ed85efd9fdb860655ec869faa960b705e7a46f11bbe50cafc7f4072fd",
       "files": 1
     },
     "manimvox-concept": {
@@ -22,11 +22,11 @@
       "files": 1
     },
     "manimvox-core": {
-      "sha256": "8499723e9e80671469615d5dbdfebf3ab9ae50628042f504546b0d20f6935c8d",
+      "sha256": "55615fb7c66950a80a672ab657de9268ba53211dba506c6024e96a69face47b0",
       "files": 2
     },
     "manimvox-creative": {
-      "sha256": "f6066d80cd03bd2b5e511d53529019927ebef1b6f6185739b350a4f00805bac5",
+      "sha256": "8fe262dc8d02a2d69e717e13b43add0f04029b771bff54a4b03b1f3d6b580383",
       "files": 8
     },
     "manimvox-edit": {

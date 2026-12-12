@@ -25,11 +25,15 @@ from ..gpu.header import LAYERS
 from ..gpu.timeline import RATES, Event, Layer
 
 
-def _block(name: str):
+def _block(name: str, roots: list | None = None):
+    """The GPU block `name` and its block.json, checked as a render needs it: searched in `roots`, by default the
+    project's blocks/ folder, then the bundled ones."""
     from ..blocks import blocks_path, get_block_multi, gpu_shader_file
     from ._context import PROJECT
 
-    roots = [r for r in ((PROJECT.root / "blocks") if PROJECT else None, blocks_path()) if r is not None and r.is_dir()]
+    if roots is None:
+        roots = [r for r in ((PROJECT.root / "blocks") if PROJECT else None, blocks_path())
+                 if r is not None and r.is_dir()]
     b = get_block_multi(name, roots)
     if b.kind != "gpu":
         raise ValueError(f"block {name!r} is a Manim block, not a GPU block: copy it with `manimvox add {name}`")
@@ -45,17 +49,19 @@ def _block(name: str):
     return b, data
 
 
-def _check_values(uniforms: list[dict], values: dict) -> None:
-    """Every name is a uniform of the block and every value packs (a role the theme has, a number in range)."""
+def _check_values(uniforms: list[dict], values: dict, theme=None) -> None:
+    """Every name is a uniform of the block and every value packs (a role the theme has, a number in range); the
+    theme is the episode's unless given."""
     from ..gpu.header import pack_params
     from ..gpu.theme import ThemeUniform
     from ._context import THEME
 
+    theme = THEME if theme is None else theme
     known = {u["name"] for u in uniforms}
     for name in values:
         if name not in known:
             raise ValueError(f"no uniform {name!r} (the block has {', '.join(sorted(known)) or 'none'})")
-    pack_params(uniforms, values, ThemeUniform.from_theme(THEME))
+    pack_params(uniforms, values, ThemeUniform.from_theme(theme))
 
 
 RETURNING = ("there_and_back",)  # rates that end where they start: only a pulse may

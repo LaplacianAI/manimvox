@@ -35,6 +35,16 @@ When depth is the idea (a surface, a landscape, vectors in space, stacked layers
 - An `always_redraw` mobject keeps redrawing until you call `clear_updaters()` on it; stop it before it fades.
 - After writing a scene, run `manimvox draft epNN --every 3` and read the contact sheets, or `manimvox check layout epNN` where you cannot view images. A pattern that staged cleanly in `patterns.md` can still collide with your own content.
 
+## GPU layers (experimental)
+
+A GPU layer is a shader drawn on every frame under, over or after Manim's picture: light, glow, clouds, a field, grain, a full-frame effect. It needs the experimental feature `gpu` and `post.gpu` on, so ask the user first ([experimental features](../manimvox-cli/SKILL.md#experimental-features)).
+
+- **Mood, not meaning.** Anything the viewer must read or follow (a label, a number, an arrow, a step) stays in Manim. A layer sets a scene's feeling or makes one moment land. If the scene says the same thing without it, it is decoration: leave it out or keep it faint.
+- **Placement is the block's `layer`.** `under` sits behind the picture (an atmosphere); `over` sits above it but under Manim's text when `post.gpu.text` is `"crisp"` (light, haze); `post` changes the whole frame (a tint, a glow).
+- **Its verbs go where any animation goes.** `sky = self.gpu("nebula-bg", shown=False)` early; then `self.say("...", sky.show())` when the line that needs it is spoken, `sky.pulse()` on the word that names the moment, `sky.set(hue="warn")` when the meaning changes, `sky.hide()` before the next chapter. They run on the narration clock, so never wait for them.
+- **One layer at a time, and fewer than you think.** One for a chapter, or one for the video's opening and ending, reads as a choice; one on every scene is noise. A pulse is for one moment a chapter.
+- **Look before you draft.** `manimvox gpu preview BLOCK --set NAME=VALUE` draws a frame in seconds; then `manimvox draft` and read the contact sheets with the text on top. [Writing a GPU block](../manimvox-blocks/references/writing-a-gpu-block.md) covers making your own.
+
 ## Charts and frames from other libraries
 
 `manimvox.scenes` turns frames from Matplotlib, Plotly, Pillow, Cairo or a 3D model into a clip you place and play like any mobject, in the theme's colours: see [references/adapters.md](references/adapters.md). For a simple chart prefer a block (`manimvox add --list`, see [manimvox-blocks](../manimvox-blocks/SKILL.md)) or kit shapes, which reveal part by part as the narration speaks. Use an adapter for what Manim draws badly: dense data, real plots, heatmaps, image processing.

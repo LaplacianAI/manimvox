@@ -432,6 +432,10 @@ class BlockInfo:
     import_line: str  # the line an episode uses after add_block
     source: str  # the registry folder the block was read from
     kind: str = "manim"  # "gpu": an experimental WGSL layer, used by name with self.gpu("name")
+    layer: str = ""  # a GPU block's placement: under, over or post ("" for a Manim block)
+    uniforms: list[dict] = field(default_factory=list)  # a GPU block's values for self.gpu: name, type, default...
+    events: list[str] = field(default_factory=list)  # a GPU block's verbs besides set(): show, hide, pulse
+    error: str = ""  # why this block's block.json could not be read: then layer, uniforms and events are unknown
 
 
 @dataclass(frozen=True)
@@ -509,7 +513,7 @@ def _roots(root: str | None) -> list[Path]:
 
 
 @_tool
-def list_blocks(root: str | None = None, project: str | None = None) -> BlocksResult:
+def list_blocks(root: str | None = None, project: str | None = None, kind: str | None = None) -> BlocksResult:
     """List the blocks: ready-made charts and diagrams that add_block copies into a project. Blocks whose kind is
     "gpu" (experimental shader layers, used by name with self.gpu("name"); add_block copies one to change it) are
     listed only while the experimental feature "gpu" is on (see the experimental tool).
@@ -520,13 +524,38 @@ def list_blocks(root: str | None = None, project: str | None = None) -> BlocksRe
             block says which folder it came from. Only name a folder you trust: its blocks are plain Python.
         project: The project folder, or any folder inside it, whose series.json may turn on experimental features.
             Blocks are listed before a project exists too: then only MANIMVOX_EXPERIMENTAL counts.
+        kind: "manim" or "gpu" to list only that kind; leave out for both.
     """
+    import json
+
     from .blocks import all_blocks_multi
     from .experimental import enabled, project_of
 
+    if kind not in (None, "manim", "gpu"):
+        raise ToolError(f'kind must be "manim" or "gpu", got {kind!r}')
     gpu = enabled("gpu", project_of(project))
-    return BlocksResult(True, [BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind)
-                               for b in all_blocks_multi(_roots(root)) if gpu or b.kind != "gpu"])
+    if kind == "gpu" and not gpu:  # say why there are none, never an empty list that reads as "no GPU blocks"
+        from .experimental import require
+
+        require("gpu", project_of(project))
+    out = []
+    for b in all_blocks_multi(_roots(root)):
+        if (b.kind == "gpu" and not gpu) or (kind and b.kind != kind):
+            continue
+        extra = {}
+        if b.kind == "gpu":
+            try:
+                data = json.loads((b.path / "block.json").read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise TypeError("it is not a JSON object")
+            except (OSError, ValueError, TypeError) as e:  # one broken block must not hide the rest, nor look valid
+                out.append(BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind,
+                                     error=f"block.json could not be read ({e}); run manimvox blocks check on it"))
+                continue
+            extra = {"layer": data.get("layer", "under"), "uniforms": list(data.get("uniforms", ())),
+                     "events": list(data.get("events", ("show", "hide", "pulse")))}
+        out.append(BlockInfo(b.name, b.description, list(b.tags), b.import_line, str(b.source), b.kind, **extra))
+    return BlocksResult(True, out)
 
 
 def _add_blocks(project: str, names: list[str], force: bool, hint: str, roots: list[Path] | None = None) -> AddResult:
@@ -738,6 +767,47 @@ def gpu_status(project: str | None = None, all_renderers: bool = False) -> GpuSt
                             "driver, a CPU driver such as Mesa llvmpipe for wgpu, or Chromium "
                             "(playwright install chromium); each renderer's reason says what it lacks")
     return GpuStatusResult(bool(auto), [RendererInfo(**asdict(r)) for r in found], auto, hint)
+
+
+@dataclass(frozen=True)
+class GpuPreviewResult:
+    path: str  # the PNG, in the project's build/gpu_preview/
+    renderer: str  # the renderer id it was drawn on
+    adapter: str  # the device, its type and API
+    layer: str  # under, over or post
+    source: str  # the block's folder: the project's own copy (blocks/<name>) or the bundled one
+    note: str = ""  # what the render would do differently, such as post.gpu being off
+
+
+@_tool
+def preview_gpu_block(project: str, block: str, time: float = 4.0, values: list[str] | None = None,
+                      seed: int = 1) -> GpuPreviewResult:
+    """EXPERIMENTAL: draw one frame of a GPU block as an episode in this project shows it, and return the PNG: the
+    project's theme and ground, the block at full opacity with `values`, then post.gpu's effects, on post.gpu's
+    renderer. The project's own copy in blocks/<name>/ wins over the bundled block, so this is the loop for writing
+    one: change the shader, preview, look at the PNG, fix. A shader that does not compile is an error naming the
+    WGSL line (counted in the whole module, header included). No Manim picture is drawn, so a post layer reads the
+    ground alone. Needs the experimental feature "gpu" and a working renderer (see gpu_status); one at a time.
+
+    Args:
+        project: The project folder.
+        block: The GPU block's name, such as nebula-bg.
+        time: The time in seconds the shader sees as frame.time: preview a few to see its motion.
+        values: Uniform values as NAME=VALUE, such as ["hue=accent", "intensity=0.8", "center=0.5,0.5"]: a
+            number, numbers separated by commas for a vec2 or vec3, or a theme role name, as self.gpu(...) takes them.
+        seed: The seed the shader sees as frame.seed.
+    """
+    from .blocks import _where
+    from .gpu.backend import BackendUnavailable
+    from .gpu.preview import parse_values, preview_block
+
+    root = _open(project).root
+    try:
+        r = preview_block(root, block, time=time, values=parse_values(values), seed=seed)
+    except BackendUnavailable as e:  # no renderer here, or the shader did not compile: the message says which
+        raise ToolError(str(e)) from e
+    source = _where(root, r.source) if r.own else "bundled"
+    return GpuPreviewResult(str(r.path), r.renderer, r.adapter, r.layer, source, r.note)
 
 
 @_tool
@@ -1189,8 +1259,8 @@ def export_edit(project: str, name: str, voice: str | None = None, allow_downloa
 
 TOOLS = (new_project, brief_questions, write_brief, draft, render, check, contact_sheet, voices, prepare_voice,
          list_blocks, add_block, join, index, package, doctor, fetch_asset, list_assets, probe_media, new_edit,
-         render_edit, transcribe_media, sync_media, export_edit, experimental, gpu_status)
-# the tool for each command a skill may name; `gpu status` is gpu_status and `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
+         render_edit, transcribe_media, sync_media, export_edit, experimental, gpu_status, preview_gpu_block)
+# the tool for each command a skill may name; `gpu status` is gpu_status (`gpu preview`, preview_gpu_block) and `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
 COMMANDS = {"new": "new_project", "brief": "write_brief", "draft": "draft", "render": "render", "check": "check", "sheets": "contact_sheet", "voices": "voices",
             "add": "add_block", "join": "join", "index": "index", "package": "package", "doctor": "doctor",
             "assets": "fetch_asset", "edit": "render_edit", "experimental": "experimental",

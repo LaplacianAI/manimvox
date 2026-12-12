@@ -69,6 +69,80 @@ def _rgba(img: np.ndarray) -> bytes:
     return np.dstack([rgb, np.full(rgb.shape[:2], 255, np.uint8)]).tobytes()
 
 
+class Drawing:
+    """How every frame of one picture is drawn: the theme's ground, the GPU `layers` stacked by placement, then the
+    `effects` (name -> amount, see `passes`), with Manim's picture placed as `text` says. With no backend the
+    layers and effects are left out. `frame` draws one; `compose` and the block preview both use it."""
+
+    def __init__(self, layers: list[Layer], theme, backend: Backend | None, roots: list[Path],
+                 size: tuple[int, int], text: str = "crisp", effects: dict[str, float] | None = None):
+        from .passes import chain
+        from .theme import ThemeUniform
+
+        if text not in ("crisp", "soft"):
+            raise ValueError(f"text must be crisp or soft, got {text!r}")
+        self.layers, self.backend, self.size, self.text, self.effects = layers, backend, size, text, effects or {}
+        self.base = ground_rgb(theme, size)
+        self.code = shaders(layers, roots) if backend is not None else {}
+        self.placed = {where: [lay for lay in layers if self.code and self.code[lay.block][2] == where]
+                       for where in ("under", "over", "post")}
+        self.post_fx = chain(self.effects) if backend is not None else []
+        self.tu = ThemeUniform.from_theme(theme)
+
+    def _stack(self, img: np.ndarray, lays: list[Layer], t: float, dt: float) -> np.ndarray:
+        """Draw each layer on its own and lay it over `img` at its opacity and brightness."""
+        w, h = self.size
+        for lay in lays:
+            s = state(lay, t)
+            if s.opacity <= 0:
+                continue
+            shader, uniforms, where = self.code[lay.block]
+            # drawn alone (no input frame), so under and over give the same pixels; the stacking order places it
+            drawn = self.backend.render([GpuLayer(shader, where, uniforms, s.values, lay.seed)], self.tu, (w, h),
+                                        time=t, dt=dt)
+            px = np.frombuffer(drawn, np.uint8).reshape(h, w, 4).astype(np.float32)
+            a = px[..., 3:] * (s.opacity / 255.0)
+            img += (np.minimum(px[..., :3] * s.gain, 255.0) - img) * a
+        return img
+
+    # Each post layer and the effects pass read the frame as 8-bit sRGB (what a backend takes), so the frame is
+    # rounded once per post layer on screen, plus once for the effects; the effects run last, with grain last of
+    # all, which dithers the rounding. Under and over layers mix in floats.
+    def _post(self, img: np.ndarray, t: float, dt: float) -> np.ndarray:
+        """Post layers, each mixed in by its opacity and its own alpha (a pulse strengthens a layer shown in part,
+        never past the effect itself), then the effects."""
+        w, h = self.size
+        for lay in self.placed["post"]:
+            s = state(lay, t)
+            if s.opacity <= 0:
+                continue
+            shader, uniforms, _ = self.code[lay.block]
+            drawn = self.backend.render([GpuLayer(shader, "post", uniforms, s.values, lay.seed)], self.tu, (w, h),
+                                        time=t, dt=dt, manim=_rgba(img))
+            px = np.frombuffer(drawn, np.uint8).reshape(h, w, 4).astype(np.float32)
+            k = min(1.0, s.opacity * s.gain) * px[..., 3:] / 255.0
+            img = img + (px[..., :3] - img) * k
+        if self.post_fx:
+            drawn = self.backend.render(self.post_fx, self.tu, (w, h), time=t, dt=dt, manim=_rgba(img))
+            img = np.frombuffer(drawn, np.uint8).reshape(h, w, 4)[..., :3].astype(np.float32)
+        return img
+
+    @staticmethod
+    def _manim_over(img: np.ndarray, rgba: np.ndarray) -> np.ndarray:
+        a = rgba[..., 3:].astype(np.float32) / 255.0
+        return img * (1.0 - a) + rgba[..., :3]  # Manim's clear render is premultiplied (cairo ARGB32)
+
+    def frame(self, t: float, dt: float, rgba: np.ndarray | None = None) -> np.ndarray:
+        """The (h, w, 3) uint8 frame at time `t`, with Manim's premultiplied `rgba` placed by `text`, or none."""
+        img = self._stack(self.base.copy(), self.placed["under"], t, dt)
+        if self.text == "soft" and rgba is not None:
+            img = self._manim_over(img, rgba)
+        img = self._post(self._stack(img, self.placed["over"], t, dt), t, dt)
+        if self.text == "crisp" and rgba is not None:
+            img = self._manim_over(img, rgba)
+        return np.clip(img + 0.5, 0, 255).astype(np.uint8)
+
+
 def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend | None, roots: list[Path],
             progress: Callable[[int], None] | None = None, text: str = "crisp",
             effects: dict[str, float] | None = None, chunks: Path | None = None, key: str = "",
@@ -82,74 +156,22 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
     drawing (layers, theme, effects, renderer, shaders) is kept rather than drawn again."""
     from ..post.audio import read_audio
     from ..post.encode import Writer, frames, video_info
-    from .passes import chain
-    from .theme import ThemeUniform
 
     if text not in ("crisp", "soft"):
         raise ValueError(f"text must be crisp or soft, got {text!r}")
     w, h, fps = video_info(src)
     fps = Fraction(fps).limit_denominator(1001)  # the rate Writer encodes at, so both clocks agree
     dt = float(1 / fps)
-    base = ground_rgb(theme, (w, h))
-    code = shaders(layers, roots) if backend is not None else {}
-    placed = {where: [lay for lay in layers if code and code[lay.block][2] == where] for where in ("under", "over", "post")}
-    post_fx = chain(effects or {}) if backend is not None else []
-    tu = ThemeUniform.from_theme(theme)
-
-    def stack(img: np.ndarray, lays: list[Layer], t: float) -> np.ndarray:
-        """Draw each layer on its own and lay it over `img` at its opacity and brightness."""
-        for lay in lays:
-            s = state(lay, t)
-            if s.opacity <= 0:
-                continue
-            shader, uniforms, where = code[lay.block]
-            # drawn alone (no input frame), so under and over give the same pixels; the stacking order places it
-            drawn = backend.render([GpuLayer(shader, where, uniforms, s.values, lay.seed)], tu, (w, h), time=t, dt=dt)
-            px = np.frombuffer(drawn, np.uint8).reshape(h, w, 4).astype(np.float32)
-            a = px[..., 3:] * (s.opacity / 255.0)
-            img += (np.minimum(px[..., :3] * s.gain, 255.0) - img) * a
-        return img
-
-    # Each post layer and the effects pass read the frame as 8-bit sRGB (what a backend takes), so the frame is
-    # rounded once per post layer on screen, plus once for the effects; the effects run last, with grain last of
-    # all, which dithers the rounding. Under and over layers mix in floats.
-    def post(img: np.ndarray, t: float) -> np.ndarray:
-        """Post layers, each mixed in by its opacity and its own alpha (a pulse strengthens a layer shown in part,
-        never past the effect itself), then the effects."""
-        for lay in placed["post"]:
-            s = state(lay, t)
-            if s.opacity <= 0:
-                continue
-            shader, uniforms, _ = code[lay.block]
-            drawn = backend.render([GpuLayer(shader, "post", uniforms, s.values, lay.seed)], tu, (w, h), time=t, dt=dt,
-                                   manim=_rgba(img))
-            px = np.frombuffer(drawn, np.uint8).reshape(h, w, 4).astype(np.float32)
-            k = min(1.0, s.opacity * s.gain) * px[..., 3:] / 255.0
-            img = img + (px[..., :3] - img) * k
-        if post_fx:
-            drawn = backend.render(post_fx, tu, (w, h), time=t, dt=dt, manim=_rgba(img))
-            img = np.frombuffer(drawn, np.uint8).reshape(h, w, 4)[..., :3].astype(np.float32)
-        return img
-
-    def manim_over(img: np.ndarray, rgba: np.ndarray) -> np.ndarray:
-        a = rgba[..., 3:].astype(np.float32) / 255.0
-        return img * (1.0 - a) + rgba[..., :3]  # Manim's clear render is premultiplied (cairo ARGB32)
+    d = Drawing(layers, theme, backend, roots, (w, h), text, effects)
 
     def draw(n: int, rgba: np.ndarray) -> np.ndarray:
-        t = float(n / fps)  # frames count, not the container's timestamps: the timeline is on Manim's clock
-        img = stack(base.copy(), placed["under"], t)
-        if text == "soft":
-            img = manim_over(img, rgba)
-        img = post(stack(img, placed["over"], t), t)
-        if text == "crisp":
-            img = manim_over(img, rgba)
-        return np.clip(img + 0.5, 0, 255).astype(np.uint8)
+        return d.frame(float(n / fps), dt, rgba)  # frames count, not the container's timestamps: Manim's clock
 
     if chunks is not None:
-        drawing = json.dumps([key, [asdict(lay) for lay in layers], tu.pack().hex(),
-                              hashlib.sha256(base.tobytes()).hexdigest(), text, effects or {},
+        drawing = json.dumps([key, [asdict(lay) for lay in layers], d.tu.pack().hex(),
+                              hashlib.sha256(d.base.tobytes()).hexdigest(), text, effects or {},
                               getattr(backend, "name", None),
-                              getattr(backend, "adapter", None), sorted(code.items()), [w, h], str(fps), CHUNK],
+                              getattr(backend, "adapter", None), sorted(d.code.items()), [w, h], str(fps), CHUNK],
                              sort_keys=True, default=str)
         return _compose_chunked(src, dst, chunks, hashlib.sha256(drawing.encode()).hexdigest(), (w, h), fps, draw,
                                 progress, note or (lambda line: None))
