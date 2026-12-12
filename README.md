@@ -591,4 +591,4 @@ Contributions are welcome, from people and from their agents: read [CONTRIBUTING
 
 ## License
 
-[MIT](https://github.com/LaplacianAI/manimvox/blob/main/LICENSE). Voice engines and models carry their own licences; see [Voices](https://laplacianai.github.io/manimvox/voices/).
+[MIT](https://github.com/LaplacianAI/manimvox/blob/main/LICENSE), except one folder: `src/manimvox/shots/blender/`, the bridge that runs inside Blender for 3D shots (experimental), is GPL-3.0-or-later, as Blender requires of code that uses its Python API. The rest of manimvox never imports that API; it only starts Blender as a separate program and hands it a JSON file, so it stays MIT. Videos you make are yours. Voice engines and models carry their own licences; see [Voices](https://laplacianai.github.io/manimvox/voices/).

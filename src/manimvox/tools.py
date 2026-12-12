@@ -847,6 +847,20 @@ def doctor() -> DoctorResult:
         found = importlib.util.find_spec(mod) is not None
         rows.append(DoctorRow("ok" if found else "--",
                               f"charts {mod}: {'installed' if found else 'not installed (extra: ' + extra + ')'}"))
+    from .experimental import enabled, here
+    from .shots.engine import BlenderError, find_blender, require_blender
+
+    # optional: realistic 3D shots. Blender is started (to read its version) only while the feature is on
+    if not enabled("shots", here()):
+        found = find_blender()
+        rows.append(DoctorRow("--", f"3d blender: {'found at ' + str(found) if found else 'not found'} (the "
+                              "experimental feature shots is off)"))
+    else:
+        try:
+            found, version = require_blender()
+            rows.append(DoctorRow("ok", f"3d blender {'.'.join(map(str, version))}: {found}"))
+        except BlenderError as e:
+            rows.append(DoctorRow("--", f"3d blender: {e}"))
     from .voice import engine_names, get_engine
 
     for name in engine_names():
