@@ -20,22 +20,35 @@ class Preview:
     source: Path  # the block's folder: the project's copy or the bundled one
 
 
-def parse_values(items: list[str] | None) -> dict[str, float | str]:
-    """NAME=VALUE strings as uniform values: a number, else the text (a theme role name, such as accent)."""
-    values: dict[str, float | str] = {}
+FINAL_FPS = 30  # a final render's frame rate (runner.py), so frame.dt in a preview is what the render sees
+
+
+def _number(text: str) -> int | float:
+    try:
+        return int(text)
+    except ValueError:
+        return float(text)
+
+
+def parse_values(items: list[str] | None) -> dict[str, float | str | list]:
+    """NAME=VALUE strings as uniform values: a number; numbers separated by commas for a vec2 or vec3 (0.5,0.5);
+    else the text (a theme role name, such as accent)."""
+    values: dict[str, float | str | list] = {}
     for item in items or ():
         name, eq, text = item.partition("=")
         if not eq or not name.strip():
-            raise ValueError(f"a value is NAME=VALUE, such as hue=accent, got {item!r}")
+            raise ValueError(f"a value is NAME=VALUE, such as hue=accent or center=0.5,0.5, got {item!r}")
+        text = text.strip()
         try:
-            values[name.strip()] = float(text)
+            values[name.strip()] = [_number(p) for p in text.split(",")] if "," in text else _number(text)
         except ValueError:
-            values[name.strip()] = text.strip()
+            values[name.strip()] = text
     return values
 
 
 def default_path(root: Path, block: str, time: float) -> Path:
-    return Path(root) / PREVIEWS / f"{block}@{time:g}s.png"
+    t = repr(float(time)).removesuffix(".0")  # every digit, so two times never share a file
+    return Path(root) / PREVIEWS / f"{block}@{t}s.png"
 
 
 def preview_block(root: Path, block: str, time: float = 4.0, values: dict | None = None, seed: int = 1,
@@ -77,10 +90,10 @@ def preview_block(root: Path, block: str, time: float = 4.0, values: dict | None
     try:
         drawing = Drawing([Layer(block, 0.0, start, True, seed)], theme, backend, roots, (w, h),
                           project.post.gpu.text, project.post.gpu.effects)
-        px = drawing.frame(float(time), 1 / 30)
+        px = drawing.frame(float(time), 1 / FINAL_FPS)
     finally:
         close_quietly(backend)
     out.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(px, "RGB").save(out)
+    Image.fromarray(px).save(out)  # (h, w, 3) uint8: RGB
     adapter = getattr(backend, "adapter", "") or found.adapter
     return Preview(out, found.id, adapter, data.get("layer", "under"), b.path)

@@ -533,6 +533,10 @@ def list_blocks(root: str | None = None, project: str | None = None, kind: str |
     if kind not in (None, "manim", "gpu"):
         raise ToolError(f'kind must be "manim" or "gpu", got {kind!r}')
     gpu = enabled("gpu", project_of(project))
+    if kind == "gpu" and not gpu:  # say why there are none, never an empty list that reads as "no GPU blocks"
+        from .experimental import require
+
+        require("gpu", project_of(project))
     out = []
     for b in all_blocks_multi(_roots(root)):
         if (b.kind == "gpu" and not gpu) or (kind and b.kind != kind):
@@ -780,8 +784,8 @@ def preview_gpu_block(project: str, block: str, time: float = 4.0, values: list[
         project: The project folder.
         block: The GPU block's name, such as nebula-bg.
         time: The time in seconds the shader sees as frame.time: preview a few to see its motion.
-        values: Uniform values as NAME=VALUE, such as ["hue=accent", "intensity=0.8"]: a number, or a theme role
-            name, as self.gpu(...) takes them.
+        values: Uniform values as NAME=VALUE, such as ["hue=accent", "intensity=0.8", "center=0.5,0.5"]: a
+            number, numbers separated by commas for a vec2 or vec3, or a theme role name, as self.gpu(...) takes them.
         seed: The seed the shader sees as frame.seed.
     """
     from .blocks import _where, blocks_path

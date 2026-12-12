@@ -617,7 +617,8 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("block", help="the GPU block: the project's blocks/<name>/ copy first, then the bundled one")
     pv.add_argument("--time", type=float, default=4.0, help="the time in seconds the shader sees (default 4)")
     pv.add_argument("--set", action="append", metavar="NAME=VALUE",
-                    help="a uniform value, a number or a theme role such as accent (repeatable)")
+                    help="a uniform value: a number, numbers separated by commas for a vec2 or vec3 (0.5,0.5), "
+                         "or a theme role such as accent (repeatable)")
     pv.add_argument("--seed", type=int, default=1, help="the seed the shader sees (default 1)")
     pv.add_argument("--out", help="the PNG (default build/gpu_preview/<block>@<time>s.png)")
     pv.set_defaults(func=_cmd_gpu_preview)

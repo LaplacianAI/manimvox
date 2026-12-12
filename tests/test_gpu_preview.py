@@ -146,3 +146,43 @@ def test_a_gpu_block_copied_with_a_new_layer_previews_as_that_layer(project, fak
     (dest / "block.json").write_text(json.dumps({**data, "name": "glow", "layer": "over"}))
     r = tools.preview_gpu_block(str(project), "glow")
     assert r.layer == "over" and r.source == "blocks/glow"
+
+
+def test_values_parse_numbers_vectors_and_roles():
+    from manimvox.gpu.preview import parse_values
+
+    assert parse_values(["a=2", "b=0.5", "c=0.5,0.25", "d=1,2,3", "hue=accent", "e= teal "]) == {
+        "a": 2, "b": 0.5, "c": [0.5, 0.25], "d": [1, 2, 3], "hue": "accent", "e": "teal"}
+
+
+def test_preview_sets_a_vector_uniform(project, fake):
+    dest = project / "blocks" / "spot"
+    shutil.copytree(blocks_path() / "nebula-bg", dest)
+    data = json.loads((dest / "block.json").read_text())
+    data["name"], data["uniforms"] = "spot", [*data["uniforms"], {"name": "center", "type": "vec2", "default": [0, 0]}]
+    (dest / "block.json").write_text(json.dumps(data))
+    tools.preview_gpu_block(str(project), "spot", values=["center=0.5,0.25"])
+    assert fake.layers[0][0].values["center"] == [0.5, 0.25]
+
+
+def test_preview_file_names_keep_every_digit_of_the_time(project, fake):
+    a = tools.preview_gpu_block(str(project), "nebula-bg", time=2.0).path
+    b = tools.preview_gpu_block(str(project), "nebula-bg", time=2.0000001).path
+    assert a.endswith("nebula-bg@2s.png") and a != b
+
+
+def test_preview_sees_a_final_renders_dt(project, monkeypatch, fake):
+    from manimvox.gpu.compose import Drawing
+
+    seen = []
+    real = Drawing.frame
+    monkeypatch.setattr(Drawing, "frame", lambda self, t, dt, rgba=None: seen.append(dt) or real(self, t, dt, rgba))
+    tools.preview_gpu_block(str(project), "nebula-bg")
+    assert seen == [1 / 30]
+
+
+def test_list_blocks_of_kind_gpu_says_the_feature_is_off(monkeypatch):
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    with pytest.raises(tools.ToolError, match="experimental and off"):
+        tools.list_blocks(kind="gpu")
+    assert tools.list_blocks(kind="manim").blocks

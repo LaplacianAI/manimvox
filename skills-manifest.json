@@ -10,11 +10,11 @@
       "files": 5
     },
     "manimvox-blocks": {
-      "sha256": "0f1a54d9567055bf1246eea51df5c201f433430a551aeba821691856cb97214f",
+      "sha256": "50da8878801fc93515179830c0259d82d0cbe1a654901e2fb1c4168395c1bf6c",
       "files": 3
     },
     "manimvox-cli": {
-      "sha256": "76313daaa80e25c072f50ed769c92892d3f68eb61ffa2f95ad3b0563c2f2adcc",
+      "sha256": "20c2bc809b2d3893744dc0b9e9ffc080c881493a16cf7bbf8aff749cdb3fcefe",
       "files": 1
     },
     "manimvox-concept": {
