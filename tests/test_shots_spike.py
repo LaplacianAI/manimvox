@@ -188,3 +188,38 @@ def test_doctor_does_not_start_blender_while_the_feature_is_off(monkeypatch):
     monkeypatch.setattr(eng, "blender_version", lambda p: pytest.fail("Blender was started"))
     row = next(r for r in tools.doctor().rows if r.what.startswith("3d blender"))
     assert "feature shots is off" in row.what
+
+
+@pytestmark_posix
+def test_an_event_mixed_with_blenders_output_on_one_line_is_read(tmp_path):
+    exe = _fake_blender(tmp_path, "printf 'Blender quit MANIMVOX {\"event\": \"done\", \"ms\": 1} trailing\\n'")
+    assert [e["event"] for e in engine.run_job({}, tmp_path / "w", exe)] == ["done"]
+
+
+@pytestmark_posix
+def test_output_that_is_not_utf8_is_not_fatal(tmp_path, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "C")
+    exe = _fake_blender(tmp_path, "printf 'mod\\350le.glb\\n'; echo 'MANIMVOX {\"event\": \"done\", \"ms\": 1}'")
+    assert [e["event"] for e in engine.run_job({}, tmp_path / "w", exe)] == ["done"]
+
+
+def test_a_missing_or_wrong_model_is_refused_before_blender_starts(monkeypatch, tmp_path, capsys):
+    from manimvox.shots.spike import main
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "shots")
+    (tmp_path / "m.obj").write_text("")
+    for bad in (str(tmp_path / "gone.glb"), str(tmp_path / "m.obj")):
+        with pytest.raises(SystemExit):
+            main(["--model", bad])
+    assert "--model must be a .glb or .gltf file that exists" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["--timeout", "0"])
+
+
+def test_doctor_says_when_manimvox_blender_names_nothing(monkeypatch, tmp_path):
+    from manimvox import tools
+
+    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
+    monkeypatch.setenv("MANIMVOX_BLENDER", str(tmp_path / "typo"))
+    row = next(r for r in tools.doctor().rows if r.what.startswith("3d blender"))
+    assert "does not exist" in row.what and "found at" not in row.what

@@ -853,8 +853,9 @@ def doctor() -> DoctorResult:
     # optional: realistic 3D shots. Blender is started (to read its version) only while the feature is on
     if not enabled("shots", here()):
         found = find_blender()
-        rows.append(DoctorRow("--", f"3d blender: {'found at ' + str(found) if found else 'not found'} (the "
-                              "experimental feature shots is off)"))
+        state = (f"found at {found}" if found and found.exists() else
+                 f"{found} does not exist" if found else "not found")
+        rows.append(DoctorRow("--", f"3d blender: {state} (the experimental feature shots is off)"))
     else:
         try:
             found, version = require_blender()

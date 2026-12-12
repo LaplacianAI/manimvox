@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 BRIDGE = Path(__file__).parent / "blender" / "bridge.py"
+MARK = "MANIMVOX {"  # how the bridge's events start (bridge.say)
 ENV = "MANIMVOX_BLENDER"
 MIN_VERSION = (4, 2)  # glTF import, AgX and the EEVEE ids the bridge knows
 APPS = {
@@ -102,9 +103,12 @@ def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], Non
     events: list[dict] = []
     tail: list[str] = []
     try:
-        # its own process group, so stopping it also stops anything it started that holds the pipe open
+        # its own process group, so stopping it also stops anything it started that holds the pipe open; output
+        # is read as UTF-8 whatever the locale, and a byte that is not is replaced rather than fatal
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else \
+            {"start_new_session": True}
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-                                start_new_session=sys.platform != "win32")
+                                encoding="utf-8", errors="replace", **group)
     except OSError as e:
         raise BlenderError(f"{blender} did not start: {e}") from e
     timed_out = threading.Event()
@@ -115,7 +119,10 @@ def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], Non
 
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-        else:
+        else:  # the whole tree: taskkill /T, then the process itself in case taskkill is missing
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30,
+                               check=False)
             proc.kill()
 
     def stop() -> None:  # a hung Blender prints nothing more, so the deadline is kept apart from the reading
@@ -128,17 +135,24 @@ def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], Non
         timer.start()
     try:
         for line in proc.stdout:
-            if line.startswith("MANIMVOX "):
-                try:
-                    event = json.loads(line[len("MANIMVOX "):])
-                except ValueError:  # cut by Blender's own output in the same pipe: kept as text, never fatal
-                    tail = (tail + [line.rstrip()])[-20:]
-                    continue
-                events.append(event)
-                if on_event is not None:
-                    on_event(event)
-            else:
+            # Blender's own output shares the pipe and is buffered apart from the bridge's, so an event may
+            # follow some of it on one line: the marker is looked for anywhere in the line
+            at = line.find(MARK)
+            if at < 0:
                 tail = (tail + [line.rstrip()])[-20:]
+                continue
+            if at:
+                tail = (tail + [line[:at].rstrip()])[-20:]
+            try:
+                event, end = json.JSONDecoder().raw_decode(line, at + len(MARK) - 1)  # text may follow it
+            except ValueError:  # cut by Blender's output: kept as text, never fatal
+                tail = (tail + [line[at:].rstrip()])[-20:]
+                continue
+            if line[end:].strip():
+                tail = (tail + [line[end:].rstrip()])[-20:]
+            events.append(event)
+            if on_event is not None:
+                on_event(event)
         code = proc.wait()
     except BaseException:
         kill()

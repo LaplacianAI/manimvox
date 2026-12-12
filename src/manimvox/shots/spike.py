@@ -70,12 +70,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--frames", type=int, default=3, help="frames to render across the orbit (default 3)")
     ap.add_argument("--samples", type=int, help="samples per pixel (default: eevee 64, cycles 128)")
     ap.add_argument("--orbit", type=float, default=90, help="degrees the camera turns over the shot (default 90)")
+    ap.add_argument("--timeout", type=float, default=7200,
+                    help="seconds one engine may take before Blender is stopped (default 7200)")
     ap.add_argument("--out", default="build/shots_spike", help="folder for the frames (default build/shots_spike)")
     args = ap.parse_args(argv)
     if args.frames < 1:
         ap.error("--frames must be at least 1")
     if args.samples is not None and args.samples < 1:
         ap.error("--samples must be at least 1")
+    if not args.timeout > 0:
+        ap.error("--timeout must be above 0")
+    if args.model and (Path(args.model).suffix.lower() not in (".glb", ".gltf") or not Path(args.model).is_file()):
+        ap.error(f"--model must be a .glb or .gltf file that exists, not {args.model!r}")
     try:
         require("shots", here())
         blender, version = require_blender()
@@ -101,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
                "samples": samples, "frames": frames, "length": length, "orbit": args.orbit, "fps": 30,
                "out": str(out / engine), "seed": 0}
         try:
-            events = run_job(job, out / engine, blender)
+            events = run_job(job, out / engine, blender, timeout=args.timeout)
         except BlenderError as e:
             print(f"{engine}: error: {e}", file=sys.stderr)
             failed = True
