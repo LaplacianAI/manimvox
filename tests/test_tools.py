@@ -205,7 +205,8 @@ def test_experimental_lists_and_set_feature_toggles_in_series_json(project, monk
     f = project / "series.json"
     before = json.loads(f.read_text(encoding="utf-8"))
     r = tools.experimental(str(project))
-    assert [(x.name, x.on, x.where) for x in r.features] == [("gpu", False, "")] and r.unknown == []
+    assert [(x.name, x.on, x.where) for x in r.features] == [("gpu", False, ""), ("shots", False, "")]
+    assert r.unknown == []
     _turn(project, "gpu", True)
     r = tools.experimental(str(project))
     assert r.features[0].on and r.features[0].where == "series.json"

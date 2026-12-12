@@ -2,7 +2,7 @@
 
 Guide for agents working on this repository. To use manimvox, load the `manimvox` skill instead.
 
-manimvox makes explainer videos with an AI agent doing the work: a person asks for a video, and an agent researches, scripts, animates (Manim), narrates (text-to-speech) and checks it. Agents are the primary users, so keep everything usable without a person present: no prompts without a terminal, one-line errors, consent asked for before any download. It is a Python package (MIT) with a `manimvox` command, and it ships agent skills in `skills/`.
+manimvox makes explainer videos with an AI agent doing the work: a person asks for a video, and an agent researches, scripts, animates (Manim), narrates (text-to-speech) and checks it. Agents are the primary users, so keep everything usable without a person present: no prompts without a terminal, one-line errors, consent asked for before any download. It is a Python package (MIT, except the GPL-3.0-or-later Blender bridge in `src/manimvox/shots/blender/`) with a `manimvox` command, and it ships agent skills in `skills/`.
 
 For people contributing, [CONTRIBUTING.md](CONTRIBUTING.md) has the same rules; the documentation site is built from `docs/` and `zensical.toml`.
 
@@ -28,6 +28,8 @@ src/manimvox/
   blocks.py         block registry, manimvox add, the preview tool
   _cairo.py         pycairo helpers shared by scenes and post
   gpu/              experimental GPU layers: renderers (wgpu, Chromium), probe, compositor, effects, preview
+  shots/            experimental realistic 3D shots: finds and runs Blender as a separate program, the spike
+  shots/blender/    the bridge that runs inside Blender: GPL-3.0-or-later, the only code that may import bpy
   checks/           theme, layout, audio, contact sheets
   voice/            the voice interface, cache, downloads, HTTP, audio conversion
   voice/engines/    one module per text-to-speech engine
@@ -63,6 +65,7 @@ Tests that render with Manim are marked `slow`; tests needing real engines are o
 - Consent rules live in the skills: ask before installing, downloading a model, fetching from the web or using an online voice; with no way to ask, the answer is no.
 - A new CLI command gets a tool in `manimvox.tools` with the same behaviour, an entry in `COMMANDS`, and a row in the manimvox-cli Tool column; `tests/test_skills_lint.py` and `tests/test_tools.py` enforce this.
 - An experimental feature (`experimental.py`, such as `gpu`) stays off until `series.json` or `MANIMVOX_EXPERIMENTAL` turns it on: every command and tool that uses it calls `require`, and no agent tool turns one on.
+- Only `src/manimvox/shots/blender/` (GPL-3.0-or-later) may import Blender's API (`bpy`, `mathutils`, `bmesh`), and it imports nothing from manimvox; every other module starts Blender as a separate program. `tests/test_shots_spike.py` enforces this.
 - Every version in the manifests equals `manimvox.__version__`.
 - `npx` installs run the pinned `SKILLS_CLI` in `skills_admin.py`; bump it deliberately.
 - Use Conventional Commits. Run the tests and ruff before committing.

@@ -21,6 +21,7 @@ ENV = "MANIMVOX_EXPERIMENTAL"
 KEY = "experimental"
 FEATURES = {
     "gpu": "GPU layers (issue #77): WGSL shader blocks, their previews and the GPU spike",
+    "shots": "Realistic 3D shots (issue #91): Blender-rendered scenes and the shots spike",
 }
 
 

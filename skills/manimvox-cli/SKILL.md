@@ -81,7 +81,7 @@ Notes:
 
 ## Experimental features
 
-Experimental features are off by default and may change or go away. Today there is one, `gpu`: GPU shader blocks (`nebula-bg`), their previews, GPU layers in episodes (`post.gpu`) and `python -m manimvox.gpu.spike`. While it is off, `add --list` and `list_blocks` leave GPU blocks out, and the GPU commands stop with a line saying how to turn it on.
+Experimental features are off by default and may change or go away. Today there are two. `gpu`: GPU shader blocks (`nebula-bg`), their previews, GPU layers in episodes (`post.gpu`) and `python -m manimvox.gpu.spike`. `shots`: realistic 3D shots rendered by Blender, so far only the spike `python -m manimvox.shots.spike`, which needs Blender installed (ask the user before installing it). While `gpu` is off, `add --list` and `list_blocks` leave GPU blocks out, and the GPU commands stop with a line saying how to turn it on.
 
 - `manimvox experimental` lists each feature, `on` or `off`, and where it is turned on. A name in `series.json` that is no longer a feature is shown as `unknown, ignored`.
 - `manimvox experimental on gpu` and `manimvox experimental off gpu` change the project's `series.json` (`"experimental": ["gpu"]`). `MANIMVOX_EXPERIMENTAL=gpu` (names separated by commas) turns it on for a whole shell or machine instead; the command does not change that variable.

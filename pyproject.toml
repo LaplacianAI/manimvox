@@ -7,7 +7,8 @@ name = "manimvox"
 dynamic = ["version"]
 description = "Explainer videos made by your AI agent: research, a cited script, Manim animation, narration and checks."
 readme = "README.md"
-license = "MIT"
+license = "MIT AND GPL-3.0-or-later"  # MIT, except src/manimvox/shots/blender/ (the Blender bridge)
+license-files = ["LICENSE", "src/manimvox/shots/blender/LICENSE"]
 authors = [{ name = "LaplacianAI" }]
 requires-python = ">=3.11"
 keywords = ["manim", "explainer", "video", "animation", "text-to-speech", "agent-skills", "education"]
@@ -96,6 +97,7 @@ markers = [
   "kokoro: needs the kokoro extra and its model files on disk",
   "piper: needs the piper extra and network or a downloaded voice",
   "gpu: needs the gpu extra and a WebGPU adapter (a software one such as lavapipe is enough); skips when none is found",
+  "blender: needs Blender 4.2+ (found on PATH, in its usual place, or MANIMVOX_BLENDER); skips when none is found",
 ]
 addopts = "-m 'not kokoro and not piper'"
 
