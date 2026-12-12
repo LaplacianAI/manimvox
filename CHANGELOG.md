@@ -4,6 +4,10 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Preview a GPU block, and GPU guidance in every skill (experimental, `gpu` feature).** `manimvox gpu preview BLOCK` (the agent tool `preview_gpu_block`) draws one frame of a GPU block as an episode in this project shows it, in a second or two and without Manim: the project's theme and ground, the block at full opacity with the values given by `--set NAME=VALUE` (a number or a theme role, checked as `self.gpu` checks them), then `post.gpu`'s effects, on `post.gpu`'s renderer. The project's `blocks/<name>/` copy wins over the bundled block. It writes `build/gpu_preview/<block>@<time>s.png` (`--out` for the command; the tool always writes there), and a shader that does not compile is one error naming its WGSL line. `--time` and `--seed` set what the shader sees. `list_blocks` takes `kind` (`"manim"` or `"gpu"`) and gives each GPU block its `layer`, `uniforms` and `events`. The animation skill says when a GPU layer fits and how to time it, the creative skill's theming reference which effects suit which subject and how strong, the core and index skills where GPU layers are, and the GPU block guide uses the preview. New docs page "GPU layers (experimental)". Part of [#77](https://github.com/LaplacianAI/manimvox/issues/77).
+
 ## [0.11.0] - 2026-12-12
 
 ### Added

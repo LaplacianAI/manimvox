@@ -256,6 +256,23 @@ def _cmd_gpu(args) -> int:
     return 0 if r.ok else 1
 
 
+def _cmd_gpu_preview(args) -> int:
+    from .experimental import ExperimentalOff
+    from .gpu.backend import BackendUnavailable
+    from .gpu.preview import parse_values, preview_block
+    from .project import ProjectError, find_project
+
+    try:
+        r = preview_block(find_project(Path.cwd()), args.block, time=args.time, values=parse_values(args.set),
+                          seed=args.seed,
+                          out=Path(args.out) if args.out else None)
+    except (ExperimentalOff, ProjectError, ValueError, BackendUnavailable, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"wrote {r.path} ({r.layer} layer from {r.source}, drawn on {r.renderer}: {r.adapter})")
+    return 0
+
+
 def _cmd_assets(args) -> int:
     from . import assets
     from .project import find_project
@@ -596,6 +613,14 @@ def build_parser() -> argparse.ArgumentParser:
                          "feature is off)")
     st.add_argument("--all", action="store_true", help="also start Chromium when a wgpu renderer already works")
     st.set_defaults(func=_cmd_gpu)
+    pv = g.add_parser("preview", help="draw one frame of a GPU block in this project's theme, effects and renderer")
+    pv.add_argument("block", help="the GPU block: the project's blocks/<name>/ copy first, then the bundled one")
+    pv.add_argument("--time", type=float, default=4.0, help="the time in seconds the shader sees (default 4)")
+    pv.add_argument("--set", action="append", metavar="NAME=VALUE",
+                    help="a uniform value, a number or a theme role such as accent (repeatable)")
+    pv.add_argument("--seed", type=int, default=1, help="the seed the shader sees (default 1)")
+    pv.add_argument("--out", help="the PNG (default build/gpu_preview/<block>@<time>s.png)")
+    pv.set_defaults(func=_cmd_gpu_preview)
 
     s = p._sub.add_parser("assets", help="fetch a model, scan, dataset or image into research/, with its licence")
     sub = s.add_subparsers(dest="action", metavar="<action>", required=True)

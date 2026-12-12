@@ -23,6 +23,7 @@ nav = [
     { "Writing episodes" = "usage.md" },
     { "Blocks, charts and finishing" = "blocks.md" },
     { "3D models and data" = "3d.md" },
+    { "GPU layers (experimental)" = "gpu.md" },
     { "Screenshots and recordings" = "screens.md" },
     { "Editing your own footage" = "editing.md" },
     { "Voices" = "voices.md" },

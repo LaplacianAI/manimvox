@@ -69,6 +69,7 @@ Each is expanded in the [author guide](references/author-guide.md).
 - **Narration style:** spoken English, short sentences, one idea each, at most 45 words a line. No hype. Define each term the first time it is spoken.
 - **Visuals:** one idea per scene, a diagram that moves over a bullet list, the picture shows what the voice says at that moment.
 - **Accuracy:** say only what `FACTS.md` holds. A designed claim is said as designed; an open question is shown as open. Never invent a number, name, endpoint or path.
+- **GPU layers are optional and experimental.** Only when `series.json` turns on the `gpu` feature and `post.gpu`: `self.gpu("block", ...)` returns a handle whose `show()`, `hide()`, `pulse()` and `set()` go into `say` and `steps` like any animation ([author guide](references/author-guide.md), [GPU layers](../manimvox-animation/SKILL.md#gpu-layers-experimental)). An episode without them renders as always; never turn them on yourself.
 - **Scope:** edit only your own `episodes/epNN_*.py`. Work around a kit bug in your file and report it.
 
 ## What you hand back

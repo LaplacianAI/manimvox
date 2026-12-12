@@ -106,10 +106,13 @@ fn shade(uv: vec2<f32>) -> vec4<f32> {
 ## Check it
 
 ```bash
-manimvox blocks check blocks/aurora     # block.json, the uniforms, block.py
-manimvox draft EP                      # compiles and draws the shader
+manimvox blocks check blocks/aurora                       # block.json, the uniforms, block.py
+manimvox gpu preview aurora --time 2 --set hue=accent      # compiles and draws one frame, in seconds
+manimvox draft EP                                         # the block in the episode, under the narration
 ```
 
-A WGSL error stops the draft after Manim has rendered, as `gpu compose failed ... wgpu rejected the shader` with the line it found wrong. Its line number counts from the top of the whole module, header included, so search for the line's text in `block.wgsl`.
+`gpu preview` (the `preview_gpu_block` tool without a shell) draws one frame of the block as the episode would show it: this project's theme and ground, the block at full opacity with the values you `--set`, then `post.gpu`'s effects, on `post.gpu`'s renderer. It writes `build/gpu_preview/aurora@2s.png` (or `--out FILE`); read the image. Preview two or three `--time` values to see the motion. The project's `blocks/aurora/` wins over a bundled block of the same name. A post layer has no Manim picture in a preview, so it reads the ground alone.
 
-Look at the contact sheets in a dark and a light theme, and with the theme's `"style": "calm"`, before the final render.
+A WGSL error stops the preview, or a draft after Manim has rendered, as `wgpu rejected the shader` with the line it found wrong. Its line number counts from the top of the whole module, header included, so search for the line's text in `block.wgsl`.
+
+Preview in a dark and a light theme, and with the theme's `"style": "calm"`, then look at the draft's contact sheets before the final render.

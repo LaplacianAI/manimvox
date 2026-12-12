@@ -28,6 +28,16 @@ An optional `ground` puts a texture behind everything: `"ground": {"kind": "grai
 
 `"style": "calm"` in the theme draws the kit's components with thinner strokes, lighter box outlines and more padding, so a video looks like a lecturer at a board rather than slides. The default is `"standard"` and an episode that does not ask for `calm` renders as it always did. Pick `calm` for a lecture-style explanation: one subject drawn up slowly, few boxes, labels that point (`leaders`, see [patterns](../../manimvox-animation/references/patterns.md#13-pointing-labels-streams-and-markers)) rather than callouts in boxes. Keep `standard` for product tours, dashboards and anything that should look like an interface. Calm pairs well with a `paper` or `grain` ground.
 
+### GPU effects (experimental)
+
+With the `gpu` feature on (ask the user first), `series.json` `"post": {"gpu": {...}}` adds `bloom`, `grain` and `vignette` (0 to 1) to every frame, and an episode can draw GPU blocks such as `nebula-bg`. They take their colours from the theme roles, so set the theme first.
+
+- **Suit the subject.** Glow and clouds suit space, light, energy, chemistry and anything that radiates; grain suits history, film and a paper ground; a vignette suits a story or a single subject held in the middle. A product tour, a dashboard or code wants none.
+- **Keep them low.** Start bloom, grain and vignette at 0.2 to 0.4 and a block's `intensity` at its default; raise one only after reading a contact sheet. Text stays on top and untouched with `text` `"crisp"` (the default); keep it.
+- **Light themes:** bloom glows only from light above the background, so it barely shows on a light theme; use grain or a vignette there.
+- **Calm:** with `"style": "calm"`, use one quiet layer or none, and no pulses that flash.
+- **Write it down.** The look in `DIRECTION.md` names the effects and their amounts, so every episode matches.
+
 ## The roles
 
 `bg panel panel2 line ink muted accent ok warn error code_bg blue orange violet pink teal named`. Roles you leave out fall back to the kit's neutral dark values, except `code_bg`, which falls back to your `bg`.
