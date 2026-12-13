@@ -119,6 +119,14 @@ def test_moves_ease_between_their_marks_and_add_up(tmp_path):
     assert view(shot, when, 2.2).azimuth < 90 * 0.1  # slow in
     end = view(shot, when, 6)
     assert (end.azimuth, end.distance, end.elevation) == (90, 0.5, 30)  # held after the move
+    cut = timing(shot, {"a": 1, "b": 1})  # two marks at one time: the move is a cut at that time
+    assert view(shot, cut, 0.99).azimuth == 0 and view(shot, cut, 1).azimuth == 90
+
+
+def test_a_shot_is_at_most_ten_minutes(tmp_path):
+    shot = load_shot(_project(tmp_path), "demo")
+    with pytest.raises(ShotError, match="at most 600 s"):
+        timing(shot, length=100000)
 
 
 def test_the_engines_are_registered_like_voice_engines():
@@ -393,3 +401,7 @@ def test_only_the_newest_previews_are_kept(tmp_path, monkeypatch):
         preview_shot(root, "demo", t, engine="fake")
     left = sorted(p.name for p in (root / "build" / "shots" / "demo").glob("preview-*.png"))
     assert len(left) == 3 and not stale.exists()
+    first = preview_shot(root, "demo", "0.3", engine="fake").path  # a cached preview used again is kept
+    for t in ("0.6", "0.7"):
+        preview_shot(root, "demo", t, engine="fake")
+    assert first.exists()  # 0.4 and 0.5 went instead

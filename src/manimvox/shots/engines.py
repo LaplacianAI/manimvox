@@ -168,8 +168,7 @@ class BlenderEngine(RenderEngine):
     def fingerprint(self) -> str:
         from .blender_app import BRIDGE
 
-        if self._version is None:
-            self._app()
+        self._app()  # read again each time: Blender may have been upgraded since this engine was made
         return f"blender {self._version} bridge {hashlib.sha256(BRIDGE.read_bytes()).hexdigest()[:16]}"
 
     def compile(self, shot, when, quality, times, root) -> Job:

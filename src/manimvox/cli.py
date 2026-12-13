@@ -287,15 +287,16 @@ def _cmd_shots(args) -> int:
         root = find_project(Path.cwd())
         require("shots", root)
         if args.shots_command == "status":
-            chosen = engine_name(root)
+            chosen, ready = engine_name(root), False
             for name in engine_names():
                 eng = get_engine(name)
                 st = eng.status()
+                ready = ready or (name == chosen and st.ready)
                 mark = "*" if name == chosen else " "
                 print(f"{mark} {name:<8} {'ok' if st.ready else '--':<3} {st.detail}")
                 print(f"  {'':<8}     {eng.description}; licence {eng.licence}")
             print("* is the engine this project uses (series.json shots.engine, default blender)")
-            return 0 if get_engine(chosen).status().ready else 1
+            return 0 if ready else 1
         if args.shots_command == "check":
             shot, warnings = check_shot(root, args.name)
             moves = ", ".join(f"{m.kind} {m.start}->{m.end}" for m in shot.moves) or "none"

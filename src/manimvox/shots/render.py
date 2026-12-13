@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import time
 from collections.abc import Callable
@@ -154,7 +155,9 @@ def preview_shot(root: Path, name: str, at: str | float = "start", *, engine: st
     key = cache_key(job, root, eng.fingerprint())
     cached = root / OUT / name / f"preview-{key}.png"
     device, t0, drawn = "", time.perf_counter(), 0
-    if not cached.is_file():
+    if cached.is_file():
+        os.utime(cached)  # used again: newest, so pruning keeps it
+    else:
         work = root / OUT / name / f".preview-{key}"
         for old in (root / OUT / name).glob(".preview-*"):  # left by an interrupted preview
             shutil.rmtree(old, ignore_errors=True)

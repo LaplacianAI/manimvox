@@ -13,7 +13,8 @@ A shot is `shots/<name>.json` in a project:
 Times are marks, never seconds: the episode places them on the narration (phase 2). Until then a render takes
 their times from `Timing`, which spaces them evenly unless told otherwise. `start` and `end` are marks every shot
 has. The assets are framed together: the camera looks at the middle of all of them, from far enough away to see
-them whole, and each move changes that view between two marks."""
+them whole, and each move changes that view between two marks. Each model stands where its own file places it, so
+parts exported from one scene line up; models made apart overlap at their origins (placing them is phase 3)."""
 from __future__ import annotations
 
 import json
@@ -31,6 +32,7 @@ HDRI_TYPES = (".exr", ".hdr")
 BUILTIN_HDRIS = ("studio", "city", "courtyard", "forest", "interior", "night", "sunrise", "sunset")  # Blender's
 EDGES = ("start", "end")  # marks every shot has: its first and its last moment
 SPACING = 2.0  # seconds between marks when nothing places them (phase 2 takes them from the narration)
+MAX_LENGTH = 600.0  # seconds: a longer shot is a typo, not a shot (18,000 frames at 30 fps)
 
 # a camera move: what `amount` means, its default, and the range it may take
 MOVES = {
@@ -332,6 +334,8 @@ def timing(shot: Shot, times: dict[str, float] | None = None, length: float | No
                             "the order the shot lists them")
         out[m] = last = float(t)
     end = (last + SPACING) if length is None else length
+    if math.isfinite(end) and end > MAX_LENGTH:
+        raise ShotError(f"a shot lasts at most {MAX_LENGTH:g} s, got {end:g} s; split it into shots")
     if not math.isfinite(end) or end <= 0 or end < last:
         raise ShotError(f"the shot's length must be more than 0 s and not before its last mark ({last:g} s), "
                         f"got {end:g}")
@@ -358,7 +362,7 @@ def view(shot: Shot, when: Timing, t: float) -> View:
     az, dist, elev = 0.0, 1.0, shot.elevation
     for m in shot.moves:
         a, b = when.times[m.start], when.times[m.end]
-        k = 1.0 if b <= a else ease((t - a) / (b - a))
+        k = (1.0 if t >= a else 0.0) if b <= a else ease((t - a) / (b - a))  # two marks at one time: a cut
         if m.kind == "orbit":
             az += m.amount * k
         elif m.kind == "push_in":
