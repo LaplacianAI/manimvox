@@ -431,16 +431,15 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
     dest = root / rel
     present = False
     if dest.exists():
-        if src.digest:  # the same file: its checksum, and every file it reads, match
-            same = bool(src.algo) and file_digest(dest, src.algo) == src.digest and all(
-                _same(dest.parent / x.path, x) for x in src.parts)
+        if src.digest:  # the same file by its checksum; a file it reads that went missing is fetched again
+            same = bool(src.algo) and file_digest(dest, src.algo) == src.digest
         else:  # a mesh built from BodyParts3D has no checksum to compare: this source was recorded as this file
             digest = file_digest(dest)
             same = any(e.get("file") == rel and e.get("url") == src.url and e.get("sha256") == digest
                        for e in load(root))
         if not same:
             raise AssetError(f"{rel} already exists and is not this file; pass --name to save it under another name")
-        present = True
+        present = all(_same(dest.parent / x.path, x) for x in src.parts)
     for x in src.parts:
         if (dest.parent / x.path).exists() and not _same(dest.parent / x.path, x):
             raise AssetError(f"{rel.rsplit('/', 1)[0]}/{x.path} already exists and is not the file {fname} reads; "
@@ -525,13 +524,15 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
         done = False
         try:
             _fetch_parts(dest.parent, p.parts, download or _stream, written)
-            (p.make or (lambda d: (download or _stream)(p.download_url, d)))(part)
-            if p.digest and file_digest(part, p.algo) != p.digest:
-                raise AssetError(f"checksum mismatch for {p.url}: the {p.algo} of the download is not the one the "
-                                 "source publishes; the file was discarded")
-            if dest.exists():
-                raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
-            os.replace(part, dest)
+            # the main file already there and whole (only a file it reads was missing) is kept, not fetched again
+            if not (dest.exists() and p.digest and file_digest(dest, p.algo) == p.digest):
+                (p.make or (lambda d: (download or _stream)(p.download_url, d)))(part)
+                if p.digest and file_digest(part, p.algo) != p.digest:
+                    raise AssetError(f"checksum mismatch for {p.url}: the {p.algo} of the download is not the one "
+                                     "the source publishes; the file was discarded")
+                if dest.exists():
+                    raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
+                os.replace(part, dest)
             done = True
         finally:
             part.unlink(missing_ok=True)

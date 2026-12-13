@@ -81,6 +81,20 @@ def test_a_poly_haven_model_comes_with_its_files_in_a_folder_of_its_own(tmp_path
     assert again.present  # every file there, checksums matching: nothing to download
 
 
+def test_a_file_a_model_reads_that_went_missing_is_fetched_again_alone(tmp_path, web):
+    assets.fetch(tmp_path, assets.plan(tmp_path, "https://polyhaven.com/a/apple"), lambda q: True)
+    texture = tmp_path / "research/assets/apple/textures/apple_diff_1k.jpg"
+    texture.unlink()
+    web.clear()
+    p = assets.plan(tmp_path, "https://polyhaven.com/a/apple")
+    assert not p.present
+    assets.fetch(tmp_path, p, lambda q: True)
+    assert texture.read_bytes() == b"texture" and web == ["https://dl.example/apple_diff_1k.jpg"]
+    texture.write_bytes(b"edited")  # one that is there and different is named, not replaced
+    with pytest.raises(AssetError, match="apple/textures/apple_diff_1k.jpg already exists and is not the file"):
+        assets.plan(tmp_path, "https://polyhaven.com/a/apple")
+
+
 def test_a_poly_haven_file_that_is_not_what_it_says_is_not_kept(tmp_path, web, monkeypatch):
     monkeypatch.setattr(assets, "_stream", lambda url, dest: dest.write_bytes(b"tampered"))
     p = assets.plan(tmp_path, "https://polyhaven.com/a/apple")
@@ -151,7 +165,7 @@ def test_a_changed_local_file_of_the_same_name_is_not_taken_for_the_one_already_
     assets.fetch(root, assets.plan(root, first, licence="CC0-1.0"), lambda q: True)
     assert assets.plan(root, first, licence="CC0-1.0").present
     (tmp_path / "a" / "scene.bin").write_bytes(b"edited")  # the model changed after it was copied
-    with pytest.raises(AssetError, match="already exists and is not this file"):
+    with pytest.raises(AssetError, match="scene/scene.bin already exists and is not the file scene.gltf reads"):
         assets.plan(root, first, licence="CC0-1.0")
     other = _rock(tmp_path / "b", b"other")  # another model that happens to share the name
     with pytest.raises(AssetError, match="already exists and is not this file"):
@@ -204,6 +218,12 @@ def test_only_a_model_an_hdri_or_an_image_is_copied_from_this_machine(tmp_path, 
             assets.plan(tmp_path / "project", path, licence="CC0-1.0")
 
 
+def test_a_gltf_that_reads_a_file_from_the_web_says_so(tmp_path):
+    (tmp_path / "m.gltf").write_text(json.dumps({"images": [{"uri": "https://cdn.example/x.png"}]}))
+    with pytest.raises(AssetError, match="reads 'https://cdn.example/x.png' from the web"):
+        assets.plan(tmp_path / "project", str(tmp_path / "m.gltf"), licence="CC0-1.0")
+
+
 def test_a_path_that_is_not_a_file_is_still_a_url(tmp_path):
     assert sources.local("bodyparts3d:heart") is None and sources.local("https://x.org/a.glb") is None
     assert sources.local(str(tmp_path / "nothing.glb")) is None
@@ -248,6 +268,23 @@ def test_a_bare_fma_number_names_a_part_and_a_changed_list_is_said_plainly(bp3d,
     assert assets.plan(bp3d, "bodyparts3d: fma7088 ").file == "research/assets/bodyparts3d_heart.glb"
     monkeypatch.setattr(sources, "_text", lambda url: "id\tlabel\nFMA7088\theart\n")
     with pytest.raises(AssetError, match="is not laid out as expected"):
+        assets.plan(bp3d, "bodyparts3d:heart")
+
+
+def test_a_name_two_bodyparts3d_parts_share_asks_for_the_fma_id(bp3d, monkeypatch):
+    twins = PARTS + "FMA9999\tBP1\theart\n"
+    monkeypatch.setattr(sources, "_text", lambda url: twins if url.endswith("parts_list_e.txt") else ELEMENTS)
+    with pytest.raises(AssetError, match=r"2 parts named 'heart' \(FMA7088, FMA9999\)"):
+        assets.plan(bp3d, "bodyparts3d:heart")
+    assert assets.plan(bp3d, "bodyparts3d:FMA7088").file == "research/assets/bodyparts3d_heart.glb"
+
+
+def test_without_trimesh_bodyparts3d_stops_before_reading_or_asking(bp3d, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "trimesh", None)
+    monkeypatch.setattr(sources, "_text", lambda url: pytest.fail("read the lists"))
+    with pytest.raises(AssetError, match=r"needs trimesh: install manimvox\[trimesh\]"):
         assets.plan(bp3d, "bodyparts3d:heart")
 
 
@@ -369,6 +406,16 @@ def test_a_ranged_read_the_server_refuses_is_not_retried(monkeypatch):
     _, calls = _server(monkeypatch, [ConnectionResetError()] * 4)
     with pytest.raises(AssetError, match="failed after 4 tries: ConnectionResetError"):
         sources._Ranged(sources.BP3D_ZIP).read(10)
+
+
+def test_an_untrusted_certificate_without_a_verify_message_still_gets_the_hint():
+    import ssl
+    import urllib.error
+
+    from manimvox.voice import http
+
+    bare = urllib.error.URLError(ssl.SSLCertVerificationError("certificate is not trusted"))
+    assert "does not trust the server's certificate (certificate is not trusted)" in http.untrusted(bare)
 
 
 def test_https_trusts_the_systems_certificates_not_only_pythons_file():

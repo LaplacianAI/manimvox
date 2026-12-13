@@ -210,6 +210,7 @@ def bodyparts3d(spec: str) -> object:
     import zipfile
 
     a = _assets()
+    _trimesh()  # before the lists are read and the user is asked: without it the part cannot be built
     want = spec.partition(":")[2].strip()
     if not want:
         raise a.AssetError("name a part: bodyparts3d:<FMA id or English name>, such as bodyparts3d:heart")
@@ -218,8 +219,11 @@ def bodyparts3d(spec: str) -> object:
         concepts[line[0]] = line[2]
     key = want.upper().replace(" ", "")
     key = f"FMA{key}" if key.isdigit() else key
-    fma = key if key in concepts else next(
-        (k for k, v in concepts.items() if v.lower() == want.lower()), None)
+    named = [k for k, v in concepts.items() if v.lower() == want.lower()]
+    if key not in concepts and len(named) > 1:
+        raise a.AssetError(f"BodyParts3D has {len(named)} parts named {want!r} ({', '.join(named)}); "
+                           "name one by its FMA id, such as bodyparts3d:" + named[0])
+    fma = key if key in concepts else (named[0] if named else None)
     if fma is None:
         names = {v.lower(): v for v in concepts.values()}
         close = [v for v in concepts.values() if want.lower() in v.lower()][:8] or [
@@ -245,18 +249,23 @@ def bodyparts3d(spec: str) -> object:
                     title=concepts[fma], credit=f"{concepts[fma]}: {BP3D_CREDIT}", site="BodyParts3D", make=make)
 
 
+def _trimesh():
+    try:
+        import trimesh
+    except ImportError:
+        raise _assets().AssetError("BodyParts3D parts are OBJ meshes joined into a .glb, which needs trimesh: "
+                                   "install manimvox[trimesh] (ask the user first)") from None
+    return trimesh
+
+
 def _bp3d_glb(members: list[str], dest: Path) -> None:
     """Read the meshes from the zip, join them and save one .glb. BodyParts3D is in millimetres with Z up; glTF
     is Y up, so the body is turned to stand as glTF expects (the shot scales it whatever its units)."""
     import zipfile
 
-    a = _assets()
-    try:
-        import numpy as np
-        import trimesh
-    except ImportError:
-        raise a.AssetError("BodyParts3D parts are OBJ meshes joined into a .glb, which needs trimesh: "
-                           "install manimvox[trimesh] (ask the user first)") from None
+    import numpy as np
+
+    trimesh = _trimesh()
     meshes = []
     with zipfile.ZipFile(io.BufferedReader(_Ranged(BP3D_ZIP), 1 << 16)) as z:
         for m in members:
@@ -264,7 +273,7 @@ def _bp3d_glb(members: list[str], dest: Path) -> None:
             if len(mesh.faces):
                 meshes.append(mesh)
     if not meshes:
-        raise a.AssetError("the BodyParts3D meshes were empty")
+        raise _assets().AssetError("the BodyParts3D meshes were empty")
     body = trimesh.util.concatenate(meshes)
     body.apply_transform(trimesh.transformations.rotation_matrix(np.radians(-90), (1, 0, 0)))
     body.export(dest, file_type="glb")
@@ -300,6 +309,9 @@ def local(path: str) -> object | None:
             uri = item.get("uri") if isinstance(item, dict) else None
             if not isinstance(uri, str) or uri.startswith("data:"):
                 continue
+            if re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", uri):
+                raise a.AssetError(f"{src.name} reads {uri!r} from the web; download it beside the model and "
+                                   "point the glTF at the local file")
             rel = _safe_part(uri)
             part = (src.parent / rel).resolve()
             if not part.is_relative_to(src.parent):  # a link that leads out of the model's folder

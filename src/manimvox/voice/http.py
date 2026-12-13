@@ -38,7 +38,8 @@ def untrusted(e: BaseException) -> str:
     reason = getattr(e, "reason", e)
     if not isinstance(reason, ssl.SSLCertVerificationError):
         return ""
-    return (f"this computer does not trust the server's certificate ({reason.verify_message}): check the clock, "
+    why = getattr(reason, "verify_message", None) or (reason.args[-1] if reason.args else "unverified")
+    return (f"this computer does not trust the server's certificate ({why}): check the clock, "
             "and whether a proxy or antivirus intercepts HTTPS; its root must be in the system's certificates")
 
 
