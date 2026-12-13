@@ -884,6 +884,47 @@ def check_shot(project: str, name: str) -> ShotCheckResult:
 
 
 @dataclass
+class PresetInfo:
+    name: str
+    description: str
+    own: bool = False  # the project's own, from shots/presets.json
+
+
+@dataclass
+class PresetsResult:
+    materials: list[PresetInfo]
+    lights: list[PresetInfo]
+    moves: list[PresetInfo]  # camera moves: what each one's amount means
+
+
+@_tool
+def list_presets(project: str) -> PresetsResult:
+    """EXPERIMENTAL: the materials (assets.<id>.material), lights (world.light) and camera moves a shot can name,
+    with the project's own materials and lights from shots/presets.json. Presets are optional: with no material a
+    model keeps its own; with no light the HDRI alone lights it. Needs the experimental feature "shots".
+
+    Args:
+        project: The project folder.
+    """
+    from .experimental import require
+    from .shots import presets as ps
+    from .shots.shot import FOLDER, ShotError
+
+    root = _open(project).root
+    require("shots", root)
+    errors: list[str] = []
+    materials, lights = ps.project_presets(root / FOLDER, errors, lambda value, at: value)
+    if errors:
+        raise ShotError("shots/presets.json:\n  " + "\n  ".join(errors))
+
+    return PresetsResult(
+        [PresetInfo(n, ps.DESCRIBE_MATERIALS.get(n) or "the project's own", n not in ps.MATERIALS) for n in materials],
+        [PresetInfo(n, ps.DESCRIBE_LIGHTS.get(n) or "the project's own", n not in ps.LIGHTS) for n in lights],
+        [PresetInfo(n, f"amount: {d}" + (f" (default {dflt:g})" if n != "rack_focus" else ""))
+         for n, (d, dflt, _) in ps.MOVES.items()])
+
+
+@dataclass
 class ShotPreviewResult:
     path: str  # the PNG, in the project's build/shots/<name>/
     seconds_into_shot: float
@@ -1424,8 +1465,8 @@ def export_edit(project: str, name: str, voice: str | None = None, allow_downloa
 TOOLS = (new_project, brief_questions, write_brief, draft, render, check, contact_sheet, voices, prepare_voice,
          list_blocks, add_block, join, index, package, doctor, fetch_asset, list_assets, probe_media, new_edit,
          render_edit, transcribe_media, sync_media, export_edit, experimental, gpu_status, preview_gpu_block,
-         shots_status, check_shot, preview_shot, render_shot)
-# the tool for each command a skill may name; `gpu status` is gpu_status (`gpu preview`, preview_gpu_block), `shots status` is shots_status (`shots check`, check_shot; `shots preview`, preview_shot; `shots render`, render_shot) and `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
+         shots_status, check_shot, preview_shot, render_shot, list_presets)
+# the tool for each command a skill may name; `gpu status` is gpu_status (`gpu preview`, preview_gpu_block), `shots status` is shots_status (`shots check`, check_shot; `shots presets`, list_presets; `shots preview`, preview_shot; `shots render`, render_shot) and `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
 COMMANDS = {"new": "new_project", "brief": "write_brief", "draft": "draft", "render": "render", "check": "check", "sheets": "contact_sheet", "voices": "voices",
             "add": "add_block", "join": "join", "index": "index", "package": "package", "doctor": "doctor",
             "assets": "fetch_asset", "edit": "render_edit", "experimental": "experimental",

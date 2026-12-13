@@ -16,6 +16,23 @@ With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` 
 - As in any video, the last frame is one frame before `end`, so a move that ends at `end` is a frame short of its amount there; `preview --at end` shows where it arrives. A `.gltf` model's `.bin` and texture files must be in the project too. Each model stands where its own file places it: parts exported from one scene line up, models made apart overlap, so put one model in a shot unless its parts were exported together.
 - On its own (`shots preview`, `shots render`) a shot's marks are 2 s apart unless `--time MARK=SECONDS` (repeatable) or `--length SECONDS` says otherwise; in an episode the narration places them.
 
+## Presets
+
+Presets are optional: they name a look so you do not tune numbers. `manimvox shots presets` (`list_presets`) lists them.
+
+- **Material**, per asset: `"assets": {"heart": {"file": "...", "material": "muscle", "color": "#a52a2a"}}`. `skin`, `bone`, `muscle`, `blood`, `metal`, `glass`, `plastic`, `xray`; `color` tints it. Without one, the model keeps the materials in its file.
+- **Light**: `"world": {"light": "clinical"}`. `studio`, `clinical`, `dramatic`, `sunset`, `night`: each picks an HDRI, its strength, the background the camera sees and lamps around the subject. `hdri` and `strength` given beside it win. Without one, the HDRI alone lights the shot.
+- **Camera moves** (in `camera.moves`, between two marks): `orbit`, `push_in`, `pull_out`, `crane`, `dolly` (slide sideways, `amount` in subject radii), `handheld` (a gentle shake, `amount` 0 to 1), and `rack_focus`, which moves the depth of field's focus to another asset (`"focus": "valve"`; needs `camera.dof`, and shows in a final only).
+- **The project's own**: `shots/presets.json` adds materials and lights, each starting from a built-in with `like` and changing a few values. A name may not be a built-in's.
+
+```json
+{"materials": {"enamel": {"like": "bone", "color": "#f4f1e8", "roughness": 0.15, "coat": 0.5}},
+ "lights": {"lab": {"like": "clinical", "background": "#ffffff",
+                    "lamps": [{"kind": "area", "azimuth": -40, "elevation": 45, "power": 800, "kelvin": 6500}]}}}
+```
+
+A material takes `like`, `color`, `emission` (#rrggbb), and `roughness`, `metallic`, `transmission`, `subsurface`, `coat`, `sheen` (0 to 1), `ior`, `emission_strength`. A light takes `like`, `hdri`, `strength`, `background` (#rrggbb, or null for the HDRI) and `lamps`, which replace the built-in's: each `kind` (`area` or `sun`), `azimuth` (0 is where the camera starts, positive to its right), `elevation`, `distance` (subject radii), `power` (watts; a sun's strength), `kelvin`, `size` (subject radii; a sun's angle in degrees). Your own models are any glTF in the project, made however you like.
+
 ## In an episode
 
 ```python

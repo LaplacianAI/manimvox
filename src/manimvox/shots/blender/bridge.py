@@ -15,7 +15,10 @@
 
 `models` maps an asset id to a glTF file relative to `root`; they are framed together. `track` holds, for every
 frame of the shot (from 1), the camera's [azimuth in degrees, distance as a multiple of the distance that frames
-the models whole, elevation in degrees]. Only the frames listed in `frames` are rendered, each to a temporary name
+the models whole, elevation in degrees, slide to its right in model radii]. `materials` maps an asset id to the
+Principled BSDF inputs that replace its materials (or {"kind": "xray", ...}); `background` is what the camera sees
+behind the models (linear RGB, or null for the HDRI); `lamps` are lamps aimed at the models; `focus_track` holds,
+for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. Only the frames listed in `frames` are rendered, each to a temporary name
 and then moved into place, so a frame in `out` is always whole.
 
 Each event is printed on its own line as `MANIMVOX {json}`, so the caller reads progress and timings from stdout
@@ -102,7 +105,7 @@ def hdri_file(name, root):
     return str(path)
 
 
-def world_hdri(path, strength, rotation):
+def world_hdri(path, strength, rotation, background=None):
     world = bpy.data.worlds.new("manimvox")
     bpy.context.scene.world = world
     world.use_nodes = True
@@ -119,7 +122,77 @@ def world_hdri(path, strength, rotation):
     links.new(coord.outputs["Generated"], mapping.inputs["Vector"])
     links.new(mapping.outputs["Vector"], env.inputs["Vector"])
     links.new(env.outputs["Color"], bg.inputs["Color"])
-    links.new(bg.outputs["Background"], out.inputs["Surface"])
+    if background is None:
+        links.new(bg.outputs["Background"], out.inputs["Surface"])
+        return
+    # the HDRI still lights the scene; only the camera sees the plain background behind the models
+    plain = nodes.new("ShaderNodeBackground")
+    plain.inputs["Color"].default_value = (*background, 1)
+    path_ = nodes.new("ShaderNodeLightPath")
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(path_.outputs["Is Camera Ray"], mix.inputs["Fac"])
+    links.new(bg.outputs["Background"], mix.inputs[1])
+    links.new(plain.outputs["Background"], mix.inputs[2])
+    links.new(mix.outputs["Shader"], out.inputs["Surface"])
+
+
+def lamps(center, radius, specs):
+    """Lamps aimed at the middle of the models: azimuth 0 is where the camera starts, positive to its right."""
+    aim = bpy.data.objects.new("lamp_aim", None)
+    bpy.context.scene.collection.objects.link(aim)
+    aim.location = center
+    for i, spec in enumerate(specs):
+        a, e = math.radians(spec["azimuth"]), math.radians(spec["elevation"])
+        d = spec["distance"] * radius
+        light = bpy.data.lights.new(f"lamp{i}", "AREA" if spec["kind"] == "area" else "SUN")
+        light.color = spec["color"]
+        light.energy = spec["power"]
+        if spec["kind"] == "area":
+            light.size = spec["size"] * radius
+        else:
+            light.angle = math.radians(spec["size"])
+        lamp = bpy.data.objects.new(f"lamp{i}", light)
+        bpy.context.scene.collection.objects.link(lamp)
+        lamp.location = center + Vector((d * math.sin(a) * math.cos(e), -d * math.cos(a) * math.cos(e),
+                                         d * math.sin(e)))
+        track = lamp.constraints.new("TRACK_TO")
+        track.target, track.track_axis, track.up_axis = aim, "TRACK_NEGATIVE_Z", "UP_Y"
+
+
+def materials(parts, specs):
+    """Replace each named asset's materials with the one given."""
+    for aid, spec in specs.items():
+        mat = bpy.data.materials.new(f"preset_{aid}")
+        mat.use_nodes = True
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        if spec.get("kind") == "xray":
+            nodes.clear()
+            out = nodes.new("ShaderNodeOutputMaterial")
+            facing = nodes.new("ShaderNodeLayerWeight")
+            facing.inputs["Blend"].default_value = 0.35
+            glow = nodes.new("ShaderNodeEmission")
+            glow.inputs["Color"].default_value = (*spec["Color"], 1)
+            glow.inputs["Strength"].default_value = spec["Strength"]
+            clear = nodes.new("ShaderNodeBsdfTransparent")
+            mix = nodes.new("ShaderNodeMixShader")
+            links.new(facing.outputs["Facing"], mix.inputs["Fac"])  # see-through face on, glowing at the edges
+            links.new(clear.outputs["BSDF"], mix.inputs[1])
+            links.new(glow.outputs["Emission"], mix.inputs[2])
+            links.new(mix.outputs["Shader"], out.inputs["Surface"])
+            if hasattr(mat, "surface_render_method"):  # EEVEE: blended, so what is behind shows through
+                mat.surface_render_method = "BLENDED"
+            elif hasattr(mat, "blend_method"):
+                mat.blend_method = "BLEND"
+        else:
+            bsdf = nodes["Principled BSDF"]
+            for name, value in spec.items():
+                if name in bsdf.inputs:  # an input this Blender lacks is left at its default
+                    socket = bsdf.inputs[name]
+                    socket.default_value = (*value, 1) if isinstance(value, list) and len(socket.default_value) == 4 \
+                        else value
+        for obj in parts[aid]:
+            obj.data.materials.clear()
+            obj.data.materials.append(mat)
 
 
 def ground(z, radius):
@@ -151,26 +224,32 @@ def camera(center, radius, parts, job):
     fov = 2 * math.atan(cam.data.sensor_width / (2 * cam.data.lens) * min(w, h) / max(w, h))
     whole = radius / math.sin(fov / 2) * 1.1  # the whole bounding sphere inside the view, at any lens
     track = job["track"]
-    near = min(d for _, d, _ in track) * whole
-    far = max(d for _, d, _ in track) * whole
+    near = min(d for _, d, _, _ in track) * whole
+    far = max(d for _, d, _, _ in track) * whole
     # clipping follows the models' size and the camera's nearest and farthest points, so nothing is cut away
     cam.data.clip_start = max(1e-4, max(near - radius, near * 0.05) / 100)
     cam.data.clip_end = (far + radius) * 50
     aim = cam.constraints.new("TRACK_TO")
     aim.target, aim.track_axis, aim.up_axis = pivot, "TRACK_NEGATIVE_Z", "UP_Y"
     bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"  # the track is already eased
-    for n, (azimuth, distance, elevation) in enumerate(track, start=1):
-        d, e = distance * whole, math.radians(elevation)
-        pivot.rotation_euler = (0, 0, math.radians(azimuth))
+    for n, (azimuth, distance, elevation, slide) in enumerate(track, start=1):
+        d, e, a = distance * whole, math.radians(elevation), math.radians(azimuth)
+        pivot.rotation_euler = (0, 0, a)
         pivot.keyframe_insert("rotation_euler", frame=n)
+        # a slide moves the camera and its aim together, along the camera's right
+        pivot.location = center + Vector((math.cos(a), math.sin(a), 0)) * slide * radius
+        pivot.keyframe_insert("location", frame=n)
         cam.location = (0, -d * math.cos(e), d * math.sin(e))
         cam.keyframe_insert("location", frame=n)
     dof = job.get("dof")
     if dof:
         target = bpy.data.objects.new("focus", None)
         bpy.context.scene.collection.objects.link(target)
-        lo, hi = bounds(parts[dof["focus"]])
-        target.location = (lo + hi) / 2
+        middles = {aid: sum(bounds(ms), Vector()) / 2 for aid, ms in parts.items()}
+        target.location = middles[dof["focus"]]
+        for n, (a, b, k) in enumerate(job.get("focus_track") or [], start=1):  # a rack focus moves it
+            target.location = middles[a].lerp(middles[b], k)
+            target.keyframe_insert("location", frame=n)
         cam.data.dof.use_dof = True
         cam.data.dof.focus_object = target
         cam.data.dof.aperture_fstop = dof["fstop"]
@@ -235,7 +314,10 @@ def main():
     job = job_from_argv()
     clear_scene()
     center, radius, floor, parts = import_models(job["models"], job["root"])
-    world_hdri(hdri_file(job["hdri"], job["root"]), job.get("hdri_strength", 1.0), job.get("hdri_rotation", 0))
+    world_hdri(hdri_file(job["hdri"], job["root"]), job.get("hdri_strength", 1.0), job.get("hdri_rotation", 0),
+               job.get("background"))
+    materials(parts, job.get("materials") or {})
+    lamps(center, radius, job.get("lamps") or [])
     if job.get("ground", True):
         ground(floor, radius)
     camera(center, radius, parts, job)

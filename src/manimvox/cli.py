@@ -297,6 +297,15 @@ def _cmd_shots(args) -> int:
                 print(f"  {'':<8}     {eng.description}; licence {eng.licence}")
             print("* is the engine this project uses (series.json shots.engine, default blender)")
             return 0 if ready else 1
+        if args.shots_command == "presets":
+            from .tools import list_presets
+
+            r = list_presets(str(root))
+            for title, items in (("materials", r.materials), ("lights", r.lights), ("camera moves", r.moves)):
+                print(f"{title}:")
+                for item in items:
+                    print(f"  {item.name:<12} {item.description}" + ("  (this project's own)" if item.own else ""))
+            return 0
         if args.shots_command == "check":
             shot, warnings = check_shot(root, args.name)
             moves = ", ".join(f"{m.kind} {m.start}->{m.end}" for m in shot.moves) or "none"
@@ -680,6 +689,9 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_subparsers(dest="shots_command", required=True)
     st = g.add_parser("status", help="the render engines, whether each works here, and which this project uses")
     st.set_defaults(func=_cmd_shots)
+    pr = g.add_parser("presets", help="the materials, lights and camera moves a shot can name, the project's own "
+                                     "(shots/presets.json) included")
+    pr.set_defaults(func=_cmd_shots)
     ck = g.add_parser("check", help="check shots/NAME.json: the schema, its files and their licence records")
     ck.add_argument("name", help="the shot: shots/<name>.json")
     ck.set_defaults(func=_cmd_shots)
