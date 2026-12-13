@@ -1,0 +1,240 @@
+"""Render engines for shots (issue #91 section 4.1), looked up by name like voice engines.
+
+An engine turns a shot, its timing and a quality into a Job (`compile`), then draws the job's frames (`run`).
+`blender` renders with Blender as a separate program; `fake` draws flat colours, so the whole pipeline runs in
+tests without Blender. Where a job runs (this machine, a render farm, a cloud GPU) is a later, separate choice
+(phase 4); today it is this machine."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from .shot import BUILTIN_HDRIS, Shot, Timing, view
+
+
+class UnknownEngine(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Quality:
+    name: str
+    size: tuple[int, int]
+    fps: int
+
+
+# preview: one frame to look at; draft: quick, like `manimvox draft` (480p, 10 fps); final: 1080p30, like a render
+QUALITIES = {
+    "preview": Quality("preview", (960, 540), 30),
+    "draft": Quality("draft", (854, 480), 10),
+    "final": Quality("final", (1920, 1080), 30),
+}
+
+
+@dataclass(frozen=True)
+class EngineStatus:
+    ready: bool
+    detail: str  # where it was found and its version, or why it cannot render
+
+
+@dataclass
+class Job:
+    """What an engine draws: `input` is plain JSON with every path relative to the project, so the same job can run
+    elsewhere; `files` are the project files it reads."""
+    engine: str
+    quality: Quality
+    times: list[float]  # seconds into the shot, one per frame: frame n (from 1) is times[n - 1]
+    input: dict
+    files: list[Path]
+
+    @property
+    def frames(self) -> int:
+        return len(self.times)
+
+
+def frame_name(n: int) -> str:
+    return f"{n:05d}.png"
+
+
+def write_atomic(path: Path, write: Callable[[Path], None]) -> None:
+    """Write a frame by its own temporary name, then put it in place: a frame that exists is always whole, so an
+    interrupted render goes on from the frames already there."""
+    part = path.with_name(f".{path.stem}.part{path.suffix}")
+    write(part)
+    os.replace(part, path)
+
+
+class RenderEngine:
+    name = ""
+    licence = ""  # of the program that renders, shown by `shots status`
+    description = ""
+
+    def status(self) -> EngineStatus:
+        raise NotImplementedError
+
+    def fingerprint(self) -> str:
+        """What else the picture depends on (the engine's version, its bridge): part of a render's cache key."""
+        raise NotImplementedError
+
+    def check(self, shot: Shot) -> list[str]:
+        """What in `shot` this engine cannot draw; empty when it can draw all of it."""
+        return []
+
+    def compile(self, shot: Shot, when: Timing, quality: Quality, times: list[float], root: Path) -> Job:
+        raise NotImplementedError
+
+    def run(self, job: Job, root: Path, out: Path, frames: list[int],
+            progress: Callable[[str], None] = lambda _: None) -> str:
+        """Draw `frames` (numbered from 1) of `job` into `out` as frame_name(n), each written whole; returns what
+        drew them (the device)."""
+        raise NotImplementedError
+
+
+def _track(shot: Shot, when: Timing, times: list[float]) -> list[list[float]]:
+    return [[v.azimuth, v.distance, v.elevation] for v in (view(shot, when, t) for t in times)]
+
+
+class FakeEngine(RenderEngine):
+    """Flat colours: the background from the shot, a bar that moves with the camera. For tests and for trying the
+    pipeline without Blender; it never says anything true about the picture."""
+    name = "fake"
+    licence = "MIT (part of manimvox)"
+    description = "flat colours for tests, no 3D"
+
+    def status(self) -> EngineStatus:
+        return EngineStatus(True, "built in")
+
+    def fingerprint(self) -> str:
+        return "fake 1"
+
+    def compile(self, shot, when, quality, times, root) -> Job:
+        return Job(self.name, quality, list(times), {"shot": shot.data(root), "size": list(quality.size),
+                                                     "track": _track(shot, when, times)}, shot.depends())
+
+    def run(self, job, root, out, frames, progress=lambda _: None) -> str:
+        from PIL import Image, ImageDraw
+
+        w, h = job.input["size"]
+        base = hashlib.sha256(json.dumps(job.input["shot"], sort_keys=True).encode()).digest()
+        out.mkdir(parents=True, exist_ok=True)
+        for n in frames:
+            az, dist, elev = job.input["track"][n - 1]
+            img = Image.new("RGB", (w, h), tuple(base[:3]))
+            x = int((az % 360) / 360 * w)
+            bar = max(2, int(w / 8 / dist))
+            ImageDraw.Draw(img).rectangle([x, int(h * (0.5 - elev / 200)), x + bar, h - 1], fill=(240, 240, 240))
+            write_atomic(out / frame_name(n), lambda p, img=img: img.save(p, format="PNG"))
+            progress(f"frame {n}")
+        return "fake"
+
+
+# Blender's settings for each quality: EEVEE for looking and drafting, Cycles for the final
+BLENDER = {
+    "preview": {"engine": "eevee", "samples": 32},
+    "draft": {"engine": "eevee", "samples": 16},
+    "final": {"engine": "cycles", "samples": 128, "motion_blur": True},
+}
+
+
+class BlenderEngine(RenderEngine):
+    name = "blender"
+    licence = "GPL-3.0-or-later (Blender; the pictures it renders are yours)"
+    description = "Blender: EEVEE for previews and drafts, Cycles for finals"
+
+    FRESH = 60.0  # seconds a lookup of Blender is reused: one per preview or render, yet an upgrade is seen
+
+    def __init__(self) -> None:
+        self._found: tuple[float, str, Path, str] | None = None  # when, MANIMVOX_BLENDER then, path, version
+
+    def _lookup(self) -> tuple[Path, str]:
+        """Blender's path and version (starting it to ask), reused for FRESH seconds while MANIMVOX_BLENDER is
+        unchanged. Raises BlenderError."""
+        from .blender_app import ENV, require_blender
+
+        env = os.environ.get(ENV, "")
+        if self._found and time.monotonic() - self._found[0] < self.FRESH and self._found[1] == env:
+            return self._found[2], self._found[3]
+        path, version = require_blender()
+        self._found = (time.monotonic(), env, path, ".".join(map(str, version)))
+        return path, self._found[3]
+
+    def status(self) -> EngineStatus:
+        from .blender_app import BlenderError
+
+        try:
+            path, version = self._lookup()
+        except BlenderError as e:
+            return EngineStatus(False, str(e))
+        return EngineStatus(True, f"Blender {version} at {path}")
+
+    def _app(self) -> Path:
+        return self._lookup()[0]
+
+    def fingerprint(self) -> str:
+        from .blender_app import BRIDGE
+
+        return f"blender {self._lookup()[1]} bridge {hashlib.sha256(BRIDGE.read_bytes()).hexdigest()[:16]}"
+
+    def compile(self, shot, when, quality, times, root) -> Job:
+        rel = lambda p: Path(p).relative_to(root).as_posix()
+        settings = BLENDER[quality.name]
+        dof = shot.focus is not None and quality.name == "final"
+        data = {
+            "models": {aid: rel(p) for aid, p in sorted(shot.assets.items())},
+            "hdri": shot.hdri if shot.hdri in BUILTIN_HDRIS else rel(shot.hdri),
+            "hdri_strength": shot.strength, "hdri_rotation": shot.rotation, "ground": shot.ground,
+            "lens": shot.lens, "dof": {"focus": shot.focus, "fstop": shot.fstop} if dof else None,
+            "track": _track(shot, when, times),
+            "engine": settings["engine"], "samples": settings["samples"],
+            "motion_blur": settings.get("motion_blur", False) and len(times) > 1,
+            "size": list(quality.size), "fps": quality.fps, "seed": 0,
+        }
+        return Job(self.name, quality, list(times), data, shot.depends())
+
+    def run(self, job, root, out, frames, progress=lambda _: None) -> str:
+        from .blender_app import run_job
+
+        blender = self._app()
+        device = ""
+
+        def on_event(e: dict) -> None:
+            nonlocal device
+            if e.get("event") in ("ready", "device"):
+                device = e.get("device", device)
+            if e.get("event") == "frame":
+                progress(f"frame {e['n']} in {e['ms'] / 1000:.1f} s")
+
+        out.mkdir(parents=True, exist_ok=True)
+        run_job({**job.input, "root": str(root), "out": str(out), "frames": list(frames)}, out / ".job", blender,
+                on_event)
+        return device
+
+
+_FACTORIES: dict[str, Callable[[], RenderEngine]] = {}
+_LIVE: dict[str, RenderEngine] = {}
+
+
+def register(name: str, factory: Callable[[], RenderEngine]) -> None:
+    _FACTORIES[name] = factory
+    _LIVE.pop(name, None)
+
+
+def engine_names() -> list[str]:
+    return sorted(_FACTORIES)
+
+
+def get_engine(name: str) -> RenderEngine:
+    if name not in _FACTORIES:
+        raise UnknownEngine(f"unknown render engine {name!r} (known: {', '.join(engine_names())})")
+    if name not in _LIVE:
+        _LIVE[name] = _FACTORIES[name]()
+    return _LIVE[name]
+
+
+register("blender", BlenderEngine)
+register("fake", FakeEngine)

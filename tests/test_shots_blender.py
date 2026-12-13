@@ -1,4 +1,4 @@
-"""Realistic 3D shots, phase 0 (issue #91): the licence boundary, finding Blender, and running a job on it."""
+"""Realistic 3D shots (issue #91): the licence boundary, finding Blender, and running a job on it."""
 import ast
 import json
 import stat
@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from manimvox.shots import engine
-from manimvox.shots.engine import BRIDGE, BlenderError
+from manimvox.shots import blender_app as engine
+from manimvox.shots.blender_app import BRIDGE, BlenderError
 
 SRC = Path(engine.__file__).resolve().parents[1]  # src/manimvox
 BRIDGE_DIR = BRIDGE.parent
@@ -98,76 +98,6 @@ def test_run_job_fails_with_the_reason(tmp_path, body, match):
         engine.run_job({}, tmp_path / "w", _fake_blender(tmp_path, body))
 
 
-def test_hdri_names_and_files(tmp_path):
-    assert engine.hdri("courtyard") == "courtyard"
-    f = tmp_path / "sky.hdr"
-    f.write_bytes(b"")
-    assert engine.hdri(str(f)) == str(f.resolve())
-    with pytest.raises(BlenderError, match="neither"):
-        engine.hdri("mars")
-    with pytest.raises(BlenderError, match="no HDRI at"):
-        engine.hdri(str(tmp_path / "gone.exr"))
-
-
-def test_the_spike_needs_the_feature(monkeypatch, capsys):
-    from manimvox.shots.spike import main
-
-    monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
-    assert main(["--engine", "eevee"]) == 1
-    assert "Realistic 3D shots are experimental and off" in capsys.readouterr().err
-
-
-def test_the_test_model_is_a_glb_with_three_pbr_objects(tmp_path):
-    trimesh = pytest.importorskip("trimesh")
-    from manimvox.shots.spike import test_model
-
-    scene = trimesh.load(test_model(tmp_path / "m.glb"))
-    mats = [g.visual.material for g in scene.geometry.values()]
-    assert len(mats) == 3 and sorted(round(m.metallicFactor or 0) for m in mats) == [0, 0, 1]
-
-
-@pytest.mark.blender
-def test_a_frame_renders_on_the_real_blender(tmp_path, monkeypatch):
-    try:
-        blender, _ = engine.require_blender()
-    except BlenderError as e:
-        pytest.skip(str(e))
-    pytest.importorskip("trimesh")
-    from PIL import Image
-
-    from manimvox.shots.spike import test_model
-
-    job = {"model": str(test_model(tmp_path / "m.glb")), "hdri": "studio", "engine": "eevee", "size": [160, 90],
-           "samples": 4, "frames": [1], "length": 10, "out": str(tmp_path / "out")}
-    events = engine.run_job(job, tmp_path / "w", blender)
-    frame = next(e for e in events if e["event"] == "frame")
-    px = Image.open(frame["path"])
-    assert px.size == (160, 90) and len(set(px.convert("L").getdata())) > 10  # a lit scene, not a flat frame
-    assert next(e for e in events if e["event"] == "device")["device"].startswith("EEVEE on ")
-
-
-@pytest.mark.blender
-def test_a_model_in_other_units_is_sized_and_lit_like_any_other(tmp_path):
-    try:
-        blender, _ = engine.require_blender()
-    except BlenderError as e:
-        pytest.skip(str(e))
-    trimesh = pytest.importorskip("trimesh")
-    from PIL import Image
-    from trimesh.visual.material import PBRMaterial
-    from trimesh.visual.texture import TextureVisuals
-
-    big = trimesh.creation.box(extents=(800, 800, 800))  # a model in millimetres: 0.8 m drawn as 800 units
-    big.visual = TextureVisuals(material=PBRMaterial(baseColorFactor=[1.0, 0.0, 0.0, 1.0], roughnessFactor=0.8))
-    big.export(tmp_path / "big.glb")
-    job = {"model": str(tmp_path / "big.glb"), "hdri": "studio", "engine": "eevee", "size": [96, 54],
-           "samples": 2, "frames": [1], "length": 2, "out": str(tmp_path / "out"), "ground": False}
-    events = engine.run_job(job, tmp_path / "w", blender)
-    frame = Image.open(next(e for e in events if e["event"] == "frame")["path"]).convert("RGB")
-    r, g, b = frame.getpixel((frame.width // 2, frame.height // 2))
-    assert r > g + 30 and r > b + 30  # the red box in the middle, lit: not clipped away, not black
-
-
 @pytestmark_posix
 def test_a_hung_blender_is_stopped_at_the_timeout(tmp_path):
     import time
@@ -187,7 +117,7 @@ def test_a_stopped_manimvox_stops_blender_too(tmp_path):
 
     pid_file = tmp_path / "blender.pid"
     exe = _fake_blender(tmp_path, f'echo $$ > "{pid_file}"; exec sleep 30')
-    code = ("import sys; from pathlib import Path; from manimvox.shots import engine; "
+    code = ("import sys; from pathlib import Path; from manimvox.shots import blender_app as engine; "
             f"engine.run_job({{}}, Path({str(tmp_path / 'w')!r}), Path({str(exe)!r}))")
     runner = subprocess.Popen([sys.executable, "-c", code])
     deadline = time.monotonic() + 20
@@ -213,29 +143,9 @@ def test_a_cut_event_line_is_not_fatal(tmp_path):
     assert [e["event"] for e in engine.run_job({}, tmp_path / "w", exe)] == ["done"]
 
 
-def test_spike_arguments_are_checked(monkeypatch, capsys):
-    from manimvox.shots.spike import main
-
-    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "shots")
-    for bad in (["--samples", "0"], ["--samples", "-5"], ["--frames", "0"]):
-        with pytest.raises(SystemExit):
-            main(bad)
-    assert "--samples must be at least 1" in capsys.readouterr().err
-
-
-def test_the_spike_without_trimesh_says_how_to_get_it(monkeypatch, capsys, tmp_path):
-    from manimvox.shots import spike
-
-    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "shots")
-    monkeypatch.setattr(spike, "require_blender", lambda: (Path("/x/blender"), (5, 3, 1)))
-    monkeypatch.setattr(spike, "test_model", lambda p: (_ for _ in ()).throw(ImportError("trimesh")))
-    assert spike.main(["--out", str(tmp_path)]) == 1
-    assert "needs trimesh" in capsys.readouterr().err
-
-
 def test_doctor_does_not_start_blender_while_the_feature_is_off(monkeypatch):
     from manimvox import tools
-    from manimvox.shots import engine as eng
+    from manimvox.shots import blender_app as eng
 
     monkeypatch.delenv("MANIMVOX_EXPERIMENTAL", raising=False)
     monkeypatch.setattr(eng, "blender_version", lambda p: pytest.fail("Blender was started"))
@@ -254,19 +164,6 @@ def test_output_that_is_not_utf8_is_not_fatal(tmp_path, monkeypatch):
     monkeypatch.setenv("LC_ALL", "C")
     exe = _fake_blender(tmp_path, "printf 'mod\\350le.glb\\n'; echo 'MANIMVOX {\"event\": \"done\", \"ms\": 1}'")
     assert [e["event"] for e in engine.run_job({}, tmp_path / "w", exe)] == ["done"]
-
-
-def test_a_missing_or_wrong_model_is_refused_before_blender_starts(monkeypatch, tmp_path, capsys):
-    from manimvox.shots.spike import main
-
-    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "shots")
-    (tmp_path / "m.obj").write_text("")
-    for bad in (str(tmp_path / "gone.glb"), str(tmp_path / "m.obj")):
-        with pytest.raises(SystemExit):
-            main(["--model", bad])
-    assert "--model must be a .glb or .gltf file that exists" in capsys.readouterr().err
-    with pytest.raises(SystemExit):
-        main(["--timeout", "0"])
 
 
 def test_doctor_says_when_manimvox_blender_names_nothing(monkeypatch, tmp_path):

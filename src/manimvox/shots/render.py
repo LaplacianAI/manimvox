@@ -1,0 +1,204 @@
+"""Render a shot (issue #91 section 5; experimental, feature "shots"): one preview frame, or every frame of a draft
+or final, cached and resumed.
+
+Frames go in build/shots/<name>/<quality>-<key>/, numbered from 00001.png. The key is a hash of everything the
+picture depends on: the engine's job (the shot, its timing, the quality's settings), the bytes of every file it
+reads, and the engine's own version. An unchanged shot is never rendered again, and an interrupted render goes on
+from the frames already there: each frame is written whole or not at all. A new key replaces the shot's older
+frames of that quality, so only the latest are kept."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from .engines import QUALITIES, Job, frame_name, get_engine
+from .shot import Shot, Timing, load_shot, timing
+
+OUT = Path("build") / "shots"
+DEFAULT_ENGINE = "blender"
+
+
+class ShotsError(ValueError):
+    """A shot cannot be rendered here: the message says why and what to do."""
+
+
+@dataclass(frozen=True)
+class Rendered:
+    path: Path  # the frames' folder, or the preview's PNG
+    engine: str
+    quality: str
+    frames: int  # in the shot (1 for a preview)
+    drawn: int  # rendered by this call; the rest were already there
+    seconds: float  # this call's rendering time
+    device: str  # what drew them, as the engine names it ("" when nothing was drawn)
+    timing: Timing
+
+
+def settings(root: Path) -> dict:
+    """series.json's "shots" object, or {} when it has none."""
+    try:
+        data = json.loads((Path(root) / "series.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    value = data.get("shots", {}) if isinstance(data, dict) else {}
+    if not isinstance(value, dict):
+        raise ShotsError(f"series.json: 'shots' must be an object such as {{\"engine\": \"blender\"}}, got {value!r}")
+    return value
+
+
+def engine_name(root: Path, override: str | None = None) -> str:
+    """The engine to render with: `override`, else series.json's shots.engine, else blender. Raises ShotsError
+    when it is not a known engine."""
+    from .engines import engine_names
+
+    name = override or settings(root).get("engine", DEFAULT_ENGINE)
+    if not isinstance(name, str) or name not in engine_names():
+        where = "" if override else "series.json shots.engine: "
+        raise ShotsError(f"{where}unknown render engine {name!r} (known: {', '.join(engine_names())})")
+    return name
+
+
+def parse_times(items: list[str] | None) -> dict[str, float]:
+    """MARK=SECONDS strings, such as open=1.5, as each mark's time."""
+    times = {}
+    for item in items or ():
+        mark, eq, text = item.partition("=")
+        try:
+            if not eq:
+                raise ValueError
+            times[mark.strip()] = float(text)
+        except ValueError:
+            raise ShotsError(f"a mark's time is MARK=SECONDS, such as open=1.5, got {item!r}") from None
+    return times
+
+
+def file_digest(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(1 << 20):
+            h.update(block)
+    return h.hexdigest()
+
+
+def cache_key(job: Job, root: Path, fingerprint: str) -> str:
+    files = {Path(p).relative_to(root).as_posix(): file_digest(p) for p in job.files}
+    blob = json.dumps({"engine": job.engine, "version": fingerprint, "quality": job.quality.name,
+                       "times": job.times, "input": job.input, "files": files}, sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def frame_times(when: Timing, fps: int) -> list[float]:
+    """The time of every frame: one each 1/fps s from 0, as many as fit in the shot's length (at least one). As in
+    any video, the last frame is 1/fps before `end`: a move that ends at `end` is held there by the next shot or
+    picture, and `preview --at end` shows where it arrives."""
+    n = max(1, round(when.length * fps))
+    return [round(i / fps, 6) for i in range(n)]
+
+
+def _prepare(root: Path, name: str, engine: str | None, times: dict[str, float] | None, length: float | None):
+    from ..experimental import require
+
+    require("shots", root)
+    shot = load_shot(root, name)
+    eng = get_engine(engine_name(root, engine))
+    missing = eng.check(shot)
+    if missing:
+        raise ShotsError(f"the {eng.name} engine cannot draw shot {name}: {'; '.join(missing)}")
+    status = eng.status()
+    if not status.ready:
+        raise ShotsError(status.detail)
+    return shot, eng, timing(shot, times, length)
+
+
+def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | None = None,
+                times: dict[str, float] | None = None, length: float | None = None,
+                note: Callable[[str], None] = lambda _: None) -> Rendered:
+    """Every frame of shot `name` at `quality` ("draft" or "final"), rendering only those not already there."""
+    if quality not in ("draft", "final"):
+        raise ShotsError(f"a shot renders as draft or final, got {quality!r} (for one frame, preview it)")
+    root = Path(root).resolve()
+    shot, eng, when = _prepare(root, name, engine, times, length)
+    q = QUALITIES[quality]
+    job = eng.compile(shot, when, q, frame_times(when, q.fps), root)
+    key = cache_key(job, root, eng.fingerprint())
+    folder = root / OUT / name / f"{quality}-{key}"
+    folder.mkdir(parents=True, exist_ok=True)
+    for part in folder.glob(".*.part.png"):  # cut short by an earlier run
+        part.unlink(missing_ok=True)
+    todo = [n for n in range(1, job.frames + 1) if not (folder / frame_name(n)).is_file()]
+    if todo and len(todo) < job.frames:
+        note(f"shots: {job.frames - len(todo)} of {job.frames} frames already rendered, going on from there")
+    device, t0 = "", time.perf_counter()
+    if todo:
+        note(f"shots: rendering {len(todo)} {quality} frames of {name} with {eng.name}")
+        device = eng.run(job, root, folder, todo, note)
+    for old in (root / OUT / name).glob(f"{quality}-*"):  # an older picture of this shot at this quality, kept
+        if old != folder and old.is_dir():                  # until this one is whole
+            shutil.rmtree(old, ignore_errors=True)
+    return Rendered(folder, eng.name, quality, job.frames, len(todo), time.perf_counter() - t0, device, when)
+
+
+def preview_shot(root: Path, name: str, at: str | float = "start", *, engine: str | None = None,
+                 times: dict[str, float] | None = None, length: float | None = None, out: Path | None = None,
+                 note: Callable[[str], None] = lambda _: None) -> Rendered:
+    """One frame of shot `name` at a mark or a time in seconds, at preview quality: the look, check, fix loop."""
+    root = Path(root).resolve()
+    shot, eng, when = _prepare(root, name, engine, times, length)
+    t = when.at(at)
+    q = QUALITIES["preview"]
+    job = eng.compile(shot, when, q, [t], root)
+    key = cache_key(job, root, eng.fingerprint())
+    cached = root / OUT / name / f"preview-{key}.png"
+    device, t0, drawn = "", time.perf_counter(), 0
+    if cached.is_file():
+        os.utime(cached)  # used again: newest, so pruning keeps it
+    else:
+        work = root / OUT / name / f".preview-{key}"
+        for old in (root / OUT / name).glob(".preview-*"):  # left by an interrupted preview
+            shutil.rmtree(old, ignore_errors=True)
+        device = eng.run(job, root, work, [1], note)
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        (work / frame_name(1)).replace(cached)
+        shutil.rmtree(work, ignore_errors=True)
+        drawn = 1
+        _prune_previews(cached)
+    path = cached
+    if out is not None:
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(cached, out)
+        path = out
+    return Rendered(path, eng.name, "preview", 1, drawn, time.perf_counter() - t0, device, when)
+
+
+KEEP_PREVIEWS = 20  # a shot's newest previews kept, so a look-and-fix loop does not fill the disk
+
+
+def _prune_previews(newest: Path) -> None:
+    """Keep `newest` and the shot's other most recent previews, KEEP_PREVIEWS in all."""
+    others = [p for p in newest.parent.glob("preview-*.png") if p != newest]
+    others.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in others[KEEP_PREVIEWS - 1:]:
+        old.unlink(missing_ok=True)
+
+
+def check_shot(root: Path, name: str) -> tuple[Shot, list[str]]:
+    """The shot, if it is valid (else ShotError), and warnings: assets with no source or licence on record."""
+    from ..assets import AssetError, load
+
+    root = Path(root).resolve()
+    shot = load_shot(root, name)
+    try:
+        recorded = {a.get("file") for a in load(root)}
+    except AssetError as e:
+        return shot, [str(e)]
+    warnings = [f"{p.relative_to(root).as_posix()} has no source or licence in research/assets.json; record it "
+                "(manimvox assets add) and credit it in FACTS.md before the video is shared"
+                for p in shot.files() if p.relative_to(root).as_posix() not in recorded]
+    return shot, warnings
