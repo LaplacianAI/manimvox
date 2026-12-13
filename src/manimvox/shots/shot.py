@@ -21,7 +21,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote
 
 VERSION = 1
@@ -157,7 +157,7 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
         if not isinstance(text, str) or not text.strip():
             errors.append(f"{at} must be a file path relative to the project, got {text!r}")
             return None
-        if Path(text).is_absolute():
+        if PurePosixPath(text).anchor or PureWindowsPath(text).anchor:  # /x, C:\x, \\server: rooted on any system
             errors.append(f"{at}: {text!r} must be relative to the project folder")
             return None
         path = (root / text).resolve()

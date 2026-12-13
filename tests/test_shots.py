@@ -45,6 +45,8 @@ def test_a_shot_reads_with_its_defaults(tmp_path):
     ({"assets": MODEL, "keys": []}, "'keys' not in shot version 1"),
     ({"assets": {"thing": {"file": "../outside.glb"}}}, "outside the project"),
     ({"assets": {"thing": {"file": "/etc/passwd.glb"}}}, "relative to the project"),
+    ({"assets": {"thing": {"file": "C:\\models\\m.glb"}}}, "relative to the project"),
+    ({"assets": {"thing": {"file": "\\\\server\\share\\m.glb"}}}, "relative to the project"),
     ({"assets": {"thing": {"file": "research/assets/gone.glb"}}}, "does not exist"),
     ({"assets": {"thing": {"file": "series.json"}}}, "must be a .glb or .gltf file"),
     ({"assets": {"Thing!": {"file": "research/assets/m.glb"}}}, "not an asset id"),
