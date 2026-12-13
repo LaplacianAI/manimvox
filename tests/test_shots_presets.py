@@ -77,14 +77,37 @@ def test_a_project_adds_its_own_materials_and_lights(tmp_path):
     ({"materials": {"wood": {"roughness": 3}}}, "wood.roughness must be a number from 0 to 1"),
     ({"materials": {"wood": {"grain": 1}}}, "'grain' not known"),
     ({"materials": {"ghost": {"like": "xray", "roughness": 0.5}}}, "an xray material takes only color"),
+    ({"materials": {"ghost": {"like": "xray", "emission": "#ff0000"}}}, "an xray material takes only color"),
+    ({"lights": {"lab": {"hdri": "missing.hdr"}}}, "'missing.hdr' does not exist"),
     ({"lights": {"lab": {"background": "white"}}}, "background: a colour is #rrggbb"),
     ({"lights": {"lab": {"lamps": [{"kind": "spot"}]}}}, "kind must be area or sun"),
     ({"lights": {"lab": {"hdri": "../sky.exr"}}}, "outside the project"),
     ({"textures": {}}, "must be an object with"),
 ])
 def test_a_bad_project_preset_says_what_is_wrong(tmp_path, own, says):
-    with pytest.raises(ShotError, match=says):
-        _two(tmp_path, {}, own)
+    from manimvox import tools
+
+    root, _ = _two(tmp_path, {}, own)  # a shot that names none of them is not stopped
+    with pytest.raises(tools.ToolError, match=says):
+        tools.list_presets(str(root))
+
+
+def test_a_bad_preset_stops_only_the_shots_that_name_it(tmp_path):
+    from manimvox.shots.render import check_shot
+
+    own = {"materials": {"wood": {"roughness": 3}, "enamel": {"like": "bone"}}, "lights": {"lab": {"hdri": "x.hdr"}}}
+    root, shot = _two(tmp_path, {"assets": {"a": {**TWO["a"], "material": "enamel"}, "b": TWO["b"]}}, own)
+    assert shot.materials["a"]["Subsurface Weight"] == 0.08  # a good preset beside bad ones works
+    with pytest.raises(ShotError, match="wood.roughness must be a number"):
+        _two(tmp_path, {"assets": {"a": {**TWO["a"], "material": "wood"}, "b": TWO["b"]}}, own)
+    with pytest.raises(ShotError, match="'x.hdr' does not exist"):
+        _two(tmp_path, {"world": {"light": "lab"}}, own)
+    warnings = check_shot(root, "demo")[1]
+    assert any("wood.roughness" in w and "no shot can use it" in w for w in warnings)
+    (root / "shots" / "presets.json").write_text("{not json")
+    assert load_shot(root, "demo")  # names no project preset: unaffected
+    with pytest.raises(ShotError, match="not readable as JSON"):
+        _two(tmp_path, {"world": {"light": "lab"}}, None)
 
 
 def test_dolly_and_handheld_move_the_camera_and_rack_focus_moves_the_focus(tmp_path):
@@ -163,3 +186,21 @@ def test_blender_draws_the_presets(tmp_path):
     assert r > 20 and r > 3 * max(g, b)  # the plastic's red, lit (dimly: it is the dramatic light)
     corner = img.getpixel((5, 5))
     assert max(corner) < 30  # the dramatic light's dark background
+
+
+@pytest.mark.blender
+def test_an_xray_material_is_bright_at_its_edges_and_clear_in_its_middle(tmp_path):
+    _blender()
+    trimesh = pytest.importorskip("trimesh")
+    from PIL import Image
+
+    from manimvox.shots.render import preview_shot
+
+    root = _project(tmp_path, {"assets": {"ball": {"file": "research/assets/m.glb", "material": "xray"}},
+                               "world": {"light": "dramatic", "ground": False}})
+    trimesh.creation.icosphere(subdivisions=4).export(root / "research" / "assets" / "m.glb")
+    img = Image.open(preview_shot(root, "demo", engine="blender").path).convert("L")
+    row = [img.getpixel((x, img.height // 2)) for x in range(img.width)]
+    lit = [x for x, v in enumerate(row) if v > 60]
+    middle = row[(lit[0] + lit[-1]) // 2]
+    assert max(row) > 120 and middle < max(row) / 3  # a bright rim around a see-through middle

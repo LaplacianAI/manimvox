@@ -164,7 +164,7 @@ def _material(name: str, spec: object, at: str, errors: list[str]) -> dict | Non
             out.setdefault("Emission Strength", 1.0)
     except ValueError as e:
         errors.append(f"{at}: {e}")
-    if out.get("kind") == "xray" and set(spec) & set(MATERIAL_KEYS):
+    if out.get("kind") == "xray" and set(spec) & {*MATERIAL_KEYS, "emission"}:
         errors.append(f"{at}: an xray material takes only color")
         return None
     for key, (field, lo, hi) in MATERIAL_KEYS.items():
@@ -191,7 +191,7 @@ def _light(name: str, spec: object, at: str, errors: list[str], hdri) -> dict | 
         return None
     out = {**LIGHTS[like], "lamps": list(LIGHTS[like]["lamps"])}
     if "hdri" in spec:
-        out["hdri"] = hdri(spec["hdri"], f"{at}.hdri")
+        out["hdri"] = hdri(spec["hdri"], f"{at}.hdri", errors)
     if "strength" in spec:
         out["strength"] = _number(spec["strength"], f"{at}.strength", 0, 100, errors)
     if "background" in spec:
@@ -231,33 +231,40 @@ def _light(name: str, spec: object, at: str, errors: list[str], hdri) -> dict | 
     return out
 
 
-def project_presets(folder, errors: list[str], hdri) -> tuple[dict, dict]:
-    """The built-in materials and lights, with the project's own from <folder>/presets.json added; faults go in
-    `errors`. A project preset may not take a built-in's name: it starts from one with `like` instead."""
+FILE_FAULT = ("file", "")  # the key of faults in presets.json as a whole, not in one preset
+
+
+def project_presets(folder, hdri) -> tuple[dict, dict, dict[tuple[str, str], list[str]]]:
+    """The built-in materials and lights with the project's own from <folder>/presets.json added, and the faults
+    found: (kind, name) -> its faults ("materials" or "lights"), or FILE_FAULT for the file as a whole. A preset with
+    a fault is left out, so a shot reports it only if it names it. `hdri(value, at, errors)` checks an HDRI name or
+    file and returns what the shot stores. A project preset may not take a built-in's name: it starts from one with
+    `like` instead."""
+    import json
     from pathlib import Path
 
     materials, lights = {k: dict(v) for k, v in MATERIALS.items()}, {k: dict(v) for k, v in LIGHTS.items()}
+    faults: dict[tuple[str, str], list[str]] = {}
     path = Path(folder) / PROJECT_FILE
     if not path.is_file():
-        return materials, lights
+        return materials, lights, faults
     where = f"shots/{PROJECT_FILE}"
     try:
-        import json
-
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        errors.append(f"{where}: not readable as JSON: {e}")
-        return materials, lights
+        faults[FILE_FAULT] = [f"{where}: not readable as JSON: {e}"]
+        return materials, lights, faults
     if not isinstance(data, dict) or set(data) - {"materials", "lights"}:
-        errors.append(f"{where} must be an object with \"materials\" and \"lights\", got {sorted(data) if isinstance(data, dict) else data!r}")
-        return materials, lights
+        got = sorted(data) if isinstance(data, dict) else data
+        faults[FILE_FAULT] = [f"{where} must be an object with \"materials\" and \"lights\", got {got!r}"]
+        return materials, lights, faults
     for kind, table, make in (("materials", materials, _material), ("lights", lights, _light)):
         raw = data.get(kind, {})
         if not isinstance(raw, dict):
-            errors.append(f"{where}: {kind} must be an object, got {raw!r}")
+            faults.setdefault(FILE_FAULT, []).append(f"{where}: {kind} must be an object, got {raw!r}")
             continue
         for name, spec in raw.items():
-            at = f"{where}: {kind}.{name}"
+            at, errors = f"{where}: {kind}.{name}", []
             if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name):
                 errors.append(f"{at}: not a preset name (lowercase letters, digits, - and _)")
             elif name in (MATERIALS if kind == "materials" else LIGHTS):
@@ -265,6 +272,8 @@ def project_presets(folder, errors: list[str], hdri) -> tuple[dict, dict]:
                               f"from it with \"like\": \"{name}\"")
             else:
                 made = make(name, spec, at, errors) if kind == "materials" else make(name, spec, at, errors, hdri)
-                if made is not None:
+                if made is not None and not errors:
                     table[name] = made
-    return materials, lights
+            if errors:
+                faults[(kind, str(name))] = errors
+    return materials, lights, faults

@@ -191,6 +191,8 @@ def materials(parts, specs):
                     socket.default_value = (*value, 1) if isinstance(value, list) and len(socket.default_value) == 4 \
                         else value
         for obj in parts[aid]:
+            if obj.type != "MESH":  # parts holds meshes; anything else has no materials to replace
+                continue
             obj.data.materials.clear()
             obj.data.materials.append(mat)
 

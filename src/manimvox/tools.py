@@ -908,14 +908,13 @@ def list_presets(project: str) -> PresetsResult:
     """
     from .experimental import require
     from .shots import presets as ps
-    from .shots.shot import FOLDER, ShotError
+    from .shots.shot import FOLDER, ShotError, hdri_in
 
     root = _open(project).root
     require("shots", root)
-    errors: list[str] = []
-    materials, lights = ps.project_presets(root / FOLDER, errors, lambda value, at: value)
-    if errors:
-        raise ShotError("shots/presets.json:\n  " + "\n  ".join(errors))
+    materials, lights, faults = ps.project_presets(root / FOLDER, lambda v, at, errs: hdri_in(root, v, at, errs))
+    if faults:  # every fault here, though a shot reports only those of the presets it names
+        raise ShotError("shots/presets.json:\n  " + "\n  ".join(f for fs in faults.values() for f in fs))
 
     return PresetsResult(
         [PresetInfo(n, ps.DESCRIBE_MATERIALS.get(n) or "the project's own", n not in ps.MATERIALS) for n in materials],

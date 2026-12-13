@@ -215,4 +215,9 @@ def check_shot(root: Path, name: str) -> tuple[Shot, list[str]]:
     warnings = [f"{p.relative_to(root).as_posix()} has no source or licence in research/assets.json; record it "
                 "(manimvox assets add) and credit it in FACTS.md before the video is shared"
                 for p in shot.files() if p.relative_to(root).as_posix() not in recorded]
+    from .presets import project_presets
+    from .shot import FOLDER, hdri_in
+
+    _m, _l, faults = project_presets(root / FOLDER, lambda v, at, errs: hdri_in(root, v, at, errs))
+    warnings += [f"{f} (no shot can use it until it is fixed)" for fs in faults.values() for f in fs]
     return shot, warnings

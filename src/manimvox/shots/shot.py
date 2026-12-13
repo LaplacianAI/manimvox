@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote
 
-from .presets import HANDHELD, HANDHELD_SCALE, MOVES, hex_linear, project_presets
+from .presets import FILE_FAULT, HANDHELD, HANDHELD_SCALE, MOVES, hex_linear, project_presets
 
 VERSION = 1
 FOLDER = "shots"  # in the project: shots/<name>.json
@@ -153,24 +153,7 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
         return float(value)
 
     def inside(text: object, at: str, types: tuple[str, ...]) -> Path | None:
-        """A file named relative to the project, which must be in it: a shot never reads outside its project."""
-        if not isinstance(text, str) or not text.strip():
-            errors.append(f"{at} must be a file path relative to the project, got {text!r}")
-            return None
-        if PurePosixPath(text).anchor or PureWindowsPath(text).anchor:  # /x, C:\x, \\server: rooted on any system
-            errors.append(f"{at}: {text!r} must be relative to the project folder")
-            return None
-        path = (root / text).resolve()
-        if not path.is_relative_to(root):
-            errors.append(f"{at}: {text!r} is outside the project")
-            return None
-        if path.suffix.lower() not in types:
-            errors.append(f"{at}: {text!r} must be a {' or '.join(types)} file")
-            return None
-        if not path.is_file():
-            errors.append(f"{at}: {text!r} does not exist")
-            return None
-        return path
+        return file_in(root, text, at, types, errors)
 
     top = obj(raw, "shot", where) or {}
     assets: dict[str, Path] = {}
@@ -178,17 +161,18 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     materials: dict[str, dict] = {}
 
     def hdri_of(value: object, at: str) -> str:
-        """A built-in HDRI's name, or an .exr or .hdr file in the project (as its full path); "studio" if bad."""
-        if isinstance(value, str) and value in BUILTIN_HDRIS:
-            return value
-        if isinstance(value, str) and value.lower().endswith(HDRI_TYPES):
-            found = inside(value, at, HDRI_TYPES)
-            return str(found) if found else "studio"
-        errors.append(f"{at} must be one of {', '.join(BUILTIN_HDRIS)} or a .exr or .hdr file in the project, "
-                      f"got {value!r}")
-        return "studio"
+        return hdri_in(root, value, at, errors)
 
-    all_materials, all_lights = project_presets(root / FOLDER, errors, hdri_of)
+    all_materials, all_lights, faults = project_presets(root / FOLDER, lambda v, at, errs: hdri_in(root, v, at, errs))
+
+    def named_fault(kind: str, name: object) -> bool:
+        """Report the faults of a project preset this shot names (or of presets.json, when the name is in no table):
+        a fault in a preset no shot names stops nothing. True when there was one to report."""
+        found = faults.get((kind, name)) if isinstance(name, str) else None
+        if not found and name not in (all_materials if kind == "materials" else all_lights):
+            found = faults.get(FILE_FAULT)
+        errors.extend(found or [])
+        return bool(found)
     raw_assets = top.get("assets")
     if not isinstance(raw_assets, dict) or not raw_assets:
         errors.append(f"{where}: 'assets' must name at least one model, such as "
@@ -207,7 +191,8 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
                 parts += gltf_parts(path, root, f"assets.{aid}.file", errors)
             preset, color = spec.get("material"), spec.get("color")
             if preset is not None and (not isinstance(preset, str) or preset not in all_materials):
-                errors.append(f"assets.{aid}.material must be one of {', '.join(all_materials)}, got {preset!r}")
+                if not named_fault("materials", preset):
+                    errors.append(f"assets.{aid}.material must be one of {', '.join(all_materials)}, got {preset!r}")
             elif color is not None and preset is None:
                 errors.append(f"assets.{aid}.color tints a material: give a material too, such as \"plastic\"")
             elif color is not None and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
@@ -220,7 +205,8 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     world = obj(top.get("world", {}), "world", "world") or {}
     light = world.get("light")
     if light is not None and (not isinstance(light, str) or light not in all_lights):
-        errors.append(f"world.light must be one of {', '.join(all_lights)}, got {light!r}")
+        if not named_fault("lights", light):
+            errors.append(f"world.light must be one of {', '.join(all_lights)}, got {light!r}")
         light = None
     preset = all_lights[light] if light else {"hdri": "studio", "strength": 1.0}  # the light's own, unless given
     # a light's HDRI is checked already (a project light's file is its full path); one given here is checked now
@@ -318,6 +304,41 @@ def _is_number(text: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def file_in(root: Path, text: object, at: str, types: tuple[str, ...], errors: list[str]) -> Path | None:
+    """A file named relative to the project `root`, which must be in it: a shot never reads outside its project.
+    None, with the fault in `errors`, when it is not."""
+    if not isinstance(text, str) or not text.strip():
+        errors.append(f"{at} must be a file path relative to the project, got {text!r}")
+        return None
+    if PurePosixPath(text).anchor or PureWindowsPath(text).anchor:  # /x, C:\x, \\server: rooted on any system
+        errors.append(f"{at}: {text!r} must be relative to the project folder")
+        return None
+    path = (Path(root) / text).resolve()
+    if not path.is_relative_to(Path(root).resolve()):
+        errors.append(f"{at}: {text!r} is outside the project")
+        return None
+    if path.suffix.lower() not in types:
+        errors.append(f"{at}: {text!r} must be a {' or '.join(types)} file")
+        return None
+    if not path.is_file():
+        errors.append(f"{at}: {text!r} does not exist")
+        return None
+    return path
+
+
+def hdri_in(root: Path, value: object, at: str, errors: list[str]) -> str:
+    """A built-in HDRI's name, or an .exr or .hdr file in the project (as its full path); "studio", with the fault
+    in `errors`, when it is neither."""
+    if isinstance(value, str) and value in BUILTIN_HDRIS:
+        return value
+    if isinstance(value, str) and value.lower().endswith(HDRI_TYPES):
+        found = file_in(root, value, at, HDRI_TYPES, errors)
+        return str(found) if found else "studio"
+    errors.append(f"{at} must be one of {', '.join(BUILTIN_HDRIS)} or a .exr or .hdr file in the project, "
+                  f"got {value!r}")
+    return "studio"
 
 
 def gltf_parts(path: Path, root: Path, at: str, errors: list[str]) -> list[Path]:
