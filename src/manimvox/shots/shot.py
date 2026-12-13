@@ -3,8 +3,8 @@
 A shot is `shots/<name>.json` in a project:
 
     {
-      "assets": {"heart": {"file": "research/assets/heart.glb"}},
-      "world": {"hdri": "studio", "strength": 1.0, "rotation": 0, "ground": true},
+      "assets": {"heart": {"file": "research/assets/heart.glb", "material": "muscle"}},
+      "world": {"light": "clinical", "ground": true},
       "camera": {"lens": 50, "elevation": 18, "dof": {"focus": "heart", "fstop": 2.8},
                  "moves": [{"from": "open", "to": "close", "move": "orbit", "amount": 90}]},
       "marks": ["open", "close"]
@@ -20,9 +20,11 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote
+
+from .presets import FILE_FAULT, HANDHELD, HANDHELD_SCALE, MOVES, hex_linear, project_presets
 
 VERSION = 1
 FOLDER = "shots"  # in the project: shots/<name>.json
@@ -34,20 +36,13 @@ EDGES = ("start", "end")  # marks every shot has: its first and its last moment
 SPACING = 2.0  # seconds between marks when nothing places them (phase 2 takes them from the narration)
 MAX_LENGTH = 600.0  # seconds: a longer shot is a typo, not a shot (18,000 frames at 30 fps)
 
-# a camera move: what `amount` means, its default, and the range it may take
-MOVES = {
-    "orbit": ("degrees around the subject; negative goes the other way", 90.0, (-3600.0, 3600.0)),
-    "push_in": ("how much closer, as a share of the distance (0.3 is 30% closer)", 0.3, (0.0, 0.9)),
-    "pull_out": ("how much farther, as a share of the distance (0.3 is 30% farther)", 0.3, (0.0, 4.0)),
-    "crane": ("degrees the camera rises (negative sinks), seen from the side", 20.0, (-80.0, 80.0)),
-}
 KEYS = {
     "shot": {"assets", "world", "camera", "marks"},
-    "asset": {"file"},
-    "world": {"hdri", "strength", "rotation", "ground"},
+    "asset": {"file", "material", "color"},
+    "world": {"light", "hdri", "strength", "rotation", "ground"},
     "camera": {"lens", "elevation", "dof", "moves"},
     "dof": {"focus", "fstop"},
-    "move": {"from", "to", "move", "amount"},
+    "move": {"from", "to", "move", "amount", "focus"},
 }
 
 
@@ -61,6 +56,7 @@ class Move:
     end: str  # the mark it ends at
     kind: str  # a key of MOVES
     amount: float
+    focus: str | None = None  # rack_focus: the asset the focus moves to
 
 
 @dataclass(frozen=True)
@@ -78,6 +74,9 @@ class Shot:
     moves: tuple[Move, ...] = ()
     marks: tuple[str, ...] = ()  # in the order they happen, without start and end
     parts: tuple[Path, ...] = ()  # files the models read besides themselves: a .gltf's buffers and textures
+    materials: dict[str, dict] = field(default_factory=dict)  # asset id -> its material's settings (presets)
+    light: dict | None = None  # the light preset's background and lamps, or None for the HDRI alone
+    light_name: str | None = None
 
     def files(self) -> list[Path]:
         """Every file the shot reads: what its picture depends on, besides the shot itself."""
@@ -95,7 +94,8 @@ class Shot:
                 "hdri": self.hdri if self.hdri in BUILTIN_HDRIS else rel(self.hdri), "strength": self.strength,
                 "rotation": self.rotation, "ground": self.ground, "lens": self.lens, "elevation": self.elevation,
                 "focus": self.focus, "fstop": self.fstop, "marks": list(self.marks),
-                "moves": [[m.start, m.end, m.kind, m.amount] for m in self.moves]}
+                "moves": [[m.start, m.end, m.kind, m.amount, m.focus] for m in self.moves],
+                "materials": dict(sorted(self.materials.items())), "light": self.light}
 
 
 def shot_path(root: Path, name: str) -> Path:
@@ -153,28 +153,28 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
         return float(value)
 
     def inside(text: object, at: str, types: tuple[str, ...]) -> Path | None:
-        """A file named relative to the project, which must be in it: a shot never reads outside its project."""
-        if not isinstance(text, str) or not text.strip():
-            errors.append(f"{at} must be a file path relative to the project, got {text!r}")
-            return None
-        if PurePosixPath(text).anchor or PureWindowsPath(text).anchor:  # /x, C:\x, \\server: rooted on any system
-            errors.append(f"{at}: {text!r} must be relative to the project folder")
-            return None
-        path = (root / text).resolve()
-        if not path.is_relative_to(root):
-            errors.append(f"{at}: {text!r} is outside the project")
-            return None
-        if path.suffix.lower() not in types:
-            errors.append(f"{at}: {text!r} must be a {' or '.join(types)} file")
-            return None
-        if not path.is_file():
-            errors.append(f"{at}: {text!r} does not exist")
-            return None
-        return path
+        return file_in(root, text, at, types, errors)
 
     top = obj(raw, "shot", where) or {}
     assets: dict[str, Path] = {}
     parts: list[Path] = []
+    materials: dict[str, dict] = {}
+
+    def hdri_of(value: object, at: str) -> str:
+        return hdri_in(root, value, at, errors)
+
+    all_materials, all_lights, faults = project_presets(root / FOLDER, lambda v, at, errs: hdri_in(root, v, at, errs))
+
+    def named_fault(kind: str, name: object) -> bool:
+        """Report the faults of a project preset this shot names (or of presets.json, when the name is in no table):
+        a fault in a preset no shot names stops nothing. True when there was one to report."""
+        if not isinstance(name, str):  # not a name at all: the shot's own fault, said by the caller
+            return False
+        found = faults.get((kind, name))
+        if not found and name not in (all_materials if kind == "materials" else all_lights):
+            found = faults.get(FILE_FAULT)
+        errors.extend(found or [])
+        return bool(found)
     raw_assets = top.get("assets")
     if not isinstance(raw_assets, dict) or not raw_assets:
         errors.append(f"{where}: 'assets' must name at least one model, such as "
@@ -191,17 +191,28 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
             if path is not None:
                 assets[aid] = path
                 parts += gltf_parts(path, root, f"assets.{aid}.file", errors)
+            preset, color = spec.get("material"), spec.get("color")
+            if preset is not None and (not isinstance(preset, str) or preset not in all_materials):
+                if not named_fault("materials", preset):
+                    errors.append(f"assets.{aid}.material must be one of {', '.join(all_materials)}, got {preset!r}")
+            elif color is not None and preset is None:
+                errors.append(f"assets.{aid}.color tints a material: give a material too, such as \"plastic\"")
+            elif color is not None and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+                errors.append(f"assets.{aid}.color must be #rrggbb, such as #c0392b, got {color!r}")
+            elif preset is not None:
+                materials[aid] = dict(all_materials[preset])
+                if color is not None:
+                    materials[aid]["Color" if materials[aid].get("kind") == "xray" else "Base Color"] = \
+                        hex_linear(color)
     world = obj(top.get("world", {}), "world", "world") or {}
-    hdri = world.get("hdri", "studio")
-    if isinstance(hdri, str) and hdri in BUILTIN_HDRIS:
-        hdri_value = hdri
-    elif isinstance(hdri, str) and hdri.lower().endswith(HDRI_TYPES):
-        found = inside(hdri, "world.hdri", HDRI_TYPES)
-        hdri_value = str(found) if found else "studio"
-    else:
-        errors.append(f"world.hdri must be one of {', '.join(BUILTIN_HDRIS)} or a .exr or .hdr file in the "
-                      f"project, got {hdri!r}")
-        hdri_value = "studio"
+    light = world.get("light")
+    if light is not None and (not isinstance(light, str) or light not in all_lights):
+        if not named_fault("lights", light):
+            errors.append(f"world.light must be one of {', '.join(all_lights)}, got {light!r}")
+        light = None
+    preset = all_lights[light] if light else {"hdri": "studio", "strength": 1.0}  # the light's own, unless given
+    # a light's HDRI is checked already (a project light's file is its full path); one given here is checked now
+    hdri_value = hdri_of(world["hdri"], "world.hdri") if "hdri" in world else preset["hdri"]
     ground = world.get("ground", True)
     if not isinstance(ground, bool):
         errors.append(f"world.ground must be true or false, got {ground!r}")
@@ -263,15 +274,31 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
         if known.index(ends[1]) <= known.index(ends[0]):
             errors.append(f"{at}: 'to' ({ends[1]}) must come after 'from' ({ends[0]}) in the marks")
             continue
+        target = mv.get("focus")
+        if kind == "rack_focus":
+            ids = raw_assets if isinstance(raw_assets, dict) else {}
+            if "amount" in mv:
+                errors.append(f"{at}: rack_focus takes focus (the asset to focus on), not amount")
+            if focus is None:
+                errors.append(f"{at}: rack_focus needs camera.dof, to say where the focus starts")
+            if not isinstance(target, str) or target not in ids:
+                errors.append(f"{at}.focus must name an asset ({', '.join(ids) or 'none yet'}), got {target!r}")
+                continue
+            moves.append(Move(ends[0], ends[1], kind, 0.0, target))
+            continue
+        if target is not None:
+            errors.append(f"{at}: only rack_focus takes focus")
         _, default, (lo, hi) = MOVES[kind]
         moves.append(Move(ends[0], ends[1], kind, number(mv.get("amount"), f"{at}.amount", lo, hi, default)))
-    strength = number(world.get("strength"), "world.strength", 0, 100, 1.0)
+    strength = number(world.get("strength"), "world.strength", 0, 100, preset["strength"])
     rotation = number(world.get("rotation"), "world.rotation", -360, 360, 0.0)
     if errors:
         raise ShotError(f"{where}:\n  " + "\n  ".join(errors))
     return Shot(name=name, assets=assets, hdri=hdri_value, strength=strength, rotation=rotation, ground=ground,
                 lens=lens, elevation=elevation, focus=focus, fstop=fstop, moves=tuple(moves), marks=tuple(marks),
-                parts=tuple(dict.fromkeys(parts)))
+                parts=tuple(dict.fromkeys(parts)), materials=materials, light_name=light,
+                light={"background": preset["background"], "lamps": [dict(x) for x in preset["lamps"]]} if light
+                else None)
 
 
 def _is_number(text: str) -> bool:
@@ -280,6 +307,41 @@ def _is_number(text: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def file_in(root: Path, text: object, at: str, types: tuple[str, ...], errors: list[str]) -> Path | None:
+    """A file named relative to the project `root`, which must be in it: a shot never reads outside its project.
+    None, with the fault in `errors`, when it is not."""
+    if not isinstance(text, str) or not text.strip():
+        errors.append(f"{at} must be a file path relative to the project, got {text!r}")
+        return None
+    if PurePosixPath(text).anchor or PureWindowsPath(text).anchor:  # /x, C:\x, \\server: rooted on any system
+        errors.append(f"{at}: {text!r} must be relative to the project folder")
+        return None
+    path = (Path(root) / text).resolve()
+    if not path.is_relative_to(Path(root).resolve()):
+        errors.append(f"{at}: {text!r} is outside the project")
+        return None
+    if path.suffix.lower() not in types:
+        errors.append(f"{at}: {text!r} must be a {' or '.join(types)} file")
+        return None
+    if not path.is_file():
+        errors.append(f"{at}: {text!r} does not exist")
+        return None
+    return path
+
+
+def hdri_in(root: Path, value: object, at: str, errors: list[str]) -> str:
+    """A built-in HDRI's name, or an .exr or .hdr file in the project (as its full path); "studio", with the fault
+    in `errors`, when it is neither."""
+    if isinstance(value, str) and value in BUILTIN_HDRIS:
+        return value
+    if isinstance(value, str) and value.lower().endswith(HDRI_TYPES):
+        found = file_in(root, value, at, HDRI_TYPES, errors)
+        return str(found) if found else "studio"
+    errors.append(f"{at} must be one of {', '.join(BUILTIN_HDRIS)} or a .exr or .hdr file in the project, "
+                  f"got {value!r}")
+    return "studio"
 
 
 def gltf_parts(path: Path, root: Path, at: str, errors: list[str]) -> list[Path]:
@@ -369,14 +431,27 @@ class View:
     azimuth: float  # degrees about the vertical, 0 in front
     distance: float  # times the distance that frames the assets whole
     elevation: float  # degrees above the horizontal
+    slide: float = 0.0  # subject radii the camera and its aim have slid to the camera's right
+
+
+HANDHELD_RAMP = 0.5  # seconds a handheld shake takes to grow and to settle
 
 
 def view(shot: Shot, when: Timing, t: float) -> View:
-    """The camera at `t` seconds: every move adds its change, eased, between its two marks; moves may overlap."""
-    az, dist, elev = 0.0, 1.0, shot.elevation
+    """The camera at `t` seconds: every move adds its change, eased, between its two marks; moves may overlap. A
+    handheld shake grows and settles over HANDHELD_RAMP seconds at its ends and is the same on every render."""
+    az, dist, elev, slide = 0.0, 1.0, shot.elevation, 0.0
     for m in shot.moves:
         a, b = when.times[m.start], when.times[m.end]
         k = (1.0 if t >= a else 0.0) if b <= a else ease((t - a) / (b - a))  # two marks at one time: a cut
+        if m.kind == "handheld":
+            if a < t < b:
+                env = min(ease((t - a) / HANDHELD_RAMP), ease((b - t) / HANDHELD_RAMP))
+                shake = [sum(math.sin(2 * math.pi * f * t + ph) for f, ph in axis) / len(axis) for axis in HANDHELD]
+                az += shake[0] * HANDHELD_SCALE[0] * m.amount * env
+                elev += shake[1] * HANDHELD_SCALE[1] * m.amount * env
+                slide += shake[2] * HANDHELD_SCALE[2] * m.amount * env
+            continue
         if m.kind == "orbit":
             az += m.amount * k
         elif m.kind == "push_in":
@@ -385,4 +460,23 @@ def view(shot: Shot, when: Timing, t: float) -> View:
             dist *= 1 + m.amount * k
         elif m.kind == "crane":
             elev += m.amount * k
-    return View(round(az, 6), round(dist, 6), round(max(-85.0, min(85.0, elev)), 6))
+        elif m.kind == "dolly":
+            slide += m.amount * k
+    return View(round(az, 6), round(dist, 6), round(max(-85.0, min(85.0, elev)), 6), round(slide, 6))
+
+
+def focus_at(shot: Shot, when: Timing, t: float) -> tuple[str, str, float] | None:
+    """Where the focus is at `t`: (from asset, to asset, how far between them, 0 to 1), moved by rack_focus in
+    the order the moves happen; None without depth of field."""
+    if shot.focus is None:
+        return None
+    here = shot.focus
+    for m in sorted((m for m in shot.moves if m.kind == "rack_focus"), key=lambda m: when.times[m.start]):
+        a, b = when.times[m.start], when.times[m.end]
+        if t >= b:
+            here = m.focus
+        elif t > a:
+            return (here, m.focus, round(ease((t - a) / (b - a)), 6))
+        else:
+            break
+    return (here, here, 0.0)

@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .shot import BUILTIN_HDRIS, Shot, Timing, view
+from .shot import BUILTIN_HDRIS, Shot, Timing, focus_at, view
 
 
 class UnknownEngine(ValueError):
@@ -96,7 +96,8 @@ class RenderEngine:
 
 
 def _track(shot: Shot, when: Timing, times: list[float]) -> list[list[float]]:
-    return [[v.azimuth, v.distance, v.elevation] for v in (view(shot, when, t) for t in times)]
+    """The camera on every frame: [azimuth, distance, elevation, slide] (see shot.View)."""
+    return [[v.azimuth, v.distance, v.elevation, v.slide] for v in (view(shot, when, t) for t in times)]
 
 
 class FakeEngine(RenderEngine):
@@ -123,7 +124,7 @@ class FakeEngine(RenderEngine):
         base = hashlib.sha256(json.dumps(job.input["shot"], sort_keys=True).encode()).digest()
         out.mkdir(parents=True, exist_ok=True)
         for n in frames:
-            az, dist, elev = job.input["track"][n - 1]
+            az, dist, elev, _slide = job.input["track"][n - 1]
             img = Image.new("RGB", (w, h), tuple(base[:3]))
             x = int((az % 360) / 360 * w)
             bar = max(2, int(w / 8 / dist))
@@ -184,12 +185,18 @@ class BlenderEngine(RenderEngine):
         rel = lambda p: Path(p).relative_to(root).as_posix()
         settings = BLENDER[quality.name]
         dof = shot.focus is not None and quality.name == "final"
+        racks = dof and any(m.kind == "rack_focus" for m in shot.moves)
         data = {
             "models": {aid: rel(p) for aid, p in sorted(shot.assets.items())},
             "hdri": shot.hdri if shot.hdri in BUILTIN_HDRIS else rel(shot.hdri),
             "hdri_strength": shot.strength, "hdri_rotation": shot.rotation, "ground": shot.ground,
             "lens": shot.lens, "dof": {"focus": shot.focus, "fstop": shot.fstop} if dof else None,
             "track": _track(shot, when, times),
+            # where the focus is on each frame, [from asset, to asset, 0..1], when a rack_focus moves it
+            "focus_track": [list(focus_at(shot, when, t)) for t in times] if racks else None,
+            "materials": dict(sorted(shot.materials.items())),
+            "background": shot.light["background"] if shot.light else None,
+            "lamps": shot.light["lamps"] if shot.light else [],
             "engine": settings["engine"], "samples": settings["samples"],
             "motion_blur": settings.get("motion_blur", False) and len(times) > 1,
             "size": list(quality.size), "fps": quality.fps, "seed": 0,
