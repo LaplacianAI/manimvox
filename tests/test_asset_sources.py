@@ -95,6 +95,29 @@ def test_a_file_a_model_reads_that_went_missing_is_fetched_again_alone(tmp_path,
         assets.plan(tmp_path, "https://polyhaven.com/a/apple")
 
 
+def test_a_poly_haven_model_with_no_published_checksums_is_still_found_already_here(tmp_path, web, monkeypatch):
+    files = json.loads(json.dumps(FILES))
+    entry = files["apple"]["gltf"]["1k"]["gltf"]
+    entry.pop("md5")
+    for part in entry["include"].values():
+        part.pop("md5")
+    monkeypatch.setitem(FILES, "apple", files["apple"])
+    assets.fetch(tmp_path, assets.plan(tmp_path, "https://polyhaven.com/a/apple"), lambda q: True)
+    assert assets.plan(tmp_path, "https://polyhaven.com/a/apple").present
+    (tmp_path / "research/assets/apple/apple.bin").unlink()
+    p = assets.plan(tmp_path, "https://polyhaven.com/a/apple")
+    assert not p.present
+    assets.fetch(tmp_path, p, lambda q: True)
+    assert (tmp_path / "research/assets/apple/apple.bin").read_bytes() == b"buffer"
+
+
+def test_a_resolution_is_a_poly_haven_size_for_poly_haven_only(tmp_path, web, bp3d):
+    with pytest.raises(AssetError, match=r"--resolution '3k' picks a Poly Haven size: 1k, 2k"):
+        assets.plan(tmp_path, "https://polyhaven.com/a/sky", resolution="3k")
+    with pytest.raises(AssetError, match="BodyParts3D has no sizes"):
+        assets.plan(bp3d, "bodyparts3d:heart", resolution="4k")
+
+
 def test_a_poly_haven_file_that_is_not_what_it_says_is_not_kept(tmp_path, web, monkeypatch):
     monkeypatch.setattr(assets, "_stream", lambda url, dest: dest.write_bytes(b"tampered"))
     p = assets.plan(tmp_path, "https://polyhaven.com/a/apple")
@@ -288,6 +311,20 @@ def test_without_trimesh_bodyparts3d_stops_before_reading_or_asking(bp3d, monkey
         assets.plan(bp3d, "bodyparts3d:heart")
 
 
+def test_a_list_with_a_byte_order_mark_or_a_comment_still_reads(bp3d, monkeypatch):
+    def text(url):
+        body = PARTS if url.endswith("parts_list_e.txt") else ELEMENTS
+        return "# BodyParts3D 4.0\n\n" + body
+
+    monkeypatch.setattr(sources, "_text", text)
+    assert assets.plan(bp3d, "bodyparts3d:heart").file == "research/assets/bodyparts3d_heart.glb"
+
+
+def test_bodyparts3d_lists_are_decoded_without_a_byte_order_mark(monkeypatch):
+    monkeypatch.setattr(assets, "_open", lambda req, timeout: io.BytesIO(b"\xef\xbb\xbf" + PARTS.encode()))
+    assert sources._text(f"{sources.BP3D}/partof_parts_list_e.txt") == PARTS
+
+
 def test_a_bodyparts3d_mesh_changed_on_disk_is_not_taken_for_the_recorded_one(bp3d):
     pytest.importorskip("trimesh")
     f = assets.fetch(bp3d, assets.plan(bp3d, "bodyparts3d:heart"), lambda q: True)
@@ -394,6 +431,12 @@ def test_a_server_that_ignores_the_range_is_refused_not_read_from_the_start(monk
     r.seek(100)
     with pytest.raises(AssetError, match=r"did not send the part asked for \(HTTP 200"):
         r.read(50)
+
+
+def test_a_server_that_gives_no_size_is_refused_plainly(monkeypatch):
+    monkeypatch.setattr(assets, "_open", lambda req, timeout: _Reply(**{"Accept-Ranges": "bytes"}))
+    with pytest.raises(AssetError, match="cannot be read in parts"):
+        sources._Ranged(sources.BP3D_ZIP)
 
 
 def test_a_ranged_read_the_server_refuses_is_not_retried(monkeypatch):

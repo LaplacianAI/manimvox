@@ -124,10 +124,10 @@ class _Ranged(io.RawIOBase):
         a.check_url(url)
         self.url, self.pos = url, 0
         req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": a.http.USER_AGENT})
-        ranges, self.size = self._request(req, lambda r: (r.headers.get("Accept-Ranges"),
-                                                           int(r.headers["Content-Length"])))
-        if ranges != "bytes":
-            raise a.AssetError(f"{url} cannot be read in parts (no range requests)")
+        ranges, size = self._request(req, lambda r: (r.headers.get("Accept-Ranges"), r.headers.get("Content-Length")))
+        if ranges != "bytes" or not (size or "").isdigit():
+            raise a.AssetError(f"{url} cannot be read in parts (no range requests, or no size)")
+        self.size = int(size)
 
     @staticmethod
     def _request(req, read: Callable[[object], T]) -> T:
@@ -191,12 +191,12 @@ class _Ranged(io.RawIOBase):
 def _text(url: str) -> str:
     a = _assets()
     return a.http.request("BodyParts3D", "GET", url, headers={}, timeout=60, opener=a._open,
-                          resumable=False).decode("utf-8")
+                          resumable=False).decode("utf-8-sig")
 
 
 def _table(url: str, header: tuple[str, ...]) -> list[list[str]]:
     """The rows of one of BodyParts3D's tab-separated lists, after checking its header is the one expected."""
-    lines = _text(url).splitlines()
+    lines = [ln for ln in _text(url).splitlines() if ln.strip() and not ln.startswith("#")]
     got = tuple(c.strip().lower() for c in lines[0].split("\t"))[:len(header)] if lines else ()
     if got != header:
         raise _assets().AssetError(f"{url} is not laid out as expected (columns {got}, not {header}); "

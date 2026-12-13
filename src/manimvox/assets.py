@@ -402,6 +402,9 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
     is a URL, bodyparts3d:<part>, or a file on this machine; `resolution` picks a Poly Haven size (1k, 2k, ...)."""
     from . import asset_sources as sources
 
+    if resolution and resolution not in sources.POLYHAVEN_RESOLUTIONS:
+        raise AssetError(f"--resolution {resolution!r} picks a Poly Haven size: "
+                         f"{', '.join(sources.POLYHAVEN_RESOLUTIONS)}")
     if url.startswith("bodyparts3d:"):
         src = sources.bodyparts3d(url)
     else:
@@ -425,27 +428,37 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
     if lic.kind == "unknown" and src.site == "Smithsonian 3D":
         raise AssetError(f"refused: {sources.SMITHSONIAN_LICENCE}")
     decide(lic, non_commercial)
+    if resolution and src.site != "Poly Haven":
+        raise AssetError(f"--resolution picks a Poly Haven size; {src.site or 'this source'} has no sizes")
     fname = _safe_name(name or src.name)
     folder = Path(fname).stem if name and src.folder else src.folder  # --name gives a folder of its own too
     rel = f"{ASSETS_DIR}/{folder}/{fname}" if folder else f"{ASSETS_DIR}/{fname}"
     dest = root / rel
+    # a file built or copied by manimvox records its canonical source (bodyparts3d:FMA7088, local:<name>)
+    record_url = src.url if src.make is not None else url
     present = False
+
+    def kept(path: Path, x: Part) -> bool:  # a file it reads with no published checksum: recorded with the asset
+        return _same(path, x) or (not x.digest and recorded and path.is_file())
+
+    recorded = False
     if dest.exists():
+        digest = file_digest(dest)
+        recorded = any(e.get("file") == rel and e.get("url") == record_url and e.get("sha256") == digest
+                       for e in load(root))
         if src.digest:  # the same file by its checksum; a file it reads that went missing is fetched again
             same = bool(src.algo) and file_digest(dest, src.algo) == src.digest
-        else:  # a mesh built from BodyParts3D has no checksum to compare: this source was recorded as this file
-            digest = file_digest(dest)
-            same = any(e.get("file") == rel and e.get("url") == src.url and e.get("sha256") == digest
-                       for e in load(root))
+        else:  # no checksum to compare (a mesh built from BodyParts3D): this source was recorded as this file
+            same = recorded
         if not same:
             raise AssetError(f"{rel} already exists and is not this file; pass --name to save it under another name")
-        present = all(_same(dest.parent / x.path, x) for x in src.parts)
+        present = all(kept(dest.parent / x.path, x) for x in src.parts)
     for x in src.parts:
-        if (dest.parent / x.path).exists() and not _same(dest.parent / x.path, x):
+        if (dest.parent / x.path).exists() and not kept(dest.parent / x.path, x):
             raise AssetError(f"{rel.rsplit('/', 1)[0]}/{x.path} already exists and is not the file {fname} reads; "
                              "pass --name to save it in a folder of its own")
     # a file built or copied by manimvox records its canonical source (bodyparts3d:FMA7088, local:<name>)
-    return Plan(url=src.url if src.make is not None else url, download_url=src.url, file=rel, size=src.size,
+    return Plan(url=record_url, download_url=src.url, file=rel, size=src.size,
                 licence=lic.id, licence_stated=licence,
                 licence_detected=src.licence, licence_basis=basis,
                 credit=_one_line(credit) or src.credit or f"{src.page or url} ({lic.id})",
@@ -467,7 +480,7 @@ def _fetch_parts(folder: Path, parts: tuple[Part, ...], download: Callable[[str,
         if not dest.resolve().is_relative_to(folder.resolve()):
             raise AssetError(f"refused: {x.path!r} is outside the asset's folder")
         if dest.exists():
-            if _same(dest, x):
+            if _same(dest, x) or not x.digest:  # plan kept one with no checksum only when the asset is recorded
                 continue
             raise AssetError(f"{dest.name} is already in {folder.name}/ and is not the file this asset reads; "
                              "pass --name to save it in a folder of its own")
@@ -525,7 +538,8 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
         try:
             _fetch_parts(dest.parent, p.parts, download or _stream, written)
             # the main file already there and whole (only a file it reads was missing) is kept, not fetched again
-            if not (dest.exists() and p.digest and file_digest(dest, p.algo) == p.digest):
+            # (with no checksum, plan let it be only when this source was recorded as it)
+            if not (dest.exists() and (not p.digest or file_digest(dest, p.algo) == p.digest)):
                 (p.make or (lambda d: (download or _stream)(p.download_url, d)))(part)
                 if p.digest and file_digest(part, p.algo) != p.digest:
                     raise AssetError(f"checksum mismatch for {p.url}: the {p.algo} of the download is not the one "
