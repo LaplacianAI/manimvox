@@ -15,6 +15,7 @@ src/manimvox/
   integrations/     adapters for eight agent frameworks
   confirm.py        when a download may go ahead without asking
   assets.py         manimvox assets: licence policy, Zenodo and Wikimedia lookup, fetch and record
+  asset_sources.py  the 3D sources assets add takes: Poly Haven, Smithsonian 3D, BodyParts3D, local files
   playlist.py       index page and share packages
   project.py        series.json loading and validation
   scaffold.py       manimvox new

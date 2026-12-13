@@ -1138,10 +1138,13 @@ def fetch_asset(project: str, url: str, licence: str = "", credit: str = "", nam
     """Fetch a real file an explainer needs (a 3D model, a scan, a dataset, an image) into the project's
     research/assets/, and record its source, licence and credit line in research/assets.json and FACTS.md. Without
     yes=True nothing is downloaded: the result (ok=False) holds the details in `ask`; put them to the user, and
-    with their go-ahead call again with yes=True. Zenodo, Wikimedia Commons, Poly Haven (CC0: HDRIs, and glTF
-    models with their textures) and BodyParts3D (bodyparts3d:<part>, anatomy, CC BY 4.0, saved as one .glb) have
-    their licence detected; for Smithsonian 3D, any other URL, or a file on this machine pass licence. A licence that does not allow the use
-    (no derivatives, unknown, all rights reserved, or non-commercial without non_commercial=True) raises ToolError.
+    with their go-ahead call again with yes=True.
+
+    Zenodo, Wikimedia Commons, Poly Haven (CC0: HDRIs, and glTF models with their textures) and BodyParts3D
+    (bodyparts3d:<part>, anatomy, CC BY 4.0, saved as one .glb) have their licence detected. For Smithsonian 3D,
+    any other URL, or a file on this machine (a model, an HDRI or an image), pass licence. A licence that does not
+    allow the use (no derivatives, unknown, all rights reserved, or non-commercial without non_commercial=True)
+    raises ToolError.
 
     Args:
         project: The project folder, or any folder inside it.

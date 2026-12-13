@@ -1,5 +1,6 @@
 """Asset sources for 3D shots (issue #91 phase 3b): Poly Haven, Smithsonian 3D, BodyParts3D and local files. The
 network is never used: the sources' answers are the shapes their APIs gave on 2026-12-13."""
+import dataclasses
 import hashlib
 import io
 import json
@@ -137,6 +138,72 @@ def test_a_local_file_is_copied_in_with_its_licence_and_a_gltf_brings_its_files(
         assets.plan(root, str(downloads / "lost.gltf"), licence="CC0-1.0")
 
 
+def _rock(folder, buf=b"buf"):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "scene.bin").write_bytes(buf)
+    (folder / "scene.gltf").write_text(json.dumps({"buffers": [{"uri": "scene.bin"}], "note": buf.decode()}))
+    return str(folder / "scene.gltf")
+
+
+def test_a_changed_local_file_of_the_same_name_is_not_taken_for_the_one_already_there(tmp_path):
+    root = tmp_path / "project"
+    first = _rock(tmp_path / "a")
+    assets.fetch(root, assets.plan(root, first, licence="CC0-1.0"), lambda q: True)
+    assert assets.plan(root, first, licence="CC0-1.0").present
+    (tmp_path / "a" / "scene.bin").write_bytes(b"edited")  # the model changed after it was copied
+    with pytest.raises(AssetError, match="already exists and is not this file"):
+        assets.plan(root, first, licence="CC0-1.0")
+    other = _rock(tmp_path / "b", b"other")  # another model that happens to share the name
+    with pytest.raises(AssetError, match="already exists and is not this file"):
+        assets.plan(root, other, licence="CC0-1.0")
+    p = assets.plan(root, other, licence="CC0-1.0", name="scene_b.gltf")  # in a folder of its own
+    assets.fetch(root, p, lambda q: True)
+    assert (root / "research/assets/scene_b/scene.bin").read_bytes() == b"other"
+    assert (root / "research/assets/scene/scene.bin").read_bytes() == b"buf"  # the first is untouched
+
+
+def test_a_file_another_asset_left_in_the_folder_is_never_replaced(tmp_path):
+    root = tmp_path / "project"
+    folder = root / "research/assets/scene"
+    folder.mkdir(parents=True)
+    (folder / "scene.bin").write_bytes(b"not ours")
+    with pytest.raises(AssetError, match="scene/scene.bin already exists and is not the file scene.gltf reads"):
+        assets.plan(root, _rock(tmp_path / "a"), licence="CC0-1.0")
+    assert (folder / "scene.bin").read_bytes() == b"not ours"
+
+
+def test_when_the_main_file_fails_the_files_it_reads_are_not_left_behind(tmp_path):
+    root = tmp_path / "project"
+    p = assets.plan(root, _rock(tmp_path / "a"), licence="CC0-1.0")
+
+    def broken(dest):
+        raise AssetError("the copy failed")
+
+    with pytest.raises(AssetError, match="the copy failed"):
+        assets.fetch(root, dataclasses.replace(p, make=broken), lambda q: True)
+    assert not any((root / "research/assets/scene").iterdir())
+
+
+def test_a_gltf_cannot_read_a_file_outside_its_folder_through_a_link(tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("key")
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "tex.png").symlink_to(secret)
+    (model / "m.gltf").write_text(json.dumps({"images": [{"uri": "tex.png"}]}))
+    with pytest.raises(AssetError, match="'tex.png', which leads outside its folder"):
+        assets.plan(tmp_path / "project", str(model / "m.gltf"), licence="CC0-1.0")
+
+
+def test_only_a_model_an_hdri_or_an_image_is_copied_from_this_machine(tmp_path, monkeypatch):
+    (tmp_path / "secrets.json").write_text("{}")
+    (tmp_path / "heart").write_text("x")
+    monkeypatch.chdir(tmp_path)
+    for path in ("secrets.json", "heart"):
+        with pytest.raises(AssetError, match="only a model, an HDRI or an image is copied"):
+            assets.plan(tmp_path / "project", path, licence="CC0-1.0")
+
+
 def test_a_path_that_is_not_a_file_is_still_a_url(tmp_path):
     assert sources.local("bodyparts3d:heart") is None and sources.local("https://x.org/a.glb") is None
     assert sources.local(str(tmp_path / "nothing.glb")) is None
@@ -174,6 +241,22 @@ def test_a_bodyparts3d_part_is_found_by_name_or_fma_id_and_credited(bp3d):
         assets.plan(bp3d, "bodyparts3d:hart")
     with pytest.raises(AssetError, match="holds none of the meshes"):
         assets.plan(bp3d, "bodyparts3d:liver")
+
+
+def test_a_bare_fma_number_names_a_part_and_a_changed_list_is_said_plainly(bp3d, monkeypatch):
+    assert assets.plan(bp3d, "bodyparts3d:7088").file == "research/assets/bodyparts3d_heart.glb"
+    assert assets.plan(bp3d, "bodyparts3d: fma7088 ").file == "research/assets/bodyparts3d_heart.glb"
+    monkeypatch.setattr(sources, "_text", lambda url: "id\tlabel\nFMA7088\theart\n")
+    with pytest.raises(AssetError, match="is not laid out as expected"):
+        assets.plan(bp3d, "bodyparts3d:heart")
+
+
+def test_a_bodyparts3d_mesh_changed_on_disk_is_not_taken_for_the_recorded_one(bp3d):
+    pytest.importorskip("trimesh")
+    f = assets.fetch(bp3d, assets.plan(bp3d, "bodyparts3d:heart"), lambda q: True)
+    f.path.write_bytes(b"edited")
+    with pytest.raises(AssetError, match="already exists and is not this file"):
+        assets.plan(bp3d, "bodyparts3d:heart")
 
 
 def test_a_bodyparts3d_part_is_its_meshes_joined_into_one_standing_glb(bp3d):
@@ -224,6 +307,68 @@ def test_a_certificate_python_does_not_trust_is_not_retried_and_says_how_to_fix_
         sources._Ranged(sources.BP3D_ZIP)
     with pytest.raises(AssetError, match="download failed: this computer does not trust"):
         assets._stream("https://dl.example/a.glb", tmp_path / "a.glb")
+
+
+class _Reply(io.BytesIO):
+    def __init__(self, body=b"", status=200, **headers):
+        super().__init__(body)
+        self.status, self.headers = status, headers
+
+
+def _server(monkeypatch, replies):
+    """assets._open answering a HEAD with the zip's size, then each GET with the next of `replies`."""
+    blob = bytes(range(256)) * 4
+    calls = []
+
+    def opener(req, timeout):
+        calls.append(req)
+        if req.get_method() == "HEAD":
+            return _Reply(**{"Accept-Ranges": "bytes", "Content-Length": str(len(blob))})
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        start, end = (int(n) for n in req.get_header("Range")[6:].split("-"))
+        return reply(blob, start, end)
+
+    monkeypatch.setattr(assets, "_open", opener)
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
+    return blob, calls
+
+
+def _part(blob, start, end):
+    return _Reply(blob[start:end + 1], 206, **{"Content-Range": f"bytes {start}-{end}/{len(blob)}"})
+
+
+def test_a_ranged_read_gets_the_bytes_it_asked_for_and_survives_a_dropped_connection(monkeypatch):
+    import http.client
+
+    def cut(blob, start, end):
+        return _Reply(blob[start:start + 3], 206, **{"Content-Range": f"bytes {start}-{end}/{len(blob)}"})
+
+    blob, calls = _server(monkeypatch, [http.client.RemoteDisconnected("gone"), cut, _part])
+    r = sources._Ranged(sources.BP3D_ZIP)
+    r.seek(100)
+    assert r.read(50) == blob[100:150] and len(calls) == 4  # the HEAD, a reset, a short body, then the part
+
+
+def test_a_server_that_ignores_the_range_is_refused_not_read_from_the_start(monkeypatch):
+    _server(monkeypatch, [lambda blob, start, end: _Reply(blob, 200)])
+    r = sources._Ranged(sources.BP3D_ZIP)
+    r.seek(100)
+    with pytest.raises(AssetError, match=r"did not send the part asked for \(HTTP 200"):
+        r.read(50)
+
+
+def test_a_ranged_read_the_server_refuses_is_not_retried(monkeypatch):
+    import urllib.error
+
+    _, calls = _server(monkeypatch, [urllib.error.HTTPError(sources.BP3D_ZIP, 404, "gone", {}, None)])
+    with pytest.raises(AssetError, match=r"refused the request \(HTTP 404\)"):
+        sources._Ranged(sources.BP3D_ZIP).read(10)
+    assert len(calls) == 2
+    _, calls = _server(monkeypatch, [ConnectionResetError()] * 4)
+    with pytest.raises(AssetError, match="failed after 4 tries: ConnectionResetError"):
+        sources._Ranged(sources.BP3D_ZIP).read(10)
 
 
 def test_https_trusts_the_systems_certificates_not_only_pythons_file():

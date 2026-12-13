@@ -426,19 +426,25 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
         raise AssetError(f"refused: {sources.SMITHSONIAN_LICENCE}")
     decide(lic, non_commercial)
     fname = _safe_name(name or src.name)
-    rel = f"{ASSETS_DIR}/{src.folder}/{fname}" if src.folder else f"{ASSETS_DIR}/{fname}"
+    folder = Path(fname).stem if name and src.folder else src.folder  # --name gives a folder of its own too
+    rel = f"{ASSETS_DIR}/{folder}/{fname}" if folder else f"{ASSETS_DIR}/{fname}"
     dest = root / rel
     present = False
     if dest.exists():
-        # the same file: its published checksum matches, or this very source was recorded as it (a mesh built
-        # from BodyParts3D, which has no checksum to compare)
-        recorded = any(e.get("file") == rel and e.get("url") == src.url for e in load(root))
-        same = recorded or src.digest and src.algo and file_digest(dest, src.algo) == src.digest and all(
-            (dest.parent / x.path).is_file() and x.digest and file_digest(dest.parent / x.path, x.algo) == x.digest
-            for x in src.parts)
+        if src.digest:  # the same file: its checksum, and every file it reads, match
+            same = bool(src.algo) and file_digest(dest, src.algo) == src.digest and all(
+                _same(dest.parent / x.path, x) for x in src.parts)
+        else:  # a mesh built from BodyParts3D has no checksum to compare: this source was recorded as this file
+            digest = file_digest(dest)
+            same = any(e.get("file") == rel and e.get("url") == src.url and e.get("sha256") == digest
+                       for e in load(root))
         if not same:
             raise AssetError(f"{rel} already exists and is not this file; pass --name to save it under another name")
         present = True
+    for x in src.parts:
+        if (dest.parent / x.path).exists() and not _same(dest.parent / x.path, x):
+            raise AssetError(f"{rel.rsplit('/', 1)[0]}/{x.path} already exists and is not the file {fname} reads; "
+                             "pass --name to save it in a folder of its own")
     # a file built or copied by manimvox records its canonical source (bodyparts3d:FMA7088, local:<name>)
     return Plan(url=src.url if src.make is not None else url, download_url=src.url, file=rel, size=src.size,
                 licence=lic.id, licence_stated=licence,
@@ -448,13 +454,24 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
                 parts=src.parts, make=src.make, site=src.site)
 
 
-def _fetch_parts(folder: Path, parts: tuple[Part, ...], download: Callable[[str, Path], None]) -> None:
+def _same(path: Path, x: Part) -> bool:
+    return path.is_file() and bool(x.digest) and file_digest(path, x.algo) == x.digest
+
+
+def _fetch_parts(folder: Path, parts: tuple[Part, ...], download: Callable[[str, Path], None],
+                 written: list[Path]) -> None:
     """Put the files an asset reads beside it: downloaded (with their checksum verified) or copied from this
-    machine. Each is written by its own temporary name, so one that is there is whole."""
+    machine. Each is written by its own temporary name, so one that is there is whole; one already there is kept
+    if it is the same file and never replaced if it is not. Each file written is added to `written`."""
     for x in parts:
         dest = folder / x.path
         if not dest.resolve().is_relative_to(folder.resolve()):
             raise AssetError(f"refused: {x.path!r} is outside the asset's folder")
+        if dest.exists():
+            if _same(dest, x):
+                continue
+            raise AssetError(f"{dest.name} is already in {folder.name}/ and is not the file this asset reads; "
+                             "pass --name to save it in a folder of its own")
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".part")
         try:
@@ -466,7 +483,10 @@ def _fetch_parts(folder: Path, parts: tuple[Part, ...], download: Callable[[str,
                 if x.digest and file_digest(tmp, x.algo) != x.digest:
                     raise AssetError(f"checksum mismatch for {x.url}: the {x.algo} of the download is not the one "
                                      "the source publishes; the file was discarded")
+            if dest.exists():
+                raise AssetError(f"{dest.name} appeared in {folder.name}/ while downloading")
             os.replace(tmp, dest)
+            written.append(dest)
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -500,9 +520,11 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
         if p.make is None:
             check_url(p.download_url)  # the API's file link obeys the same rule as the page the user named
         dest.parent.mkdir(parents=True, exist_ok=True)
-        _fetch_parts(dest.parent, p.parts, download or _stream)
+        written: list[Path] = []
         part = dest.with_name(dest.name + ".part")
+        done = False
         try:
+            _fetch_parts(dest.parent, p.parts, download or _stream, written)
             (p.make or (lambda d: (download or _stream)(p.download_url, d)))(part)
             if p.digest and file_digest(part, p.algo) != p.digest:
                 raise AssetError(f"checksum mismatch for {p.url}: the {p.algo} of the download is not the one the "
@@ -510,8 +532,12 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
             if dest.exists():
                 raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
             os.replace(part, dest)
+            done = True
         finally:
             part.unlink(missing_ok=True)
+            if not done:  # no half asset: the files it reads go with it
+                for w in written:
+                    w.unlink(missing_ok=True)
     f = Fetched(p, dest, file_digest(dest), dest.stat().st_size, dest.name.lower().endswith(ARCHIVES))
     record(root, f, today or datetime.date.today())
     return f

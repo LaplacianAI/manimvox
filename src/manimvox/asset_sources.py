@@ -15,13 +15,18 @@ files already on this machine (a Fab or Megascans download). Each returns an `as
 from __future__ import annotations
 
 import difflib
+import http.client as http_client
 import io
 import json
 import re
 import shutil
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
+from typing import TypeVar
 
 POLYHAVEN_API = "https://api.polyhaven.com"
 POLYHAVEN_RESOLUTIONS = ("1k", "2k", "4k", "8k", "16k")
@@ -106,6 +111,8 @@ SMITHSONIAN_LICENCE = ("Smithsonian 3D's API does not say a model's licence: ope
                        "terms, the model cannot be used")
 
 
+T = TypeVar("T")
+
 # ---- BodyParts3D -----------------------------------------------------------------------------------------------
 
 
@@ -117,18 +124,32 @@ class _Ranged(io.RawIOBase):
         a.check_url(url)
         self.url, self.pos = url, 0
         req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": a.http.USER_AGENT})
-        with self._open(req) as r:
-            if r.headers.get("Accept-Ranges") != "bytes":
-                raise a.AssetError(f"{url} cannot be read in parts (no range requests)")
-            self.size = int(r.headers["Content-Length"])
+        ranges, self.size = self._request(req, lambda r: (r.headers.get("Accept-Ranges"),
+                                                           int(r.headers["Content-Length"])))
+        if ranges != "bytes":
+            raise a.AssetError(f"{url} cannot be read in parts (no range requests)")
 
     @staticmethod
-    def _open(req):
+    def _request(req, read: Callable[[object], T]) -> T:
+        """One request and its reading, tried up to four times when the network fails (a dropped connection, a
+        body cut short, a 5xx); any other refusal, and a certificate the system does not trust, stop at once."""
         a = _assets()
-        try:
-            return a._open(req, timeout=60)
-        except OSError as e:
-            raise a.AssetError(f"{req.full_url}: {a.http.untrusted(e) or f'{type(e).__name__}: {e}'}") from None
+        last = ""
+        for i in range(4):
+            try:
+                with a._open(req, timeout=60) as r:
+                    return read(r)
+            except urllib.error.HTTPError as e:
+                if e.code not in a.http.RETRY_STATUS:
+                    raise a.AssetError(f"{req.full_url} refused the request (HTTP {e.code})") from None
+                last = f"HTTP {e.code}"
+            except (OSError, http_client.HTTPException) as e:
+                if hint := a.http.untrusted(e):
+                    raise a.AssetError(f"{req.full_url}: {hint}") from None
+                last = f"{type(e).__name__}: {e}"
+            if i < 3:
+                time.sleep(2**i)
+        raise a.AssetError(f"{req.full_url} failed after 4 tries: {last}")
 
     def seekable(self):
         return True
@@ -147,11 +168,21 @@ class _Ranged(io.RawIOBase):
         a = _assets()
         if self.pos >= self.size:
             return 0
-        end = min(self.size, self.pos + len(buf)) - 1
+        start, end = self.pos, min(self.size, self.pos + len(buf)) - 1
         req = urllib.request.Request(self.url, headers={"User-Agent": a.http.USER_AGENT,
-                                                        "Range": f"bytes={self.pos}-{end}"})
-        with self._open(req) as r:
-            data = r.read(end - self.pos + 1)
+                                                        "Range": f"bytes={start}-{end}"})
+
+        def read(r) -> bytes:
+            got = r.headers.get("Content-Range", "")
+            if r.status != 206 or not got.startswith(f"bytes {start}-"):  # a server that ignored the range
+                raise a.AssetError(f"{self.url} did not send the part asked for (HTTP {r.status}, Content-Range "
+                                   f"{got or 'none'}), so it cannot be read in parts")
+            data = r.read(end - start + 1)
+            if len(data) != end - start + 1:
+                raise http_client.IncompleteRead(data, end - start + 1 - len(data))
+            return data
+
+        data = self._request(req, read)
         buf[:len(data)] = data
         self.pos += len(data)
         return len(data)
@@ -161,6 +192,16 @@ def _text(url: str) -> str:
     a = _assets()
     return a.http.request("BodyParts3D", "GET", url, headers={}, timeout=60, opener=a._open,
                           resumable=False).decode("utf-8")
+
+
+def _table(url: str, header: tuple[str, ...]) -> list[list[str]]:
+    """The rows of one of BodyParts3D's tab-separated lists, after checking its header is the one expected."""
+    lines = _text(url).splitlines()
+    got = tuple(c.strip().lower() for c in lines[0].split("\t"))[:len(header)] if lines else ()
+    if got != header:
+        raise _assets().AssetError(f"{url} is not laid out as expected (columns {got}, not {header}); "
+                                   "BodyParts3D may have changed its lists")
+    return [[c.strip() for c in ln.split("\t")] for ln in lines[1:] if ln.count("\t") >= len(header) - 1]
 
 
 def bodyparts3d(spec: str) -> object:
@@ -173,11 +214,11 @@ def bodyparts3d(spec: str) -> object:
     if not want:
         raise a.AssetError("name a part: bodyparts3d:<FMA id or English name>, such as bodyparts3d:heart")
     concepts = {}  # FMA id -> English name
-    for line in _text(f"{BP3D}/partof_parts_list_e.txt").splitlines()[1:]:
-        cols = line.split("\t")
-        if len(cols) >= 3:
-            concepts[cols[0]] = cols[2].strip()
-    fma = want.upper() if want.upper() in concepts else next(
+    for line in _table(f"{BP3D}/partof_parts_list_e.txt", ("concept id", "representation id", "en")):
+        concepts[line[0]] = line[2]
+    key = want.upper().replace(" ", "")
+    key = f"FMA{key}" if key.isdigit() else key
+    fma = key if key in concepts else next(
         (k for k, v in concepts.items() if v.lower() == want.lower()), None)
     if fma is None:
         names = {v.lower(): v for v in concepts.values()}
@@ -185,9 +226,8 @@ def bodyparts3d(spec: str) -> object:
             names[n] for n in difflib.get_close_matches(want.lower(), names, n=5, cutoff=0.75)]
         hint = f" (did you mean: {', '.join(close)}?)" if close else ""
         raise a.AssetError(f"BodyParts3D has no part {want!r}{hint}; name one from {BP3D}/partof_parts_list_e.txt")
-    elements = sorted({cols[2].strip() for cols in (ln.split("\t") for ln in
-                       _text(f"{BP3D}/partof_element_parts.txt").splitlines()[1:])
-                       if len(cols) >= 3 and cols[0] == fma})
+    elements = sorted({cols[2] for cols in _table(f"{BP3D}/partof_element_parts.txt",
+                                                    ("concept id", "name", "element file id")) if cols[0] == fma})
     if not elements:
         raise a.AssetError(f"BodyParts3D has no meshes for {fma} ({concepts[fma]})")
     with zipfile.ZipFile(io.BufferedReader(_Ranged(BP3D_ZIP), 1 << 16)) as z:
@@ -233,6 +273,10 @@ def _bp3d_glb(members: list[str], dest: Path) -> None:
 # ---- a local file ----------------------------------------------------------------------------------------------
 
 
+LOCAL_SUFFIXES = frozenset({".glb", ".gltf", ".obj", ".stl", ".ply", ".fbx", ".usd", ".usda", ".usdc", ".usdz",
+                            ".hdr", ".exr", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"})
+
+
 def local(path: str) -> object | None:
     """A file on this machine (a Fab or Megascans download, a model you made), or None if `path` is not one. A
     .gltf brings the files it reads (its buffers and images, relative to it), saved beside it in a folder."""
@@ -242,6 +286,9 @@ def local(path: str) -> object | None:
     src = Path(path).expanduser()
     if not src.is_file():
         return None
+    if src.suffix.lower() not in LOCAL_SUFFIXES:
+        raise a.AssetError(f"only a model, an HDRI or an image is copied from this machine "
+                           f"({', '.join(sorted(LOCAL_SUFFIXES))}), not {src.name}")
     src = src.resolve()
     parts = []
     if src.suffix.lower() == ".gltf":
@@ -255,6 +302,8 @@ def local(path: str) -> object | None:
                 continue
             rel = _safe_part(uri)
             part = (src.parent / rel).resolve()
+            if not part.is_relative_to(src.parent):  # a link that leads out of the model's folder
+                raise a.AssetError(f"refused: {src.name} reads {uri!r}, which leads outside its folder")
             if not part.is_file():
                 raise a.AssetError(f"{src.name} reads {uri!r}, which is not beside it")
             parts.append(a.Part(rel, part.as_uri(), part.stat().st_size, "sha256", a.file_digest(part)))
