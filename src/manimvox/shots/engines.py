@@ -113,7 +113,7 @@ class FakeEngine(RenderEngine):
 
     def compile(self, shot, when, quality, times, root) -> Job:
         return Job(self.name, quality, list(times), {"shot": shot.data(root), "size": list(quality.size),
-                                                     "track": _track(shot, when, times)}, shot.files())
+                                                     "track": _track(shot, when, times)}, shot.depends())
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:
         from PIL import Image, ImageDraw
@@ -186,7 +186,7 @@ class BlenderEngine(RenderEngine):
             "motion_blur": settings.get("motion_blur", False) and len(times) > 1,
             "size": list(quality.size), "fps": quality.fps, "seed": 0,
         }
-        return Job(self.name, quality, list(times), data, shot.files())
+        return Job(self.name, quality, list(times), data, shot.depends())
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:
         from .blender_app import run_job

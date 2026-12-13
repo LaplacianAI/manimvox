@@ -21,6 +21,7 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 
 VERSION = 1
 FOLDER = "shots"  # in the project: shots/<name>.json
@@ -74,11 +75,16 @@ class Shot:
     fstop: float = 2.8
     moves: tuple[Move, ...] = ()
     marks: tuple[str, ...] = ()  # in the order they happen, without start and end
+    parts: tuple[Path, ...] = ()  # files the models read besides themselves: a .gltf's buffers and textures
 
     def files(self) -> list[Path]:
         """Every file the shot reads: what its picture depends on, besides the shot itself."""
         hdri = [Path(self.hdri)] if self.hdri not in BUILTIN_HDRIS else []
         return [*self.assets.values(), *hdri]
+
+    def depends(self) -> list[Path]:
+        """Every file the picture depends on: the shot's own files and the ones its models read."""
+        return [*self.files(), *self.parts]
 
     def data(self, root: Path) -> dict:
         """The shot as plain data, its files relative to `root`: what a render's cache key reads."""
@@ -120,10 +126,11 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     root = Path(root).resolve()
     errors: list[str] = []
 
-    def obj(value: object, kind: str, at: str) -> dict:
+    def obj(value: object, kind: str, at: str) -> dict | None:
+        """The object at `at`, its unknown keys reported; None (reported) when it is not an object."""
         if not isinstance(value, dict):
             errors.append(f"{at} must be an object, got {value!r}")
-            return {}
+            return None
         extra = sorted(set(value) - KEYS[kind])
         if extra:
             errors.append(f"{at}: {', '.join(map(repr, extra))} not in shot version {VERSION} (it knows "
@@ -159,8 +166,9 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
             return None
         return path
 
-    top = obj(raw, "shot", where)
+    top = obj(raw, "shot", where) or {}
     assets: dict[str, Path] = {}
+    parts: list[Path] = []
     raw_assets = top.get("assets")
     if not isinstance(raw_assets, dict) or not raw_assets:
         errors.append(f"{where}: 'assets' must name at least one model, such as "
@@ -171,10 +179,13 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
                 errors.append(f"assets: {aid!r} is not an asset id (lowercase letters, digits, - and _)")
                 continue
             spec = obj(spec, "asset", f"assets.{aid}")
-            path = inside(spec.get("file"), f"assets.{aid}.file", MODEL_TYPES) if spec else None
+            if spec is None:
+                continue
+            path = inside(spec.get("file"), f"assets.{aid}.file", MODEL_TYPES)
             if path is not None:
                 assets[aid] = path
-    world = obj(top.get("world", {}), "world", "world")
+                parts += gltf_parts(path, root, f"assets.{aid}.file", errors)
+    world = obj(top.get("world", {}), "world", "world") or {}
     hdri = world.get("hdri", "studio")
     if isinstance(hdri, str) and hdri in BUILTIN_HDRIS:
         hdri_value = hdri
@@ -206,12 +217,12 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
                 marks.append(m)
     known = ["start", *marks, "end"]
 
-    camera = obj(top.get("camera", {}), "camera", "camera")
+    camera = obj(top.get("camera", {}), "camera", "camera") or {}
     lens = number(camera.get("lens"), "camera.lens", 8, 300, 50.0)
     elevation = number(camera.get("elevation"), "camera.elevation", -80, 80, 18.0)
     focus, fstop = None, 2.8
     if "dof" in camera:
-        dof = obj(camera["dof"], "dof", "camera.dof")
+        dof = obj(camera["dof"], "dof", "camera.dof") or {}
         focus = dof.get("focus")
         ids = raw_assets if isinstance(raw_assets, dict) else {}
         if not isinstance(focus, str) or focus not in ids:
@@ -227,10 +238,10 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     for i, mv in enumerate(raw_moves):
         at = f"camera.moves[{i}]"
         mv = obj(mv, "move", at)
-        if not mv:
+        if mv is None:
             continue
         kind = mv.get("move")
-        if kind not in MOVES:
+        if not isinstance(kind, str) or kind not in MOVES:
             errors.append(f"{at}.move must be one of {', '.join(MOVES)}, got {kind!r}")
             continue
         ends = []
@@ -246,12 +257,40 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
             continue
         _, default, (lo, hi) = MOVES[kind]
         moves.append(Move(ends[0], ends[1], kind, number(mv.get("amount"), f"{at}.amount", lo, hi, default)))
+    strength = number(world.get("strength"), "world.strength", 0, 100, 1.0)
+    rotation = number(world.get("rotation"), "world.rotation", -360, 360, 0.0)
     if errors:
         raise ShotError(f"{where}:\n  " + "\n  ".join(errors))
-    return Shot(name=name, assets=assets, hdri=hdri_value,
-                strength=number(world.get("strength"), "world.strength", 0, 100, 1.0),
-                rotation=number(world.get("rotation"), "world.rotation", -360, 360, 0.0), ground=ground,
-                lens=lens, elevation=elevation, focus=focus, fstop=fstop, moves=tuple(moves), marks=tuple(marks))
+    return Shot(name=name, assets=assets, hdri=hdri_value, strength=strength, rotation=rotation, ground=ground,
+                lens=lens, elevation=elevation, focus=focus, fstop=fstop, moves=tuple(moves), marks=tuple(marks),
+                parts=tuple(dict.fromkeys(parts)))
+
+
+def gltf_parts(path: Path, root: Path, at: str, errors: list[str]) -> list[Path]:
+    """The files a .gltf reads besides itself (its buffers and images, by URI relative to it), which its picture
+    depends on as much as on the .gltf. A .glb holds them inside. Each must be in the project, like the shot's own
+    files; one missing or outside is reported in `errors`."""
+    if path.suffix.lower() != ".gltf":
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        errors.append(f"{at}: {path.name} is not a readable glTF: {e}")
+        return []
+    found = []
+    items = [*(data.get("buffers") or []), *(data.get("images") or [])] if isinstance(data, dict) else []
+    for item in items:
+        uri = item.get("uri") if isinstance(item, dict) else None
+        if not isinstance(uri, str) or uri.startswith("data:"):
+            continue  # embedded, or an image held in a buffer view
+        part = (path.parent / unquote(uri)).resolve()
+        if "://" in uri or not part.is_relative_to(root):
+            errors.append(f"{at}: {path.name} reads {uri!r}, which is outside the project")
+        elif not part.is_file():
+            errors.append(f"{at}: {path.name} reads {uri!r}, which does not exist")
+        else:
+            found.append(part)
+    return found
 
 
 @dataclass(frozen=True)

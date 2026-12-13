@@ -88,7 +88,9 @@ def cache_key(job: Job, root: Path, fingerprint: str) -> str:
 
 
 def frame_times(when: Timing, fps: int) -> list[float]:
-    """The time of every frame: one each 1/fps s from 0, as many as fit in the shot's length (at least one)."""
+    """The time of every frame: one each 1/fps s from 0, as many as fit in the shot's length (at least one). As in
+    any video, the last frame is 1/fps before `end`: a move that ends at `end` is held there by the next shot or
+    picture, and `preview --at end` shows where it arrives."""
     n = max(1, round(when.length * fps))
     return [round(i / fps, 6) for i in range(n)]
 
@@ -124,9 +126,6 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     job = eng.compile(shot, when, q, frame_times(when, q.fps), root)
     key = cache_key(job, root, eng.fingerprint())
     folder = root / OUT / name / f"{quality}-{key}"
-    for old in (root / OUT / name).glob(f"{quality}-*"):  # an older picture of this shot at this quality
-        if old != folder and old.is_dir():
-            shutil.rmtree(old, ignore_errors=True)
     folder.mkdir(parents=True, exist_ok=True)
     for part in folder.glob(".*.part.png"):  # cut short by an earlier run
         part.unlink(missing_ok=True)
@@ -137,6 +136,9 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     if todo:
         note(f"shots: rendering {len(todo)} {quality} frames of {name} with {eng.name}")
         device = eng.run(job, root, folder, todo, note)
+    for old in (root / OUT / name).glob(f"{quality}-*"):  # an older picture of this shot at this quality, kept
+        if old != folder and old.is_dir():                  # until this one is whole
+            shutil.rmtree(old, ignore_errors=True)
     return Rendered(folder, eng.name, quality, job.frames, len(todo), time.perf_counter() - t0, device, when)
 
 
@@ -154,12 +156,14 @@ def preview_shot(root: Path, name: str, at: str | float = "start", *, engine: st
     device, t0, drawn = "", time.perf_counter(), 0
     if not cached.is_file():
         work = root / OUT / name / f".preview-{key}"
-        shutil.rmtree(work, ignore_errors=True)
+        for old in (root / OUT / name).glob(".preview-*"):  # left by an interrupted preview
+            shutil.rmtree(old, ignore_errors=True)
         device = eng.run(job, root, work, [1], note)
         cached.parent.mkdir(parents=True, exist_ok=True)
         (work / frame_name(1)).replace(cached)
         shutil.rmtree(work, ignore_errors=True)
         drawn = 1
+        _prune_previews(cached)
     path = cached
     if out is not None:
         out = Path(out)
@@ -167,6 +171,17 @@ def preview_shot(root: Path, name: str, at: str | float = "start", *, engine: st
         shutil.copyfile(cached, out)
         path = out
     return Rendered(path, eng.name, "preview", 1, drawn, time.perf_counter() - t0, device, when)
+
+
+KEEP_PREVIEWS = 20  # a shot's newest previews kept, so a look-and-fix loop does not fill the disk
+
+
+def _prune_previews(newest: Path) -> None:
+    """Keep `newest` and the shot's other most recent previews, KEEP_PREVIEWS in all."""
+    others = [p for p in newest.parent.glob("preview-*.png") if p != newest]
+    others.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in others[KEEP_PREVIEWS - 1:]:
+        old.unlink(missing_ok=True)
 
 
 def check_shot(root: Path, name: str) -> tuple[Shot, list[str]]:

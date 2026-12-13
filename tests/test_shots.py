@@ -63,6 +63,14 @@ def test_a_shot_reads_with_its_defaults(tmp_path):
      "must come after 'from'"),
     ({"assets": MODEL, "camera": {"moves": [{"from": "start", "to": "end", "move": "push_in", "amount": 1}]}},
      "amount must be a number from 0 to 0.9"),
+    ({"assets": MODEL, "world": {"strength": 500}}, "world.strength must be a number from 0 to 100"),
+    ({"assets": MODEL, "world": {"rotation": "90"}}, "world.rotation must be a number"),
+    ({"assets": MODEL, "camera": {"moves": [{"from": "start", "to": "end", "move": ["orbit"]}]}},
+     "move must be one of orbit"),
+    ({"assets": MODEL, "camera": {"moves": [{}]}}, "camera.moves[0].move must be one of"),
+    ({"assets": {"thing": {}}}, "assets.thing.file must be a file path"),
+    ({"assets": {**MODEL, "other": {}}}, "assets.other.file must be a file path"),
+    ({"assets": {"thing": []}}, "assets.thing must be an object"),
 ])
 def test_a_bad_shot_says_what_is_wrong(tmp_path, shot, says):
     assert says in _errors(tmp_path, shot)
@@ -329,3 +337,59 @@ def test_the_agent_tools(tmp_path, monkeypatch):
     off = _project(tmp_path / "off", experimental=[])
     with pytest.raises(tools.ToolError, match="experimental and off"):
         tools.shots_status(str(off))
+
+
+def _gltf(root: Path, uris: list[str]) -> None:
+    gltf = {"asset": {"version": "2.0"}, "buffers": [{"uri": uris[0], "byteLength": 4}],
+            "images": [{"uri": u} for u in uris[1:]] + [{"uri": "data:image/png;base64,AA=="}]}
+    (root / "research" / "assets" / "m.gltf").write_text(json.dumps(gltf))
+
+
+def test_a_gltfs_buffers_and_textures_are_part_of_the_picture(tmp_path):
+    root = _project(tmp_path, {"assets": {"thing": {"file": "research/assets/m.gltf"}}})
+    assets = root / "research" / "assets"
+    (assets / "m.bin").write_bytes(b"1234")
+    (assets / "skin tex.png").write_bytes(b"png")
+    _gltf(root, ["m.bin", "skin%20tex.png"])
+    shot = load_shot(root, "demo")
+    assert [p.name for p in shot.parts] == ["m.bin", "skin tex.png"]
+    a = render_shot(root, "demo", engine="fake", length=0.2)
+    (assets / "skin tex.png").write_bytes(b"another texture")
+    b = render_shot(root, "demo", engine="fake", length=0.2)
+    assert b.path != a.path and b.drawn == b.frames
+    warnings = check_shot(root, "demo")[1]  # only the file the shot names needs a licence record
+    assert len(warnings) == 1 and warnings[0].startswith("research/assets/m.gltf has no source or licence")
+    for uris, says in ((["gone.bin"], "reads 'gone.bin', which does not exist"),
+                       (["../../../x.bin"], "outside the project"),
+                       (["https://example.com/m.bin"], "outside the project")):
+        _gltf(root, uris)
+        with pytest.raises(ShotError, match=says):
+            load_shot(root, "demo")
+
+
+def test_a_failed_render_keeps_the_last_whole_one(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    old = render_shot(root, "demo", engine="fake", length=0.3)
+
+    def broken(self, job, root, out, frames, progress=lambda _: None):
+        raise ShotsError("the engine fell over")
+
+    monkeypatch.setattr(engines.FakeEngine, "run", broken)
+    with pytest.raises(ShotsError):
+        render_shot(root, "demo", engine="fake", length=0.5)
+    assert len(list(old.path.glob("*.png"))) == 3  # still there, whole
+    monkeypatch.undo()
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "shots")
+    new = render_shot(root, "demo", engine="fake", length=0.5)
+    assert not old.path.exists() and new.path.exists()  # replaced once the new one is whole
+
+
+def test_only_the_newest_previews_are_kept(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    monkeypatch.setattr(render, "KEEP_PREVIEWS", 3)
+    stale = root / "build" / "shots" / "demo" / ".preview-cut"
+    stale.mkdir(parents=True)
+    for t in ("0.1", "0.2", "0.3", "0.4", "0.5"):
+        preview_shot(root, "demo", t, engine="fake")
+    left = sorted(p.name for p in (root / "build" / "shots" / "demo").glob("preview-*.png"))
+    assert len(left) == 3 and not stale.exists()
