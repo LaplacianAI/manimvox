@@ -43,6 +43,8 @@ def test_a_light_brings_its_hdri_and_strength_unless_given(tmp_path):
     ({"assets": {"a": {**TWO["a"], "color": "#ffffff"}}}, "color tints a material"),
     ({"assets": {"a": {**TWO["a"], "material": "metal", "color": "red"}}}, "color must be #rrggbb"),
     ({"world": {"light": "moon"}}, "world.light must be one of studio, clinical"),
+    ({"assets": {"a": {**TWO["a"], "material": ["skin"]}}}, "material must be one of skin"),
+    ({"world": {"light": {}}}, "world.light must be one of studio"),
     ({"marks": ["m"], "camera": {"moves": [{"from": "start", "to": "m", "move": "rack_focus", "focus": "b"}]}},
      "rack_focus needs camera.dof"),
     ({"camera": {"dof": {"focus": "a"}, "moves": [{"from": "start", "to": "end", "move": "rack_focus"}]}},

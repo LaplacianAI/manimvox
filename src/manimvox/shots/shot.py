@@ -168,7 +168,9 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     def named_fault(kind: str, name: object) -> bool:
         """Report the faults of a project preset this shot names (or of presets.json, when the name is in no table):
         a fault in a preset no shot names stops nothing. True when there was one to report."""
-        found = faults.get((kind, name)) if isinstance(name, str) else None
+        if not isinstance(name, str):  # not a name at all: the shot's own fault, said by the caller
+            return False
+        found = faults.get((kind, name))
         if not found and name not in (all_materials if kind == "materials" else all_lights):
             found = faults.get(FILE_FAULT)
         errors.extend(found or [])
