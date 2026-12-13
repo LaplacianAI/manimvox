@@ -71,6 +71,8 @@ def test_a_shot_reads_with_its_defaults(tmp_path):
     ({"assets": {"thing": {}}}, "assets.thing.file must be a file path"),
     ({"assets": {**MODEL, "other": {}}}, "assets.other.file must be a file path"),
     ({"assets": {"thing": []}}, "assets.thing must be an object"),
+    ({"assets": MODEL, "camera": {"lens": 10 ** 400}}, "camera.lens must be a number from 8 to 300"),
+    ({"assets": MODEL, "marks": ["2"]}, "'2' looks like a time in seconds"),
 ])
 def test_a_bad_shot_says_what_is_wrong(tmp_path, shot, says):
     assert says in _errors(tmp_path, shot)
@@ -331,6 +333,11 @@ def test_the_agent_tools(tmp_path, monkeypatch):
     root = _project(tmp_path, shots={"engine": "fake"})
     st = tools.shots_status(str(root))
     assert st.engine == "fake" and st.ready and st.shots == ["demo"]
+    c = tools.check_shot(str(root), "demo")
+    assert c.assets == {"thing": "research/assets/m.glb"} and c.moves == ["orbit open->close 90"]
+    assert c.marks == ["open", "close"] and "no source or licence" in c.warnings[0]
+    with pytest.raises(tools.ToolError, match="no shot shots/nope.json"):
+        tools.check_shot(str(root), "nope")
     p = tools.preview_shot(str(root), "demo", at="open", times=["open=1"])
     assert Path(p.path).is_file() and p.seconds_into_shot == 1 and p.marks["close"] == 3 and not p.cached
     assert "no source or licence" in p.warnings[0]
@@ -405,3 +412,31 @@ def test_only_the_newest_previews_are_kept(tmp_path, monkeypatch):
     for t in ("0.6", "0.7"):
         preview_shot(root, "demo", t, engine="fake")
     assert first.exists()  # 0.4 and 0.5 went instead
+
+
+def test_an_unknown_engine_in_series_json_is_named(tmp_path, monkeypatch, capsys):
+    from manimvox import tools
+    from manimvox.cli import main
+
+    root = _project(tmp_path, shots={"engine": "blendr"})
+    monkeypatch.chdir(root)
+    assert main(["shots", "status"]) == 1
+    assert "series.json shots.engine: unknown render engine 'blendr' (known: blender, fake)" in capsys.readouterr().err
+    with pytest.raises(tools.ToolError, match="unknown render engine 'blendr'"):
+        tools.shots_status(str(root))
+
+
+def test_blender_is_looked_up_once_a_call_and_again_when_it_may_have_changed(monkeypatch, tmp_path):
+    from manimvox.shots import blender_app
+
+    calls = []
+    monkeypatch.setattr(blender_app, "require_blender", lambda: calls.append(1) or (tmp_path / "blender", (5, 3, 1)))
+    eng = engines.BlenderEngine()
+    assert eng.status().ready and eng.fingerprint().startswith("blender 5.3.1 bridge ") and eng._app()
+    assert len(calls) == 1
+    monkeypatch.setenv("MANIMVOX_BLENDER", str(tmp_path / "other"))
+    eng.status()
+    assert len(calls) == 2  # another Blender named
+    monkeypatch.setattr(engines.BlenderEngine, "FRESH", 0.0)
+    eng.status()
+    assert len(calls) == 3  # a minute later: read again, in case it was upgraded

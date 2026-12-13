@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -145,31 +146,39 @@ class BlenderEngine(RenderEngine):
     licence = "GPL-3.0-or-later (Blender; the pictures it renders are yours)"
     description = "Blender: EEVEE for previews and drafts, Cycles for finals"
 
+    FRESH = 60.0  # seconds a lookup of Blender is reused: one per preview or render, yet an upgrade is seen
+
     def __init__(self) -> None:
-        self._version: str | None = None
+        self._found: tuple[float, str, Path, str] | None = None  # when, MANIMVOX_BLENDER then, path, version
+
+    def _lookup(self) -> tuple[Path, str]:
+        """Blender's path and version (starting it to ask), reused for FRESH seconds while MANIMVOX_BLENDER is
+        unchanged. Raises BlenderError."""
+        from .blender_app import ENV, require_blender
+
+        env = os.environ.get(ENV, "")
+        if self._found and time.monotonic() - self._found[0] < self.FRESH and self._found[1] == env:
+            return self._found[2], self._found[3]
+        path, version = require_blender()
+        self._found = (time.monotonic(), env, path, ".".join(map(str, version)))
+        return path, self._found[3]
 
     def status(self) -> EngineStatus:
-        from .blender_app import BlenderError, require_blender
+        from .blender_app import BlenderError
 
         try:
-            path, version = require_blender()
+            path, version = self._lookup()
         except BlenderError as e:
             return EngineStatus(False, str(e))
-        self._version = ".".join(map(str, version))
-        return EngineStatus(True, f"Blender {self._version} at {path}")
+        return EngineStatus(True, f"Blender {version} at {path}")
 
     def _app(self) -> Path:
-        from .blender_app import require_blender
-
-        path, version = require_blender()
-        self._version = ".".join(map(str, version))
-        return path
+        return self._lookup()[0]
 
     def fingerprint(self) -> str:
         from .blender_app import BRIDGE
 
-        self._app()  # read again each time: Blender may have been upgraded since this engine was made
-        return f"blender {self._version} bridge {hashlib.sha256(BRIDGE.read_bytes()).hexdigest()[:16]}"
+        return f"blender {self._lookup()[1]} bridge {hashlib.sha256(BRIDGE.read_bytes()).hexdigest()[:16]}"
 
     def compile(self, shot, when, quality, times, root) -> Job:
         rel = lambda p: Path(p).relative_to(root).as_posix()

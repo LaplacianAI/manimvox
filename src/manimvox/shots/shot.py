@@ -142,8 +142,12 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     def number(value: object, at: str, lo: float, hi: float, default: float) -> float:
         if value is None:
             return default
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
-                or not lo <= value <= hi:
+        try:  # an int too large for a float is out of range like any other
+            ok = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) \
+                and lo <= value <= hi
+        except OverflowError:
+            ok = False
+        if not ok:
             errors.append(f"{at} must be a number from {lo:g} to {hi:g}, got {value!r}")
             return default
         return float(value)
@@ -211,6 +215,8 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
         for m in raw_marks:
             if not isinstance(m, str) or not NAME.fullmatch(m):
                 errors.append(f"marks: {m!r} is not a mark name (lowercase letters, digits, - and _)")
+            elif _is_number(m):
+                errors.append(f"marks: {m!r} looks like a time in seconds; give the mark a name with a letter")
             elif m in EDGES:
                 errors.append(f"marks: {m!r} is a mark every shot already has; leave it out")
             elif m in marks:
@@ -266,6 +272,14 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     return Shot(name=name, assets=assets, hdri=hdri_value, strength=strength, rotation=rotation, ground=ground,
                 lens=lens, elevation=elevation, focus=focus, fstop=fstop, moves=tuple(moves), marks=tuple(marks),
                 parts=tuple(dict.fromkeys(parts)))
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
 
 
 def gltf_parts(path: Path, root: Path, at: str, errors: list[str]) -> list[Path]:

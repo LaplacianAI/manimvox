@@ -53,9 +53,14 @@ def settings(root: Path) -> dict:
 
 
 def engine_name(root: Path, override: str | None = None) -> str:
+    """The engine to render with: `override`, else series.json's shots.engine, else blender. Raises ShotsError
+    when it is not a known engine."""
+    from .engines import engine_names
+
     name = override or settings(root).get("engine", DEFAULT_ENGINE)
-    if not isinstance(name, str):
-        raise ShotsError(f"series.json: shots.engine must be an engine's name, got {name!r}")
+    if not isinstance(name, str) or name not in engine_names():
+        where = "" if override else "series.json shots.engine: "
+        raise ShotsError(f"{where}unknown render engine {name!r} (known: {', '.join(engine_names())})")
     return name
 
 
@@ -98,14 +103,10 @@ def frame_times(when: Timing, fps: int) -> list[float]:
 
 def _prepare(root: Path, name: str, engine: str | None, times: dict[str, float] | None, length: float | None):
     from ..experimental import require
-    from .engines import UnknownEngine
 
     require("shots", root)
     shot = load_shot(root, name)
-    try:
-        eng = get_engine(engine_name(root, engine))
-    except UnknownEngine as e:
-        raise ShotsError(str(e)) from e
+    eng = get_engine(engine_name(root, engine))
     missing = eng.check(shot)
     if missing:
         raise ShotsError(f"the {eng.name} engine cannot draw shot {name}: {'; '.join(missing)}")

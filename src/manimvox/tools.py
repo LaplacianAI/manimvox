@@ -854,6 +854,36 @@ def shots_status(project: str) -> ShotsStatusResult:
 
 
 @dataclass
+class ShotCheckResult:
+    name: str
+    assets: dict[str, str]  # asset id -> its model file, relative to the project
+    marks: list[str]  # in order, without start and end
+    moves: list[str]  # each camera move as "kind from->to amount"
+    warnings: list[str]  # files with no source or licence on record
+
+
+@_tool
+def check_shot(project: str, name: str) -> ShotCheckResult:
+    """EXPERIMENTAL: check the shot shots/<name>.json without rendering it (no engine needed): a shot that is not
+    valid is an error listing every fault; a valid one comes back with warnings for model or HDRI files with no
+    source or licence in research/assets.json. Needs the experimental feature "shots".
+
+    Args:
+        project: The project folder.
+        name: The shot, as in shots/<name>.json.
+    """
+    from .experimental import require
+    from .shots.render import check_shot as check
+
+    root = _open(project).root
+    require("shots", root)
+    shot, warnings = check(root, name)
+    return ShotCheckResult(shot.name, {k: v.relative_to(root).as_posix() for k, v in shot.assets.items()},
+                           list(shot.marks), [f"{m.kind} {m.start}->{m.end} {m.amount:g}" for m in shot.moves],
+                           warnings)
+
+
+@dataclass
 class ShotPreviewResult:
     path: str  # the PNG, in the project's build/shots/<name>/
     seconds_into_shot: float
@@ -1394,8 +1424,8 @@ def export_edit(project: str, name: str, voice: str | None = None, allow_downloa
 TOOLS = (new_project, brief_questions, write_brief, draft, render, check, contact_sheet, voices, prepare_voice,
          list_blocks, add_block, join, index, package, doctor, fetch_asset, list_assets, probe_media, new_edit,
          render_edit, transcribe_media, sync_media, export_edit, experimental, gpu_status, preview_gpu_block,
-         shots_status, preview_shot, render_shot)
-# the tool for each command a skill may name; `gpu status` is gpu_status (`gpu preview`, preview_gpu_block), `shots status` is shots_status (`shots preview`, preview_shot; `shots render`, render_shot) and `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
+         shots_status, check_shot, preview_shot, render_shot)
+# the tool for each command a skill may name; `gpu status` is gpu_status (`gpu preview`, preview_gpu_block), `shots status` is shots_status (`shots check`, check_shot; `shots preview`, preview_shot; `shots render`, render_shot) and `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
 COMMANDS = {"new": "new_project", "brief": "write_brief", "draft": "draft", "render": "render", "check": "check", "sheets": "contact_sheet", "voices": "voices",
             "add": "add_block", "join": "join", "index": "index", "package": "package", "doctor": "doctor",
             "assets": "fetch_asset", "edit": "render_edit", "experimental": "experimental",
