@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import http
 from .base import VoiceError
 
 
@@ -54,7 +55,7 @@ def scoped_env(**values: str) -> Iterator[None]:
 
 
 def fetch(url: str, dest: Path) -> None:
-    with urllib.request.urlopen(url, timeout=60) as r, open(dest, "wb") as f:
+    with urllib.request.urlopen(url, timeout=60, context=http.TLS) as r, open(dest, "wb") as f:
         shutil.copyfileobj(r, f, length=1 << 20)
 
 

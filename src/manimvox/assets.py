@@ -330,7 +330,7 @@ class _PublicHTTPS(urllib.request.HTTPSHandler):
 
 
 # every request for an asset, its API metadata included, goes through this opener
-_open = urllib.request.build_opener(_PublicRedirects, _PublicHTTPS).open
+_open = urllib.request.build_opener(_PublicRedirects, _PublicHTTPS(context=http.TLS)).open
 
 
 def resolve(url: str, resolution: str = "") -> Source:

@@ -217,13 +217,23 @@ def test_a_certificate_python_does_not_trust_is_not_retried_and_says_how_to_fix_
         raise _untrusted()
 
     monkeypatch.setattr(assets, "_open", opener)
-    with pytest.raises(Exception, match=r"unable to get local issuer certificate.*SSL_CERT_FILE") as e:
+    with pytest.raises(Exception, match=r"does not trust the server's certificate \(unable to get local issuer certificate\)") as e:
         sources._text(f"{sources.BP3D}/partof_parts_list_e.txt")
     assert len(calls) == 1 and "lines already spoken" not in str(e.value)
-    with pytest.raises(AssetError, match="SSL_CERT_FILE"):
+    with pytest.raises(AssetError, match="does not trust"):
         sources._Ranged(sources.BP3D_ZIP)
-    with pytest.raises(AssetError, match="download failed: this Python does not trust"):
+    with pytest.raises(AssetError, match="download failed: this computer does not trust"):
         assets._stream("https://dl.example/a.glb", tmp_path / "a.glb")
+
+
+def test_https_trusts_the_systems_certificates_not_only_pythons_file():
+    import truststore
+
+    from manimvox.voice import http
+
+    assert isinstance(http.TLS, truststore.SSLContext) and http.TLS.check_hostname
+    handlers = [h for h in assets._open.__self__.handlers if isinstance(h, assets._PublicHTTPS)]
+    assert handlers and handlers[0]._context is http.TLS
 
 
 def test_the_tool_and_the_command_take_a_resolution(tmp_path, web, monkeypatch, capsys):

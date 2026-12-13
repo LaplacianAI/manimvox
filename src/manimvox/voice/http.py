@@ -10,14 +10,18 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TypeVar
 from urllib.error import HTTPError
 
+import truststore
+
 from .. import __version__
 from .base import VoiceError
 
 T = TypeVar("T")
 RETRY_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+# every HTTPS request trusts the certificates the system trusts: Python's own CA file can lack a root the system has
+TLS = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 # Cloudflare refuses urllib's default "Python-urllib" agent on some services (Gnani.ai: error 1010)
 USER_AGENT = f"manimvox/{__version__}"
-_urlopen = urllib.request.urlopen
+_urlopen = urllib.request.build_opener(urllib.request.HTTPSHandler(context=TLS)).open
 
 
 def _scrub(text: str, secrets: Sequence[str]) -> str:
@@ -30,14 +34,12 @@ def _scrub(text: str, secrets: Sequence[str]) -> str:
 
 
 def untrusted(e: BaseException) -> str:
-    """For a certificate this Python does not trust, what is wrong and how to fix it; otherwise ''."""
+    """For a certificate the system does not trust, what is wrong and what to look at; otherwise ''."""
     reason = getattr(e, "reason", e)
     if not isinstance(reason, ssl.SSLCertVerificationError):
         return ""
-    return (f"this Python does not trust the server's certificate ({reason.verify_message}); if the site opens in "
-            "a browser, the server's root is missing from Python's store: point SSL_CERT_FILE at your system's "
-            "roots (macOS: security find-certificate -a -p /System/Library/Keychains/"
-            "SystemRootCertificates.keychain > roots.pem; Linux: /etc/ssl/certs/ca-certificates.crt)")
+    return (f"this computer does not trust the server's certificate ({reason.verify_message}): check the clock, "
+            "and whether a proxy or antivirus intercepts HTTPS; its root must be in the system's certificates")
 
 
 def _describe(e: BaseException | None) -> str:
