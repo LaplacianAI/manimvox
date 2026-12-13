@@ -4540,6 +4540,7 @@ dependencies = [
     { name = "pillow" },
     { name = "pycairo" },
     { name = "soundfile" },
+    { name = "truststore" },
 ]
 
 [package.optional-dependencies]
@@ -4657,6 +4658,7 @@ requires-dist = [
     { name = "soundfile", specifier = ">=0.12" },
     { name = "trimesh", marker = "extra == 'dev'", specifier = ">=5.0,<6" },
     { name = "trimesh", marker = "extra == 'trimesh'", specifier = ">=5.0,<6" },
+    { name = "truststore", specifier = ">=0.10,<1" },
     { name = "vtk", marker = "extra == 'pyvista'", specifier = ">=9.4,<10" },
     { name = "wgpu", marker = "extra == 'gpu'", specifier = ">=0.33" },
     { name = "zensical", marker = "extra == 'docs'", specifier = ">=0.0.71,<0.1" },

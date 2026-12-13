@@ -13,11 +13,12 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .voice import http
@@ -124,6 +125,16 @@ def decide(lic: Licence, non_commercial: bool = False) -> None:
 
 
 @dataclass(frozen=True)
+class Part:
+    """A file an asset brings along (a glTF's .bin or texture), saved at `path` relative to the asset's file."""
+    path: str
+    url: str  # https, or file: for a local copy
+    size: int | None = None
+    algo: str = ""
+    digest: str = ""
+
+
+@dataclass(frozen=True)
 class Source:
     url: str  # where the bytes come from
     name: str  # file name to save as
@@ -134,11 +145,15 @@ class Source:
     licence: str = ""  # as the source publishes it
     title: str = ""
     credit: str = ""  # built from what the source publishes
-    site: str = ""  # "Zenodo", "Wikimedia Commons" or ""
+    site: str = ""  # "Zenodo", "Wikimedia Commons", "Poly Haven", ... or ""
+    parts: tuple[Part, ...] = ()  # files that go beside it (a glTF's .bin and textures)
+    folder: str = ""  # a folder of its own in research/assets/, for an asset of several files
+    make: Callable[[Path], None] | None = field(default=None, compare=False, repr=False)  # writes it, not `url`
 
 
 def _json(url: str, service: str):
-    body = http.request(service, "GET", url, headers={"Accept": "application/json"}, timeout=30, opener=_open)
+    body = http.request(service, "GET", url, headers={"Accept": "application/json"}, timeout=30, opener=_open,
+                        resumable=False)
     try:
         return json.loads(body)
     except ValueError:
@@ -315,14 +330,18 @@ class _PublicHTTPS(urllib.request.HTTPSHandler):
 
 
 # every request for an asset, its API metadata included, goes through this opener
-_open = urllib.request.build_opener(_PublicRedirects, _PublicHTTPS).open
+_open = urllib.request.build_opener(_PublicRedirects, _PublicHTTPS(context=http.TLS)).open
 
 
-def resolve(url: str) -> Source:
-    """What `url` is: for Zenodo and Wikimedia Commons from their API, otherwise just the URL."""
+def resolve(url: str, resolution: str = "") -> Source:
+    """What `url` is: for Zenodo, Wikimedia Commons, Poly Haven and Smithsonian 3D from their API or URL,
+    otherwise just the URL."""
+    from . import asset_sources as sources
+
     check_url(url)
     p = urllib.parse.urlparse(url)
-    found = _zenodo(url, p) or _wikimedia(url, p)
+    found = _zenodo(url, p) or _wikimedia(url, p) or sources.polyhaven(url, p, resolution) or \
+        sources.smithsonian(url, p)
     if found:
         return found
     name = urllib.parse.unquote(p.path.rstrip("/").rsplit("/", 1)[-1])
@@ -348,12 +367,21 @@ class Plan:
     digest: str = ""
     page: str = ""
     present: bool = False  # the same file is already there: nothing to download
+    parts: tuple[Part, ...] = ()
+    make: Callable[[Path], None] | None = field(default=None, compare=False, repr=False)
+    site: str = ""
 
     def question(self) -> str:
         size = f", {_megabytes(self.size)}" if self.size else ""
         nc = " (non-commercial use only)" if self.non_commercial else ""
-        return (f"Download {self.url}{size} to {self.file}? Licence {self.licence}{nc}, {self.licence_basis}. "
-                f"Credit: {self.credit}")
+        files = f" with {len(self.parts)} files it reads" if self.parts else ""
+        if self.site == "this machine":
+            what = f"Copy {self.url.removeprefix('local:')}{files}{size} into the project as {self.file}?"
+        elif self.make is not None:
+            what = f"Download {self.url} from {self.site}{size} and save it as {self.file}?"
+        else:
+            what = f"Download {self.url}{files}{size} to {self.file}?"
+        return f"{what} Licence {self.licence}{nc}, {self.licence_basis}. Credit: {self.credit}"
 
 
 def _megabytes(n: int) -> str:
@@ -369,9 +397,18 @@ def _safe_name(name: str) -> str:
 
 
 def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = "",
-         non_commercial: bool = False) -> Plan:
-    """Look up the source, check the licence and the destination. Reads the source's API; never the file."""
-    src = resolve(url)
+         non_commercial: bool = False, resolution: str = "") -> Plan:
+    """Look up the source, check the licence and the destination. Reads the source's API; never the file. `url`
+    is a URL, bodyparts3d:<part>, or a file on this machine; `resolution` picks a Poly Haven size (1k, 2k, ...)."""
+    from . import asset_sources as sources
+
+    if resolution and resolution not in sources.POLYHAVEN_RESOLUTIONS:
+        raise AssetError(f"--resolution {resolution!r} picks a Poly Haven size: "
+                         f"{', '.join(sources.POLYHAVEN_RESOLUTIONS)}")
+    if url.startswith("bodyparts3d:"):
+        src = sources.bodyparts3d(url)
+    else:
+        src = sources.local(url) or resolve(url, resolution)
     detected = normalise(src.licence) if src.licence else None
     stated = normalise(licence) if licence else None
     if detected is not None:
@@ -388,20 +425,82 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
         lic, basis = stated, "stated by the agent"
     else:
         lic, basis = Licence("", "unknown"), ""
+    if lic.kind == "unknown" and src.site == "Smithsonian 3D":
+        raise AssetError(f"refused: {sources.SMITHSONIAN_LICENCE}")
     decide(lic, non_commercial)
+    if resolution and src.site != "Poly Haven":
+        raise AssetError(f"--resolution picks a Poly Haven size; {src.site or 'this source'} has no sizes")
     fname = _safe_name(name or src.name)
-    dest = root / ASSETS_DIR / fname
-    rel = f"{ASSETS_DIR}/{fname}"
+    folder = Path(fname).stem if name and src.folder else src.folder  # --name gives a folder of its own too
+    rel = f"{ASSETS_DIR}/{folder}/{fname}" if folder else f"{ASSETS_DIR}/{fname}"
+    dest = root / rel
+    # a file built or copied by manimvox records its canonical source (bodyparts3d:FMA7088, local:<name>)
+    record_url = src.url if src.make is not None else url
     present = False
+
+    def kept(path: Path, x: Part) -> bool:  # a file it reads with no published checksum: recorded with the asset
+        return _same(path, x) or (not x.digest and recorded and path.is_file())
+
+    recorded = False
     if dest.exists():
-        same = src.digest and src.algo and file_digest(dest, src.algo) == src.digest
+        digest = file_digest(dest)
+        recorded = any(e.get("file") == rel and e.get("url") == record_url and e.get("sha256") == digest
+                       for e in load(root))
+        if src.digest:  # the same file by its checksum; a file it reads that went missing is fetched again
+            same = bool(src.algo) and file_digest(dest, src.algo) == src.digest
+        else:  # no checksum to compare (a mesh built from BodyParts3D): this source was recorded as this file
+            same = recorded
         if not same:
             raise AssetError(f"{rel} already exists and is not this file; pass --name to save it under another name")
-        present = True
-    return Plan(url=url, download_url=src.url, file=rel, size=src.size, licence=lic.id, licence_stated=licence,
+        present = all(kept(dest.parent / x.path, x) for x in src.parts)
+    for x in src.parts:
+        if (dest.parent / x.path).exists() and not kept(dest.parent / x.path, x):
+            raise AssetError(f"{rel.rsplit('/', 1)[0]}/{x.path} already exists and is not the file {fname} reads; "
+                             "pass --name to save it in a folder of its own")
+    # a file built or copied by manimvox records its canonical source (bodyparts3d:FMA7088, local:<name>)
+    return Plan(url=record_url, download_url=src.url, file=rel, size=src.size,
+                licence=lic.id, licence_stated=licence,
                 licence_detected=src.licence, licence_basis=basis,
                 credit=_one_line(credit) or src.credit or f"{src.page or url} ({lic.id})",
-                non_commercial=lic.kind == "nc", algo=src.algo, digest=src.digest, page=src.page, present=present)
+                non_commercial=lic.kind == "nc", algo=src.algo, digest=src.digest, page=src.page, present=present,
+                parts=src.parts, make=src.make, site=src.site)
+
+
+def _same(path: Path, x: Part) -> bool:
+    return path.is_file() and bool(x.digest) and file_digest(path, x.algo) == x.digest
+
+
+def _fetch_parts(folder: Path, parts: tuple[Part, ...], download: Callable[[str, Path], None],
+                 written: list[Path]) -> None:
+    """Put the files an asset reads beside it: downloaded (with their checksum verified) or copied from this
+    machine. Each is written by its own temporary name, so one that is there is whole; one already there is kept
+    if it is the same file and never replaced if it is not. Each file written is added to `written`."""
+    for x in parts:
+        dest = folder / x.path
+        if not dest.resolve().is_relative_to(folder.resolve()):
+            raise AssetError(f"refused: {x.path!r} is outside the asset's folder")
+        if dest.exists():
+            if _same(dest, x) or not x.digest:  # plan kept one with no checksum only when the asset is recorded
+                continue
+            raise AssetError(f"{dest.name} is already in {folder.name}/ and is not the file this asset reads; "
+                             "pass --name to save it in a folder of its own")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".part")
+        try:
+            if x.url.startswith("file:"):
+                shutil.copyfile(urllib.request.url2pathname(urllib.parse.urlparse(x.url).path), tmp)
+            else:
+                check_url(x.url)
+                download(x.url, tmp)
+                if x.digest and file_digest(tmp, x.algo) != x.digest:
+                    raise AssetError(f"checksum mismatch for {x.url}: the {x.algo} of the download is not the one "
+                                     "the source publishes; the file was discarded")
+            if dest.exists():
+                raise AssetError(f"{dest.name} appeared in {folder.name}/ while downloading")
+            os.replace(tmp, dest)
+            written.append(dest)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _stream(url: str, dest: Path) -> None:
@@ -411,7 +510,7 @@ def _stream(url: str, dest: Path) -> None:
             while chunk := r.read(1 << 20):
                 f.write(chunk)
     except OSError as e:
-        raise AssetError(f"download failed: {type(e).__name__}: {e}") from None
+        raise AssetError(f"download failed: {http.untrusted(e) or f'{type(e).__name__}: {e}'}") from None
 
 
 @dataclass(frozen=True)
@@ -430,19 +529,30 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
     if not p.present:
         if not confirm(p.question()):
             raise AssetError(f"not downloaded: {p.question()} Ask the user, then rerun with --yes")
-        check_url(p.download_url)  # the API's file link obeys the same rule as the page the user named
+        if p.make is None:
+            check_url(p.download_url)  # the API's file link obeys the same rule as the page the user named
         dest.parent.mkdir(parents=True, exist_ok=True)
+        written: list[Path] = []
         part = dest.with_name(dest.name + ".part")
+        done = False
         try:
-            (download or _stream)(p.download_url, part)
-            if p.digest and file_digest(part, p.algo) != p.digest:
-                raise AssetError(f"checksum mismatch for {p.url}: the {p.algo} of the download is not the one the "
-                                 "source publishes; the file was discarded")
-            if dest.exists():
-                raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
-            os.replace(part, dest)
+            _fetch_parts(dest.parent, p.parts, download or _stream, written)
+            # the main file already there and whole (only a file it reads was missing) is kept, not fetched again
+            # (with no checksum, plan let it be only when this source was recorded as it)
+            if not (dest.exists() and (not p.digest or file_digest(dest, p.algo) == p.digest)):
+                (p.make or (lambda d: (download or _stream)(p.download_url, d)))(part)
+                if p.digest and file_digest(part, p.algo) != p.digest:
+                    raise AssetError(f"checksum mismatch for {p.url}: the {p.algo} of the download is not the one "
+                                     "the source publishes; the file was discarded")
+                if dest.exists():
+                    raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
+                os.replace(part, dest)
+            done = True
         finally:
             part.unlink(missing_ok=True)
+            if not done:  # no half asset: the files it reads go with it
+                for w in written:
+                    w.unlink(missing_ok=True)
     f = Fetched(p, dest, file_digest(dest), dest.stat().st_size, dest.name.lower().endswith(ARCHIVES))
     record(root, f, today or datetime.date.today())
     return f
@@ -467,6 +577,8 @@ def record(root: Path, f: Fetched, today: datetime.date) -> None:
              "licence": p.licence, "licence_stated": p.licence_stated, "licence_detected": p.licence_detected,
              "licence_basis": p.licence_basis, "credit": p.credit, "non_commercial": p.non_commercial,
              "fetched": today.isoformat()}
+    if p.parts:  # the files it reads, beside it: covered by the same record
+        entry["parts"] = [x.path for x in p.parts]
     items = [a for a in load(root) if a.get("file") != p.file] + [entry]
     path = root / ASSETS_JSON
     path.parent.mkdir(parents=True, exist_ok=True)

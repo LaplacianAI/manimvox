@@ -35,6 +35,8 @@ dependencies = [
   # so every image, clip, chart and screenshot fails to draw. Lift the cap with a Manim release that fixes it.
   "pillow>=10,<13",
   "pycairo>=1.14,<2",
+  # HTTPS trusts what the system trusts (macOS Keychain, Windows store), not only Python's own CA file
+  "truststore>=0.10,<1",
 ]
 
 [project.optional-dependencies]

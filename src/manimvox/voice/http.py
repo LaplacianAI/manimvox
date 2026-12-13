@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import http.client
+import ssl
 import time
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from typing import TypeVar
 from urllib.error import HTTPError
 
+import truststore
+
 from .. import __version__
 from .base import VoiceError
 
 T = TypeVar("T")
 RETRY_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+# every HTTPS request trusts the certificates the system trusts: Python's own CA file can lack a root the system has
+TLS = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 # Cloudflare refuses urllib's default "Python-urllib" agent on some services (Gnani.ai: error 1010)
 USER_AGENT = f"manimvox/{__version__}"
-_urlopen = urllib.request.urlopen
+_urlopen = urllib.request.build_opener(urllib.request.HTTPSHandler(context=TLS)).open
 
 
 def _scrub(text: str, secrets: Sequence[str]) -> str:
@@ -28,7 +33,19 @@ def _scrub(text: str, secrets: Sequence[str]) -> str:
     return text
 
 
+def untrusted(e: BaseException) -> str:
+    """For a certificate the system does not trust, what is wrong and what to look at; otherwise ''."""
+    reason = getattr(e, "reason", e)
+    if not isinstance(reason, ssl.SSLCertVerificationError):
+        return ""
+    why = getattr(reason, "verify_message", None) or (reason.args[-1] if reason.args else "unverified")
+    return (f"this computer does not trust the server's certificate ({why}): check the clock, "
+            "and whether a proxy or antivirus intercepts HTTPS; its root must be in the system's certificates")
+
+
 def _describe(e: BaseException | None) -> str:
+    if e is not None and (hint := untrusted(e)):
+        return hint
     if isinstance(e, HTTPError):
         return f"HTTP {e.code}"
     return str(e) or type(e).__name__
@@ -87,6 +104,8 @@ def request(
     def retryable(e: Exception) -> bool:
         if isinstance(e, HTTPError):
             return e.code in RETRY_STATUS
+        if untrusted(e):  # the same certificate fails every time
+            return False
         # URLError, timeouts, connection resets; and a body cut short or a dropped connection
         return isinstance(e, (OSError, http.client.HTTPException))
 
@@ -103,4 +122,6 @@ def request(
     except VoiceError:
         raise
     except Exception as e:  # noqa: BLE001 - http.client can echo a header value in its message
+        if hint := untrusted(e):
+            raise VoiceError(f"{service} request failed: {hint}") from None
         raise VoiceError(f"{service} request failed: {type(e).__name__}: {_scrub(str(e), secrets)}") from None
