@@ -24,6 +24,24 @@ from ..shots.timeline import PLACES, ShotUse
 from .gpu import GpuEvent
 
 
+class MarkEvent(GpuEvent):
+    """A mark placed when its play begins; placing one twice, or before a mark the shot lists earlier, stops the
+    episode there rather than after Manim has rendered it all."""
+
+    def record(self, start: float, dur: float, play: object = None) -> None:
+        super().record(start, dur, play)
+        use, order = self.handle.layer, self.handle._marks
+        placed = [e for e in use.events if e.verb == "mark"]
+        name = self.values["mark"]
+        if sum(e.values["mark"] == name for e in placed) > 1:
+            raise ValueError(f"shot {use.name}: mark {name!r} is placed twice; place each mark once")
+        later = [e.values["mark"] for e in placed
+                 if order.index(e.values["mark"]) > order.index(name) and e.t <= start]
+        if later:
+            raise ValueError(f"shot {use.name}: mark {name!r} is placed after {later[0]!r}, which the shot lists "
+                             f"later (its marks in order: {', '.join(order)})")
+
+
 class ShotHandle:
     """One shot of an episode. Its verbs return animations; play them, or hand them to say() or steps()."""
 
@@ -48,7 +66,7 @@ class ShotHandle:
         if name not in self._marks:
             raise ValueError(f"shot {self.name} has no mark {name!r} (its marks: {', '.join(self._marks) or 'none'}; "
                              "start and end are placed by the shot itself)")
-        return GpuEvent(self, "mark", 0.0, values={"mark": name})
+        return MarkEvent(self, "mark", 0.0, values={"mark": name})
 
 
 def _box(mob: Mobject) -> list[float]:

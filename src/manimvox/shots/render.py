@@ -1,11 +1,11 @@
 """Render a shot (issue #91 section 5; experimental, feature "shots"): one preview frame, or every frame of a draft
 or final, cached and resumed.
 
-Frames go in build/shots/<name>/<quality>-<key>/, numbered from 00001.png. The key is a hash of everything the
+Frames go in build/shots/<name>/<quality>-<engine>-<key>/, numbered from 00001.png. The key is a hash of everything the
 picture depends on: the engine's job (the shot, its timing, the quality's settings), the bytes of every file it
 reads, and the engine's own version. An unchanged shot is never rendered again, and an interrupted render goes on
 from the frames already there: each frame is written whole or not at all. A new key replaces the shot's older
-frames of that quality, so only the latest are kept."""
+frames of that quality and engine, so only the latest are kept."""
 from __future__ import annotations
 
 import hashlib
@@ -138,7 +138,8 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     key = cache_key(job, root, eng.fingerprint())
     if use and not re.fullmatch(r"[A-Za-z0-9_.-]+", use):  # an episode's stem may hold any of these
         raise ShotsError(f"use must be letters, digits, _, . and -, got {use!r}")
-    prefix = f"{quality}-{use}-" if use else f"{quality}-"
+    # the engine is in the name, so a draft drawn by the fake engine in a pinch never replaces Blender's frames
+    prefix = f"{quality}-{eng.name}-{use}-" if use else f"{quality}-{eng.name}-"
     folder = root / OUT / name / f"{prefix}{key}"
     folder.mkdir(parents=True, exist_ok=True)
     for part in folder.glob(".*.part.png"):  # cut short by an earlier run
@@ -150,8 +151,9 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     if todo:
         note(f"shots: rendering {len(todo)} {quality} frames of {name} with {eng.name}")
         device = eng.run(job, root, folder, todo, note)
-    for old in (root / OUT / name).glob(prefix + "?" * len(key)):  # an older picture of this use and quality, kept
-        if old != folder and old.is_dir():                  # until this one is whole
+    # an older picture of this use, quality and engine, kept until this one is whole
+    for old in (root / OUT / name).glob(prefix + "?" * len(key)):
+        if old != folder and old.is_dir():
             shutil.rmtree(old, ignore_errors=True)
     return Rendered(folder, eng.name, quality, job.frames, len(todo), time.perf_counter() - t0, device, when)
 

@@ -205,7 +205,7 @@ def test_an_episode_shows_its_shot_on_the_narration_clock(tmp_path, framed):
     mp4 = render_episode(pr, pr.episode("ep01"), "draft", None, note=notes.append)
     uses = stl.load(pr.build_dir / "ep01_hello" / "shots.json")
     assert len(uses) == 1 and set(uses[0].marks()) == {"open", "close"}
-    (folder,) = (pr.root / "build" / "shots" / "demo").glob("draft-ep01_hello.0-*")
+    (folder,) = (pr.root / "build" / "shots" / "demo").glob("draft-fake-ep01_hello.0-*")
     shot = np.asarray(Image.open(folder / "00001.png").convert("RGB"), np.int32)
     assert shot.shape[:2] == ((480, 427) if framed else (480, 854))  # the box's own size and shape
     on = _frame_at(mp4, 1.5).astype(np.int32)
@@ -249,7 +249,7 @@ def test_an_episode_with_a_hyphen_in_its_name_renders_its_shot(tmp_path):
     root = _shot_project(tmp_path)
     (root / "series.json").write_text(json.dumps({"series": "x", "experimental": ["shots"]}))
     r = render_shot(root, "demo", engine="fake", length=0.2, use="ep01-intro.0")
-    assert r.path.name.startswith("draft-ep01-intro.0-") and r.frames == 2
+    assert r.path.name.startswith("draft-fake-ep01-intro.0-") and r.frames == 2
 
 
 def test_bloom_is_not_mentioned_for_a_shot_when_post_gpu_is_off(tmp_path, monkeypatch):
@@ -264,3 +264,56 @@ def test_bloom_is_not_mentioned_for_a_shot_when_post_gpu_is_off(tmp_path, monkey
     notes = []
     assert runner.render_episode(pr, pr.episode("ep01"), "draft", None, note=notes.append) == "rendered"
     assert not any("glow" in n for n in notes) and any("not \"enabled\"" in n for n in notes)
+
+
+def test_a_hidden_shots_clock_starts_when_it_is_first_shown():
+    use = _use(shown=False, events=[Event(5.0, 1.0, "show"), Event(7.0, 0.0, "mark", {"mark": "open"}),
+                                    Event(9.0, 1.0, "hide")])
+    assert use.start() == 5.0 and use.marks() == {"open": 2.0} and use.length(20.0) == 5.0
+    assert use.frame(5.0, 10, 50) == 1 and use.frame(6.0, 10, 50) == 11  # nothing drawn for 2 s to 5 s
+    assert _use(shown=False).start() is None and _use().start() == 2.0
+
+
+def test_a_mark_placed_twice_or_out_of_order_stops_at_its_line(kit):
+    from manimvox.kit.gpu import stamp
+    from manimvox.kit.shots import new_shot
+
+    h = new_shot(_Scene(), "demo")
+    stamp(h.mark("close"), 2.0)
+    with pytest.raises(ValueError, match="'open' is placed after 'close', which the shot lists later"):
+        stamp(h.mark("open"), 3.0)
+    h = new_shot(_Scene(), "demo")
+    stamp(h.mark("open"), 2.0)
+    with pytest.raises(ValueError, match="'open' is placed twice"):
+        stamp(h.mark("open"), 3.0)
+
+
+def test_a_final_whose_shot_engine_cannot_render_stops_before_manim(tmp_path, monkeypatch):
+    from manimvox import runner
+    from manimvox.shots import engines
+
+    pr = _episode(tmp_path, 's = self.shot("demo")')
+    monkeypatch.setattr(engines.FakeEngine, "status", lambda self: engines.EngineStatus(False, "no GPU today"))
+    monkeypatch.setattr(runner, "_render", lambda *a, **k: pytest.fail("Manim ran"))
+    with pytest.raises(runner.RenderError, match="its engine cannot render here: no GPU today"):
+        runner.render_episode(pr, pr.episode("ep01"), "final", None, note=lambda s: None)
+
+
+def test_another_engines_frames_are_kept(tmp_path):
+    from manimvox.shots import engines
+    from manimvox.shots.render import render_shot
+
+    root = _shot_project(tmp_path)
+    (root / "series.json").write_text(json.dumps({"series": "x", "experimental": ["shots"]}))
+
+    class Other(engines.FakeEngine):
+        name = "other"
+
+    engines.register("other", Other)
+    try:
+        a = render_shot(root, "demo", engine="fake", length=0.2, use="ep01.0")
+        b = render_shot(root, "demo", engine="other", length=0.2, use="ep01.0")
+        assert a.path.is_dir() and b.path.is_dir() and a.path != b.path  # a fallback never replaces the real frames
+    finally:
+        engines._FACTORIES.pop("other")
+        engines._LIVE.pop("other", None)

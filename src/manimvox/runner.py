@@ -96,6 +96,16 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
             require("shots", project.root)
         except ExperimentalOff as e:
             raise RenderError(f"{ep.stem} shows a 3D shot (self.shot): {e}") from e
+        if quality == "final":  # a final draws its shots with the project's engine: it must work here
+            from .shots.engines import get_engine
+            from .shots.render import ShotsError, engine_name
+
+            try:
+                status = get_engine(engine_name(project.root)).status()
+            except ShotsError as e:
+                raise RenderError(f"{ep.stem} shows a 3D shot: {e}") from e
+            if not status.ready:
+                raise RenderError(f"{ep.stem} shows a 3D shot, and its engine cannot render here: {status.detail}")
     backend = _gpu_backend(project, quality, gpu_fallback, note) if gpu else None
     if backend is None and not layers:
         gpu = False  # effects only, and nothing to draw them on: the plain render, not a clear one to composite
@@ -453,8 +463,9 @@ def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, q
     if not uses:  # self.shot() is in the code but never ran (a branch not taken)
         return []
     w, h, fps = video_info(made)
-    rate = round(float(Fraction(fps).limit_denominator(1001)))
-    episode_end = frame_count(made) / rate
+    exact = Fraction(fps).limit_denominator(1001)  # the compositor's clock
+    rate = round(float(exact))  # shots render at whole frames a second; each frame is drawn at its own time
+    episode_end = float(frame_count(made) / exact)
     engine = engine_name(project.root)
     if quality == "draft" and not get_engine(engine).status().ready:
         note(f"warning: the {engine} engine cannot render here ({get_engine(engine).status().detail}), so this "
@@ -462,7 +473,7 @@ def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, q
         engine = "fake"
     out = []
     for i, use in enumerate(uses):
-        if use.end(episode_end) <= use.t0 and not use.shown:
+        if use.start() is None:
             continue  # never on screen
         rect = _shot_rect(use, w, h)
         try:
