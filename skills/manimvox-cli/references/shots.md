@@ -31,7 +31,7 @@ Presets are optional: they name a look so you do not tune numbers. `manimvox sho
                     "lamps": [{"kind": "area", "azimuth": -40, "elevation": 45, "power": 800, "kelvin": 6500}]}}}
 ```
 
-A material takes `like`, `color`, `emission` (#rrggbb), and `roughness`, `metallic`, `transmission`, `subsurface`, `coat`, `sheen` (0 to 1), `ior`, `emission_strength`. A light takes `like`, `hdri`, `strength`, `background` (#rrggbb, or null for the HDRI) and `lamps`, which replace the built-in's: each `kind` (`area` or `sun`), `azimuth` (0 is where the camera starts, positive to its right), `elevation`, `distance` (subject radii), `power` (watts; a sun's strength), `kelvin`, `size` (subject radii; a sun's angle in degrees). Your own models are any glTF in the project, made however you like.
+A material takes `like`, `color`, `emission` (#rrggbb), and `roughness`, `metallic`, `transmission`, `subsurface`, `coat`, `sheen` (0 to 1), `ior`, `emission_strength`. A light takes `like`, `hdri`, `strength`, `background` (#rrggbb, or null for the HDRI) and `lamps`, which replace the built-in's: each `kind` (`area` or `sun`), `azimuth` (0 is where the camera starts, positive to its right), `elevation`, `distance` (subject radii), `power` (watts; a sun's strength), `kelvin`, `size` (subject radii; a sun's angle in degrees). Your own models are any glTF in the project, made however you like. To fetch one: `manimvox assets add https://polyhaven.com/a/<id>` (CC0 models and HDRIs), `bodyparts3d:<organ>` (anatomy), a Smithsonian 3D `.glb` link with `--licence`, or a file you downloaded with `--licence` and `--credit`; each is recorded for its credit line and `shots check` stops warning about it.
 
 ## In an episode
 

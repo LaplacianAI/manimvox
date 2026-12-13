@@ -1134,28 +1134,32 @@ class AssetResult:
 
 @_tool
 def fetch_asset(project: str, url: str, licence: str = "", credit: str = "", name: str = "",
-                non_commercial: bool = False, yes: bool = False) -> AssetResult:
+                non_commercial: bool = False, yes: bool = False, resolution: str = "") -> AssetResult:
     """Fetch a real file an explainer needs (a 3D model, a scan, a dataset, an image) into the project's
     research/assets/, and record its source, licence and credit line in research/assets.json and FACTS.md. Without
     yes=True nothing is downloaded: the result (ok=False) holds the details in `ask`; put them to the user, and
-    with their go-ahead call again with yes=True. Zenodo records and Wikimedia Commons files have their licence
-    detected and their checksum verified; for any other URL pass licence. A licence that does not allow the use
+    with their go-ahead call again with yes=True. Zenodo, Wikimedia Commons, Poly Haven (CC0: HDRIs, and glTF
+    models with their textures) and BodyParts3D (bodyparts3d:<part>, anatomy, CC BY 4.0, saved as one .glb) have
+    their licence detected; for Smithsonian 3D, any other URL, or a file on this machine pass licence. A licence that does not allow the use
     (no derivatives, unknown, all rights reserved, or non-commercial without non_commercial=True) raises ToolError.
 
     Args:
         project: The project folder, or any folder inside it.
-        url: A Zenodo record or file URL, a Wikimedia Commons file page, or any https URL to the file.
+        url: A Zenodo record or file URL, a Wikimedia Commons file page, a Poly Haven page
+            (https://polyhaven.com/a/<id>), a Smithsonian 3D .glb link, any https URL to the file,
+            bodyparts3d:<FMA id or English name> such as bodyparts3d:heart, or a file on this machine.
         licence: The licence the source states, e.g. "CC-BY-4.0"; needed unless the source publishes it.
         credit: The credit line to show on screen; by default built from what the source publishes.
         name: The file name to save as; by default the one in the URL.
         non_commercial: True only when the user agreed the video is never used commercially.
         yes: True only when the user has agreed to this download.
+        resolution: A Poly Haven size: 1k, 2k, 4k, 8k (default 2k for an HDRI, 1k for a model).
     """
     from . import assets
     from .project import find_project
 
     root = find_project(Path(project).expanduser())
-    p = assets.plan(root, url, licence, credit, name, non_commercial)
+    p = assets.plan(root, url, licence, credit, name, non_commercial, resolution)
     base = {"url": p.url, "licence": p.licence, "licence_basis": p.licence_basis, "credit": p.credit,
                 "non_commercial": p.non_commercial, "size": p.size}
     if not yes and not p.present:

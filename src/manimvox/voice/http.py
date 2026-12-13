@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import ssl
 import time
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -28,7 +29,20 @@ def _scrub(text: str, secrets: Sequence[str]) -> str:
     return text
 
 
+def untrusted(e: BaseException) -> str:
+    """For a certificate this Python does not trust, what is wrong and how to fix it; otherwise ''."""
+    reason = getattr(e, "reason", e)
+    if not isinstance(reason, ssl.SSLCertVerificationError):
+        return ""
+    return (f"this Python does not trust the server's certificate ({reason.verify_message}); if the site opens in "
+            "a browser, the server's root is missing from Python's store: point SSL_CERT_FILE at your system's "
+            "roots (macOS: security find-certificate -a -p /System/Library/Keychains/"
+            "SystemRootCertificates.keychain > roots.pem; Linux: /etc/ssl/certs/ca-certificates.crt)")
+
+
 def _describe(e: BaseException | None) -> str:
+    if e is not None and (hint := untrusted(e)):
+        return hint
     if isinstance(e, HTTPError):
         return f"HTTP {e.code}"
     return str(e) or type(e).__name__
@@ -87,6 +101,8 @@ def request(
     def retryable(e: Exception) -> bool:
         if isinstance(e, HTTPError):
             return e.code in RETRY_STATUS
+        if untrusted(e):  # the same certificate fails every time
+            return False
         # URLError, timeouts, connection resets; and a body cut short or a dropped connection
         return isinstance(e, (OSError, http.client.HTTPException))
 
@@ -103,4 +119,6 @@ def request(
     except VoiceError:
         raise
     except Exception as e:  # noqa: BLE001 - http.client can echo a header value in its message
+        if hint := untrusted(e):
+            raise VoiceError(f"{service} request failed: {hint}") from None
         raise VoiceError(f"{service} request failed: {type(e).__name__}: {_scrub(str(e), secrets)}") from None
