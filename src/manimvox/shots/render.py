@@ -11,13 +11,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .engines import QUALITIES, Job, frame_name, get_engine
+from .engines import QUALITIES, Job, Quality, frame_name, get_engine
 from .shot import Shot, Timing, load_shot, timing
 
 OUT = Path("build") / "shots"
@@ -118,16 +119,27 @@ def _prepare(root: Path, name: str, engine: str | None, times: dict[str, float] 
 
 def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | None = None,
                 times: dict[str, float] | None = None, length: float | None = None,
+                size: tuple[int, int] | None = None, fps: int | None = None, use: str = "",
                 note: Callable[[str], None] = lambda _: None) -> Rendered:
-    """Every frame of shot `name` at `quality` ("draft" or "final"), rendering only those not already there."""
+    """Every frame of shot `name` at `quality` ("draft" or "final"), rendering only those not already there. `size`
+    and `fps` replace the quality's own, as an episode needs them (a framed shot is its box's size). `use` names
+    one use of the shot, such as an episode's (ep01.0): a render replaces older frames of its own use only."""
     if quality not in ("draft", "final"):
         raise ShotsError(f"a shot renders as draft or final, got {quality!r} (for one frame, preview it)")
     root = Path(root).resolve()
     shot, eng, when = _prepare(root, name, engine, times, length)
     q = QUALITIES[quality]
+    if size is not None or fps is not None:
+        q = Quality(q.name, tuple(size or q.size), fps or q.fps)
+        if min(q.size) < 16 or q.fps < 1:
+            raise ShotsError(f"a shot is at least 16x16 pixels at 1 fps or more, got {q.size[0]}x{q.size[1]} at "
+                             f"{q.fps} fps")
     job = eng.compile(shot, when, q, frame_times(when, q.fps), root)
     key = cache_key(job, root, eng.fingerprint())
-    folder = root / OUT / name / f"{quality}-{key}"
+    if use and not re.fullmatch(r"[A-Za-z0-9_.]+", use):
+        raise ShotsError(f"use must be letters, digits, _ and ., got {use!r}")
+    prefix = f"{quality}-{use}-" if use else f"{quality}-"
+    folder = root / OUT / name / f"{prefix}{key}"
     folder.mkdir(parents=True, exist_ok=True)
     for part in folder.glob(".*.part.png"):  # cut short by an earlier run
         part.unlink(missing_ok=True)
@@ -138,7 +150,7 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     if todo:
         note(f"shots: rendering {len(todo)} {quality} frames of {name} with {eng.name}")
         device = eng.run(job, root, folder, todo, note)
-    for old in (root / OUT / name).glob(f"{quality}-*"):  # an older picture of this shot at this quality, kept
+    for old in (root / OUT / name).glob(prefix + "?" * len(key)):  # an older picture of this use and quality, kept
         if old != folder and old.is_dir():                  # until this one is whole
             shutil.rmtree(old, ignore_errors=True)
     return Rendered(folder, eng.name, quality, job.frames, len(todo), time.perf_counter() - t0, device, when)
