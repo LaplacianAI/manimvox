@@ -895,6 +895,7 @@ class PresetsResult:
     materials: list[PresetInfo]
     lights: list[PresetInfo]
     moves: list[PresetInfo]  # camera moves: what each one's amount means
+    faults: list[str] = field(default_factory=list)  # shots/presets.json's faults: those presets are left out
 
 
 @_tool
@@ -908,19 +909,18 @@ def list_presets(project: str) -> PresetsResult:
     """
     from .experimental import require
     from .shots import presets as ps
-    from .shots.shot import FOLDER, ShotError, hdri_in
+    from .shots.shot import FOLDER, hdri_in
 
     root = _open(project).root
     require("shots", root)
     materials, lights, faults = ps.project_presets(root / FOLDER, lambda v, at, errs: hdri_in(root, v, at, errs))
-    if faults:  # every fault here, though a shot reports only those of the presets it names
-        raise ShotError("shots/presets.json:\n  " + "\n  ".join(f for fs in faults.values() for f in fs))
 
     return PresetsResult(
         [PresetInfo(n, ps.DESCRIBE_MATERIALS.get(n) or "the project's own", n not in ps.MATERIALS) for n in materials],
         [PresetInfo(n, ps.DESCRIBE_LIGHTS.get(n) or "the project's own", n not in ps.LIGHTS) for n in lights],
         [PresetInfo(n, f"amount: {d}" + (f" (default {dflt:g})" if n != "rack_focus" else ""))
-         for n, (d, dflt, _) in ps.MOVES.items()])
+         for n, (d, dflt, _) in ps.MOVES.items()],
+        [f for fs in faults.values() for f in fs])  # every fault, though a shot reports only those it names
 
 
 @dataclass

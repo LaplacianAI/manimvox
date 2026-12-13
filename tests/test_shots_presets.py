@@ -85,13 +85,15 @@ def test_a_project_adds_its_own_materials_and_lights(tmp_path):
     ({"lights": {"lab": {"lamps": [{"kind": "spot"}]}}}, "kind must be area or sun"),
     ({"lights": {"lab": {"hdri": "../sky.exr"}}}, "outside the project"),
     ({"textures": {}}, "must be an object with"),
+    ({"materials": {"x": {"like": ["metal"]}}}, "like must be a built-in material"),
+    ({"lights": {"x": {"like": {}}}}, "like must be a built-in light"),
 ])
 def test_a_bad_project_preset_says_what_is_wrong(tmp_path, own, says):
     from manimvox import tools
 
     root, _ = _two(tmp_path, {}, own)  # a shot that names none of them is not stopped
-    with pytest.raises(tools.ToolError, match=says):
-        tools.list_presets(str(root))
+    r = tools.list_presets(str(root))
+    assert any(says in f for f in r.faults) and len(r.materials) >= 8  # the usable ones are still listed
 
 
 def test_a_bad_preset_stops_only_the_shots_that_name_it(tmp_path):
@@ -152,8 +154,10 @@ def test_the_presets_are_listed_with_the_projects_own(tmp_path, monkeypatch, cap
     assert main(["shots", "presets"]) == 0
     assert "enamel" in capsys.readouterr().out
     (root / "shots" / "presets.json").write_text("{not json")
-    with pytest.raises(tools.ToolError, match="not readable as JSON"):
-        tools.list_presets(str(root))
+    broken = tools.list_presets(str(root))
+    assert "not readable as JSON" in broken.faults[0] and broken.materials[0].name == "skin"
+    assert main(["shots", "presets"]) == 0
+    assert "warning: shots/presets.json: not readable as JSON" in capsys.readouterr().err
 
 
 def test_kelvin_runs_warm_to_cool():

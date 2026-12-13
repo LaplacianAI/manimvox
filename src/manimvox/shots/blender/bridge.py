@@ -14,12 +14,12 @@
 """Render a job: {"root", "models", "hdri", "track", "engine", "size", "samples", "frames", "out", ...}.
 
 `models` maps an asset id to a glTF file relative to `root`; they are framed together. `track` holds, for every
-frame of the shot (from 1), the camera's [azimuth in degrees, distance as a multiple of the distance that frames
-the models whole, elevation in degrees, slide to its right in model radii]. `materials` maps an asset id to the
+frame of the shot (from 1), the camera's [azimuth in degrees, distance as a multiple of the distance that frames the
+models whole, elevation in degrees, slide to its right in model radii]. `materials` maps an asset id to the
 Principled BSDF inputs that replace its materials (or {"kind": "xray", ...}); `background` is what the camera sees
 behind the models (linear RGB, or null for the HDRI); `lamps` are lamps aimed at the models; `focus_track` holds,
-for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. Only the frames listed in `frames` are rendered, each to a temporary name
-and then moved into place, so a frame in `out` is always whole.
+for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. Only the frames listed in
+`frames` are rendered, each to a temporary name and then moved into place, so a frame in `out` is always whole.
 
 Each event is printed on its own line as `MANIMVOX {json}`, so the caller reads progress and timings from stdout
 among Blender's own messages."""

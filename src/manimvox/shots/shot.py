@@ -297,7 +297,8 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     return Shot(name=name, assets=assets, hdri=hdri_value, strength=strength, rotation=rotation, ground=ground,
                 lens=lens, elevation=elevation, focus=focus, fstop=fstop, moves=tuple(moves), marks=tuple(marks),
                 parts=tuple(dict.fromkeys(parts)), materials=materials, light_name=light,
-                light={"background": preset["background"], "lamps": preset["lamps"]} if light else None)
+                light={"background": preset["background"], "lamps": [dict(x) for x in preset["lamps"]]} if light
+                else None)
 
 
 def _is_number(text: str) -> bool:

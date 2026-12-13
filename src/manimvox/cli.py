@@ -305,6 +305,8 @@ def _cmd_shots(args) -> int:
                 print(f"{title}:")
                 for item in items:
                     print(f"  {item.name:<12} {item.description}" + ("  (this project's own)" if item.own else ""))
+            for f in r.faults:
+                print(f"warning: {f} (left out until it is fixed)", file=sys.stderr)
             return 0
         if args.shots_command == "check":
             shot, warnings = check_shot(root, args.name)

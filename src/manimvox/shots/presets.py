@@ -152,7 +152,7 @@ def _material(name: str, spec: object, at: str, errors: list[str]) -> dict | Non
         errors.append(f"{at}: {', '.join(map(repr, extra))} not known (it knows like, color, emission, "
                       f"{', '.join(MATERIAL_KEYS)})")
     like = spec.get("like", "plastic")
-    if like not in MATERIALS:
+    if not isinstance(like, str) or like not in MATERIALS:
         errors.append(f"{at}.like must be a built-in material ({', '.join(MATERIALS)}), got {like!r}")
         return None
     out = dict(MATERIALS[like])
@@ -186,7 +186,7 @@ def _light(name: str, spec: object, at: str, errors: list[str], hdri) -> dict | 
         errors.append(f"{at}: {', '.join(map(repr, extra))} not known (it knows like, hdri, strength, background, "
                       "lamps)")
     like = spec.get("like", "studio")
-    if like not in LIGHTS:
+    if not isinstance(like, str) or like not in LIGHTS:
         errors.append(f"{at}.like must be a built-in light ({', '.join(LIGHTS)}), got {like!r}")
         return None
     out = {**LIGHTS[like], "lamps": list(LIGHTS[like]["lamps"])}
