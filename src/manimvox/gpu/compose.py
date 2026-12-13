@@ -4,8 +4,11 @@ feature "gpu").
 Manim renders the episode with a clear background (a .mov with alpha) and writes the GPU timeline
 (build/<stem>/gpu.json). For every frame, at t = i / fps, `compose` builds the picture in this order:
 
-    text "crisp" (default): ground, under layers, over layers, post layers, effects, then Manim on top, untouched
-    text "soft":            ground, under layers, Manim, over layers, post layers, effects
+    text "crisp" (default): ground, shots, under layers, over layers, post layers, effects, then Manim on top
+    text "soft":            ground, shots, under layers, Manim, over layers, post layers, effects
+
+Shots (realistic 3D shots, feature "shots") are frames a 3D engine has already rendered, each laid over the ground
+in its place (the whole frame, or a box) at its opacity; they need no GPU renderer.
 
 Each layer is drawn at its opacity, brightness and uniform values at t, in the order the episode made it; the
 effects are post.gpu's bloom, grain and vignette (`passes`). The result is written with the narration to an MP4. With
@@ -17,12 +20,13 @@ import hashlib
 import json
 import shutil
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 
+from ..shots.timeline import ShotUse
 from .backend import Backend, GpuLayer
 from .header import LAYERS
 from .timeline import Layer, state
@@ -63,6 +67,31 @@ def shaders(layers: list[Layer], roots: list[Path]) -> dict[str, tuple[str, tupl
     return out
 
 
+@dataclass
+class ShotFrames:
+    """One shot's rendered frames and where they go: `use` says when and how strongly (show, hide), `rect` where in
+    pixels (left, top, width, height), and `folder` holds 00001.png on, `fps` of them a second."""
+    use: ShotUse
+    folder: Path
+    fps: int
+    frames: int
+    rect: tuple[int, int, int, int]
+
+    def pixels(self, t: float, cache: dict) -> np.ndarray:
+        """The frame to draw at `t`, (h, w, 3) float32 at the rect's size; the last one read is kept in `cache`."""
+        from PIL import Image
+
+        n = self.use.frame(t, self.fps, self.frames)
+        key = (str(self.folder), n)
+        if cache.get(id(self), (None,))[0] != key:
+            img = Image.open(self.folder / f"{n:05d}.png").convert("RGB")
+            w, h = self.rect[2:]
+            if img.size != (w, h):
+                img = img.resize((w, h), Image.LANCZOS)
+            cache[id(self)] = (key, np.asarray(img, np.float32))
+        return cache[id(self)][1]
+
+
 def _rgba(img: np.ndarray) -> bytes:
     """An (h, w, 3) float frame as opaque sRGB RGBA bytes, the input a post pass reads."""
     rgb = np.clip(img + 0.5, 0, 255).astype(np.uint8)
@@ -75,7 +104,8 @@ class Drawing:
     layers and effects are left out. `frame` draws one; `compose` and the block preview both use it."""
 
     def __init__(self, layers: list[Layer], theme, backend: Backend | None, roots: list[Path],
-                 size: tuple[int, int], text: str = "crisp", effects: dict[str, float] | None = None):
+                 size: tuple[int, int], text: str = "crisp", effects: dict[str, float] | None = None,
+                 shots: list[ShotFrames] | None = None):
         from .passes import chain
         from .theme import ThemeUniform
 
@@ -88,6 +118,18 @@ class Drawing:
                        for where in ("under", "over", "post")}
         self.post_fx = chain(self.effects) if backend is not None else []
         self.tu = ThemeUniform.from_theme(theme)
+        self.shots, self._shot_cache = list(shots or ()), {}
+
+    def _shots(self, img: np.ndarray, t: float) -> np.ndarray:
+        """Each shot's frame at `t` over `img`, in its rect, at its opacity."""
+        for sh in self.shots:
+            k = sh.use.opacity(t)
+            if k <= 0:
+                continue
+            x, y, w, h = sh.rect
+            region = img[y:y + h, x:x + w]
+            region += (sh.pixels(t, self._shot_cache) - region) * k
+        return img
 
     def _stack(self, img: np.ndarray, lays: list[Layer], t: float, dt: float) -> np.ndarray:
         """Draw each layer on its own and lay it over `img` at its opacity and brightness."""
@@ -134,7 +176,7 @@ class Drawing:
 
     def frame(self, t: float, dt: float, rgba: np.ndarray | None = None) -> np.ndarray:
         """The (h, w, 3) uint8 frame at time `t`, with Manim's premultiplied `rgba` placed by `text`, or none."""
-        img = self._stack(self.base.copy(), self.placed["under"], t, dt)
+        img = self._stack(self._shots(self.base.copy(), t), self.placed["under"], t, dt)
         if self.text == "soft" and rgba is not None:
             img = self._manim_over(img, rgba)
         img = self._post(self._stack(img, self.placed["over"], t, dt), t, dt)
@@ -146,7 +188,7 @@ class Drawing:
 def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend | None, roots: list[Path],
             progress: Callable[[int], None] | None = None, text: str = "crisp",
             effects: dict[str, float] | None = None, chunks: Path | None = None, key: str = "",
-            note: Callable[[str], None] | None = None) -> int:
+            note: Callable[[str], None] | None = None, shots: list[ShotFrames] | None = None) -> int:
     """Write `dst`: `src` (Manim's clear render) with the theme's ground, the GPU `layers` and the `effects` (name ->
     amount, see `passes`), stacked as `text` says, with `src`'s sound. Returns the number of frames. On any failure
     `dst` is removed.
@@ -162,7 +204,7 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
     w, h, fps = video_info(src)
     fps = Fraction(fps).limit_denominator(1001)  # the rate Writer encodes at, so both clocks agree
     dt = float(1 / fps)
-    d = Drawing(layers, theme, backend, roots, (w, h), text, effects)
+    d = Drawing(layers, theme, backend, roots, (w, h), text, effects, shots)
 
     def draw(n: int, rgba: np.ndarray) -> np.ndarray:
         return d.frame(float(n / fps), dt, rgba)  # frames count, not the container's timestamps: Manim's clock
@@ -171,7 +213,8 @@ def compose(src: Path, layers: list[Layer], theme, dst: Path, backend: Backend |
         drawing = json.dumps([key, [asdict(lay) for lay in layers], d.tu.pack().hex(),
                               hashlib.sha256(d.base.tobytes()).hexdigest(), text, effects or {},
                               getattr(backend, "name", None),
-                              getattr(backend, "adapter", None), sorted(d.code.items()), [w, h], str(fps), CHUNK],
+                              getattr(backend, "adapter", None), sorted(d.code.items()), [w, h], str(fps), CHUNK,
+                              [[asdict(sh.use), str(sh.folder), sh.fps, sh.frames, sh.rect] for sh in d.shots]],
                              sort_keys=True, default=str)
         return _compose_chunked(src, dst, chunks, hashlib.sha256(drawing.encode()).hexdigest(), (w, h), fps, draw,
                                 progress, note or (lambda line: None))

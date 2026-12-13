@@ -57,7 +57,9 @@ from .text import STAGE_BOTTOM, STAGE_CENTER, STAGE_TOP, P, T
 # With GPU layers Manim renders clear, and the compositor reads its frames as premultiplied: a clear pixel must be
 # (0, 0, 0, 0). Cairo leaves the background colour in pixels it never draws (at alpha 0), so it is black then; the
 # compositor paints the theme's background and ground itself.
-config.background_color = "#000000" if os.environ.get("MANIMVOX_GPU") == "1" else BG
+# rendered clear, for the compositor to draw the ground, GPU layers and shots under: with GPU layers or shots
+CLEAR = os.environ.get("MANIMVOX_GPU") == "1" or os.environ.get("MANIMVOX_SHOTS") == "1"
+config.background_color = "#000000" if CLEAR else BG
 WORDS_PER_SECOND = 2.6
 PAD = 0.7  # silence after every line: the viewer looks at what just changed before the next sentence
 SEAM_PAD = 0.25  # after a line spoken over a chapter seam: the new scene is what the viewer looks at next
@@ -100,7 +102,8 @@ class Episode(Scene):
         self._intro_card = None
         self._gpu_layers = []
         # With GPU layers the compositor draws the ground under them, and Manim renders with a clear background
-        self._ground = None if os.environ.get("MANIMVOX_GPU") == "1" else ground_mobject()
+        self._shots = []
+        self._ground = None if CLEAR else ground_mobject()
         if self._ground is not None:
             self.add(self._ground)
             self._pin(self._ground)
@@ -111,6 +114,7 @@ class Episode(Scene):
         self._write_srt()
         self._write_layout()
         self._write_gpu()
+        self._write_shots()
 
     def build(self):
         raise NotImplementedError
@@ -126,11 +130,23 @@ class Episode(Scene):
         self._gpu_layers.append(h.layer)
         return h
 
+    def shot(self, name, place="full", box=None, shown=True):
+        """A realistic 3D shot under the picture (experimental, feature "shots"): shots/<name>.json, rendered by a
+        3D engine for as long as it is on screen. It is on screen from now when `shown`, else it waits for show().
+        `place="framed"` with `box=` a mobject draws it inside that mobject's bounds instead of the whole frame.
+        Returns a handle whose show(), hide() and mark(NAME) are animations: `self.say("...", heart.mark("beat"))`
+        places the shot's mark "beat" on that line."""
+        from .shots import new_shot
+
+        h = new_shot(self, name, place=place, box=box, shown=shown)
+        self._shots.append(h.layer)
+        return h
+
     def begin_animations(self):
         # A GPU verb's event is recorded here, once play() has applied its run_time and rate_func, so it gets the
         # time it really plays for, and its own start inside a LaggedStart or Succession
         self._gpu_plays = getattr(self, "_gpu_plays", 0) + 1  # this play's own number, for any renderer
-        if self._gpu_layers:
+        if self._gpu_layers or self._shots:
             from .gpu import stamp
 
             for anim in self.animations:
@@ -546,6 +562,15 @@ class Episode(Scene):
         d = PROJECT.build_dir / self._stem()
         d.mkdir(parents=True, exist_ok=True)
         (d / "gpu.json").write_text(dump(self._gpu_layers), encoding="utf-8")
+
+    def _write_shots(self):
+        if PROJECT is None or os.environ.get("MANIMVOX_SHOTS") != "1":
+            return
+        from ..shots.timeline import dump
+
+        d = PROJECT.build_dir / self._stem()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "shots.json").write_text(dump(self._shots), encoding="utf-8")
 
     def _write_layout(self):
         if PROJECT is None:

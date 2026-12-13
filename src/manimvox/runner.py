@@ -88,15 +88,36 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
     # an episode with no layers, in a project with no effects, renders as if post.gpu were off
     layers = opts.enabled and _calls_gpu(ep, project.root)
     gpu = layers or (opts.enabled and bool(opts.effects))
+    shots = _calls(ep, project.root, "shot")
+    if shots:  # before Manim spends any time
+        from .experimental import ExperimentalOff, require
+
+        try:
+            require("shots", project.root)
+        except ExperimentalOff as e:
+            raise RenderError(f"{ep.stem} shows a 3D shot (self.shot): {e}") from e
+        if quality == "final":  # a final draws its shots with the project's engine: it must work here
+            from .shots.engines import get_engine
+            from .shots.render import ShotsError, engine_name
+
+            try:
+                status = get_engine(engine_name(project.root)).status()
+            except ShotsError as e:
+                raise RenderError(f"{ep.stem} shows a 3D shot: {e}") from e
+            if not status.ready:
+                raise RenderError(f"{ep.stem} shows a 3D shot, and its engine cannot render here: {status.detail}")
     backend = _gpu_backend(project, quality, gpu_fallback, note) if gpu else None
     if backend is None and not layers:
         gpu = False  # effects only, and nothing to draw them on: the plain render, not a clear one to composite
+    # what Manim's run is told: GPU layers may be added ("1"), or would not be drawn ("plain")
+    gpu_env = "1" if gpu else ("plain" if opts.enabled else None)
     if gpu and opts.bloom:
         _warn_idle_bloom(project, layers, note)  # before Manim spends any time
+    gpu = gpu or shots  # either way Manim renders clear and the compositor draws what goes under it
     built = built_path(project, ep, quality)
     built.unlink(missing_ok=True)  # only now: a render refused above keeps the last good video
     try:
-        return _render(project, ep, quality, voice, built, gpu, backend, note)
+        return _render(project, ep, quality, voice, built, gpu, backend, note, gpu_env, shots)
     finally:
         if backend is not None:
             from .gpu.probe import close_quietly
@@ -118,10 +139,16 @@ def _warn_idle_bloom(project: Project, layers: bool, note: Callable[[str], None]
 
 
 def _calls_gpu(ep: EpisodeRef, root: Path) -> bool:
-    """Whether the episode calls self.gpu(...) (Episode.gpu) in its code (not a comment or a string), in its file or
-    in a module of the project it imports, such as a shared base class. Only such an episode is rendered clear and
-    composited, and needs a renderer; another one, even with post.gpu on, renders as usual and may not add a GPU
-    layer (a layer from code this cannot see stops with a hint). A file that does not parse is left to Manim."""
+    """Whether the episode calls self.gpu(...); see `_calls`."""
+    return _calls(ep, root, "gpu")
+
+
+def _calls(ep: EpisodeRef, root: Path, method: str) -> bool:
+    """Whether the episode calls self.<method>(...) (Episode.gpu, Episode.shot) in its code, not a comment or a
+    string: in its file or in a project module it imports, such as a shared base class. Only an episode that calls
+    self.gpu or self.shot is rendered clear and composited (GPU layers also need a renderer); another one renders as
+    usual, and a layer or shot added from code this cannot see stops with a hint. A file that does not parse is left
+    to Manim."""
     seen: set[Path] = set()
     todo = [ep.path.resolve()]
     root = root.resolve()
@@ -135,7 +162,7 @@ def _calls_gpu(ep: EpisodeRef, root: Path) -> bool:
         except (SyntaxError, ValueError):
             continue
         for n in ast.walk(tree):
-            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "gpu"
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == method
                     and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"):
                 return True
             todo += _local_modules(n, path, root)
@@ -176,7 +203,8 @@ def _local_modules(node: ast.AST, path: Path, root: Path) -> list[Path]:
 
 
 def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path, gpu: bool,
-            backend, note: Callable[[str], None]) -> Path:
+            backend, note: Callable[[str], None], gpu_env: str | None = None, shots: bool = False) -> Path:
+    """`gpu`: Manim renders clear and the compositor draws under it (GPU layers, effects or shots)."""
     timeline = project.build_dir / ep.stem / "gpu.json"
     made = built.with_suffix(".mov") if gpu else built
     # A final GPU render keeps what it has done when compositing fails or is stopped: Manim's clear render, the
@@ -197,7 +225,7 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
             note("gpu: resuming: Manim's render is reused")  # compose says how many frames it keeps
         else:
             kept = False
-            _start_fresh(project, ep, quality, voice, built, gpu, made, timeline, resume, note)
+            _start_fresh(project, ep, quality, voice, built, gpu, made, timeline, resume, note, gpu_env, shots)
             if keep and _input_stamp(project, ep, quality, voice) == stamp:
                 _save(project, ep, resume, timeline, stamp, made)
                 kept = True  # saved: from here a stop keeps it, until a failure is judged not worth keeping
@@ -207,7 +235,7 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
         if gpu:
             try:
                 _compose(project, ep, made, built, timeline, backend, note,
-                         chunks=resume / "chunks" if keep else None, key=stamp)
+                         chunks=resume / "chunks" if keep else None, key=stamp, quality=quality)
             except BaseException as e:
                 kept = keep and _worth_retrying(e)
                 if kept:
@@ -247,19 +275,24 @@ def _worth_retrying(e: BaseException) -> bool:
 
 
 def _start_fresh(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path,
-                 gpu: bool, made: Path, timeline: Path, resume: Path, note: Callable[[str], None]) -> None:
-    """Run Manim for `ep`, into `made`."""
+                 gpu: bool, made: Path, timeline: Path, resume: Path, note: Callable[[str], None],
+                 gpu_env: str | None = "", shots: bool = False) -> None:
+    """Run Manim for `ep`, into `made`. `gpu`: rendered clear; `gpu_env`: MANIMVOX_GPU for the run ("" means "1"
+    when `gpu`, else "plain" with post.gpu on, as before shots); `shots`: the episode may show 3D shots."""
     if gpu and quality == "final":  # an older final's chunks are of another picture; a draft leaves them be
         shutil.rmtree(resume, ignore_errors=True)
     if quality == "draft":  # a failed draft must not leave the last good run's layout behind
         (project.build_dir / ep.stem / "layout.json").unlink(missing_ok=True)
     timeline.unlink(missing_ok=True)  # nor the last run's GPU layers
+    (timeline.parent / "shots.json").unlink(missing_ok=True)  # nor its shots
     env = {k: v for k, v in os.environ.items() if not k.startswith("MANIMVOX_") or k == "MANIMVOX_CACHE"}
     env |= {"MANIMVOX_PROJECT": str(project.root), "MANIMVOX_STEM": ep.stem, "PYTHONUTF8": "1"}
-    if gpu:
-        env["MANIMVOX_GPU"] = "1"
-    elif project.post.gpu.enabled:
-        env["MANIMVOX_GPU"] = "plain"  # so a layer added from elsewhere says why it cannot be drawn
+    if gpu_env == "":
+        gpu_env = "1" if gpu else ("plain" if project.post.gpu.enabled else None)
+    if gpu_env:  # "plain": a layer added from elsewhere says why it cannot be drawn
+        env["MANIMVOX_GPU"] = gpu_env
+    if shots:
+        env["MANIMVOX_SHOTS"] = "1"
     if quality == "draft":
         env["MANIMVOX_NOTTS"] = "1"
     else:
@@ -350,7 +383,8 @@ def _save(project: Project, ep: EpisodeRef, resume: Path, timeline: Path, stamp:
     """Keep what the Manim run wrote that a resumed render needs: the GPU timeline and the subtitles (`render`
     removes out/<stem>.srt before it starts)."""
     resume.mkdir(parents=True, exist_ok=True)
-    for src, name in ((timeline, "gpu.json"), (project.out_dir / f"{ep.stem}.srt", "episode.srt")):
+    for src, name in ((timeline, "gpu.json"), (timeline.parent / "shots.json", "shots.json"),
+                      (project.out_dir / f"{ep.stem}.srt", "episode.srt")):
         if src.is_file():
             shutil.copyfile(src, resume / name)
     (resume / "made").write_text(str(made.stat().st_size), encoding="utf-8")  # a cut-short render is not resumed
@@ -358,15 +392,18 @@ def _save(project: Project, ep: EpisodeRef, resume: Path, timeline: Path, stamp:
 
 
 def _restore(project: Project, ep: EpisodeRef, resume: Path, timeline: Path) -> None:
-    for name, dst in (("gpu.json", timeline), ("episode.srt", project.out_dir / f"{ep.stem}.srt")):
+    for name, dst in (("gpu.json", timeline), ("shots.json", timeline.parent / "shots.json"),
+                      ("episode.srt", project.out_dir / f"{ep.stem}.srt")):
         if (resume / name).is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(resume / name, dst)
 
 
 def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline: Path, backend,
-             note: Callable[[str], None], chunks: Path | None = None, key: str = "") -> None:
-    """Draw the episode's GPU layers and post.gpu's effects around Manim's clear render `made`, into `built`."""
+             note: Callable[[str], None], chunks: Path | None = None, key: str = "",
+             quality: Quality = "final") -> None:
+    """Draw the episode's shots, GPU layers and post.gpu's effects around Manim's clear render `made`, into
+    `built`."""
     from .blocks import blocks_path
     from .gpu import timeline as tl
     from .gpu.compose import compose
@@ -375,7 +412,8 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
     try:
         if timeline.is_file():
             layers = tl.load(timeline)
-        elif _calls_gpu(ep, project.root):  # every Episode writes one, even with no layers: something went wrong
+        elif project.post.gpu.enabled and _calls_gpu(ep, project.root):  # every Episode writes one: something
+            # went wrong
             raise RenderError(f"{ep.stem} wrote no GPU timeline ({timeline}); is its scene a manimvox Episode?")
         else:  # here only for the effects: a scene that is not an Episode has no layers to tell
             layers = []
@@ -385,12 +423,72 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
             what = [f"{len(layers)} layer{'s' if len(layers) != 1 else ''}"] if layers else []
             what += [", ".join(fx)] if fx else []
             note(f"gpu: drawing {' and '.join(what)}, text {project.post.gpu.text} ...")
+        shots = _shot_frames(project, ep, made, timeline.parent / "shots.json", quality, note)
         compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every(),
-                text=project.post.gpu.text, effects=fx, chunks=chunks, key=key, note=note)
+                text=project.post.gpu.text, effects=fx, chunks=chunks, key=key, note=note, shots=shots)
     except RenderError:
         raise
     except Exception as e:  # a shader, device, frame or timeline fault, named for the episode it hit
         raise RenderError(f"gpu compose failed for {ep.stem}: {type(e).__name__}: {e}") from e
+
+
+def _shot_rect(use, w: int, h: int) -> tuple[int, int, int, int]:
+    """Where a shot goes in a w x h frame, in pixels (left, top, width, height): the whole frame, or its box, at
+    least 16 px each way (as engines need) and kept inside the frame."""
+    if use.place == "full":
+        return (0, 0, w, h)
+    left, top, bw, bh = use.box
+    rw, rh = min(w, max(16, round(bw * w))), min(h, max(16, round(bh * h)))
+    return (max(0, min(round(left * w), w - rw)), max(0, min(round(top * h), h - rh)), rw, rh)
+
+
+def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, quality: Quality,
+                 note: Callable[[str], None]) -> list:
+    """Render every shot the episode showed, for its span and with its marks where the narration placed them, at
+    the video's size and rate (or its box's size), and return their frames for the compositor. A draft whose engine
+    cannot render here draws them with the fake engine instead, with a warning; a final stops."""
+    from fractions import Fraction
+
+    from .gpu.compose import ShotFrames
+    from .post.encode import frame_count, video_info
+    from .shots import timeline as stl
+    from .shots.engines import get_engine
+    from .shots.render import engine_name, render_shot
+
+    if not timeline.is_file():
+        if _calls(ep, project.root, "shot"):  # every Episode shown shots writes one, even empty: something is wrong
+            raise RenderError(f"{ep.stem} wrote no shot timeline ({timeline}); is its scene a manimvox Episode?")
+        return []  # GPU layers or effects only
+    uses = stl.load(timeline)
+    if not uses:  # self.shot() is in the code but never ran (a branch not taken)
+        return []
+    w, h, fps = video_info(made)
+    exact = Fraction(fps).limit_denominator(1001)  # the compositor's clock
+    rate = round(float(exact))  # shots render at whole frames a second; each frame is drawn at its own time
+    episode_end = float(frame_count(made) / exact)
+    engine = engine_name(project.root)
+    if quality == "draft" and not get_engine(engine).status().ready:
+        note(f"warning: the {engine} engine cannot render here ({get_engine(engine).status().detail}), so this "
+             "draft draws its shots with the fake engine: flat colours where the shots go")
+        engine = "fake"
+    out = []
+    for i, use in enumerate(uses):
+        if use.start() is None:
+            continue  # never on screen
+        rect = _shot_rect(use, w, h)
+        try:
+            r = render_shot(project.root, use.name, quality, engine=engine, times=use.marks(),
+                            length=use.length(episode_end), size=rect[2:], fps=rate, use=f"{ep.stem}.{i}",
+                            note=lambda m: m.startswith("shots:") and note(m))  # not a line per frame
+        except (ValueError, OSError) as e:
+            raise RenderError(f"{ep.stem}: shot {use.name}: {e}") from e
+        except RuntimeError as e:  # Blender failed (BlenderError)
+            raise RenderError(f"{ep.stem}: shot {use.name}: {e}") from e
+        if r.drawn:
+            note(f"shots: {use.name}: {r.drawn} of {r.frames} frames drawn in {r.seconds:.0f} s on "
+                 f"{r.device or r.engine}")
+        out.append(ShotFrames(use, r.path, rate, r.frames, rect))
+    return out
 
 
 def _every(seconds: float = 10.0) -> Callable[[int], None]:
