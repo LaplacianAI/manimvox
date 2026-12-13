@@ -7,7 +7,7 @@ name = "manimvox"
 dynamic = ["version"]
 description = "Explainer videos made by your AI agent: research, a cited script, Manim animation, narration and checks."
 readme = "README.md"
-license = "MIT AND GPL-3.0-or-later"  # MIT, except src/manimvox/shots/blender/ (the Blender bridge)
+license = "MIT AND GPL-3.0-or-later"  # MIT, except src/manimvox/shots/blender/ (Blender bridge, Flamenco job type)
 license-files = ["LICENSE", "src/manimvox/shots/blender/LICENSE"]
 authors = [{ name = "LaplacianAI" }]
 requires-python = ">=3.11"

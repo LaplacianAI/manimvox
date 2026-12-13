@@ -1,0 +1,318 @@
+"""Flamenco, Blender Studio's open render farm manager, as a render target (issue #91 phase 4a).
+
+A Flamenco 3 Manager takes jobs over HTTP (/api/v3), and its workers run Blender on shared storage that this
+machine must see as well. manimvox copies the bridge, the job and the project files it reads there, submits a
+`manimvox-shot` job (the job type in blender/manimvox_shot.js, which the user copies once into the folder named
+"scripts" next to flamenco-manager), and copies each frame back into the shot's cache as it lands. In series.json:
+
+    "shots": {"where": "flamenco", "flamenco": {"manager": "http://farm.local:8080"}}
+
+`storage` (the shared storage's path on this machine) and `worker_storage` (its path on the workers) are asked of
+the Manager when not given; `chunk` is the frames each task renders (10). A job still running when manimvox stops
+keeps rendering on the farm, and the same render run again waits for it instead of submitting it twice; stop it in
+the Manager's web page. This module only talks to the Manager over HTTP and copies files: it uses no Flamenco or
+Blender code."""
+from __future__ import annotations
+
+import hashlib
+import http.client as http_client
+import json
+import re
+import shutil
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..voice import http
+from .blender_app import BRIDGE
+from .engines import Job, frame_name, write_atomic
+from .render import ShotsError, file_digest, settings
+from .targets import RenderTarget, TargetStatus
+
+JOB_TYPE = "manimvox-shot"
+JOB_TYPE_FILE = BRIDGE.parent / "manimvox_shot.js"
+STAGE = "manimvox"  # the folder on the shared storage that holds every job manimvox stages
+POLL = 10.0  # seconds between looks at a running job
+CHUNK = 10
+RUNNING = frozenset({"queued", "active", "requeueing", "under-construction", "paused", "pause-requested"})
+STOPPED = frozenset({"failed", "canceled", "cancel-requested"})
+PLATFORMS = {"darwin": "darwin", "linux": "linux", "win32": "windows"}  # as Flamenco (Go) names them
+
+
+class FarmError(ShotsError):
+    def __init__(self, message: str, code: int = 0):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Farm:
+    manager: str  # the Manager's URL, without a trailing slash
+    storage: Path  # the shared storage on this machine
+    worker_storage: str  # the same folder as the workers see it
+    chunk: int
+
+
+def _call(manager: str, method: str, path: str, body: dict | None = None, timeout: float = 30) -> object:
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"User-Agent": http.USER_AGENT, "Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(manager + path, data=data, method=method, headers=headers)
+    try:
+        with http._urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode("utf-8", "replace").strip()[:300]
+        except Exception:  # noqa: BLE001
+            detail = ""
+        raise FarmError(f"the Flamenco Manager at {manager} refused {method} {path} (HTTP {e.code})"
+                        + (f": {detail}" if detail else ""), e.code) from None
+    except (OSError, http_client.HTTPException) as e:
+        reason = http.untrusted(e) or f"{type(e).__name__}: {getattr(e, 'reason', e)}"
+        raise FarmError(f"the Flamenco Manager at {manager} cannot be reached: {reason}") from None
+    if not raw.strip():
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise FarmError(f"the Flamenco Manager at {manager} sent something that is not JSON for {path}") from None
+
+
+def _options(root: Path) -> dict:
+    value = settings(root).get("flamenco")
+    if value is None:
+        raise ShotsError('Flamenco is not set up: add "flamenco": {"manager": "http://<host>:8080"} to series.json\'s '
+                         '"shots" object')
+    if not isinstance(value, dict):
+        raise ShotsError(f"series.json shots.flamenco must be an object such as {{\"manager\": \"http://farm:8080\"}}, "
+                         f"got {value!r}")
+    manager = value.get("manager")
+    p = urllib.parse.urlparse(manager) if isinstance(manager, str) else None
+    if p is None or p.scheme not in ("http", "https") or not p.netloc or p.query or p.fragment:
+        raise ShotsError(f"series.json shots.flamenco.manager must be the Manager's http(s) URL, such as "
+                         f"http://farm.local:8080, got {manager!r}")
+    chunk = value.get("chunk", CHUNK)
+    if not isinstance(chunk, int) or isinstance(chunk, bool) or chunk < 1:
+        raise ShotsError(f"series.json shots.flamenco.chunk must be a whole number of frames, 1 or more, got {chunk!r}")
+    for key in ("storage", "worker_storage"):
+        if key in value and not (isinstance(value[key], str) and value[key].strip()):
+            raise ShotsError(f"series.json shots.flamenco.{key} must be a folder path, got {value[key]!r}")
+    return {**value, "manager": manager.rstrip("/"), "chunk": chunk}
+
+
+def farm(root: Path) -> Farm:
+    """The farm series.json names, its storage paths filled in from the Manager where not given."""
+    o = _options(root)
+    storage, worker = o.get("storage"), o.get("worker_storage")
+    if storage is None:
+        platform = PLATFORMS.get(sys.platform, sys.platform)
+        got = _call(o["manager"], "GET", f"/api/v3/configuration/shared-storage/users/{platform}")
+        storage = got.get("location") if isinstance(got, dict) else None
+    if worker is None:
+        got = _call(o["manager"], "GET", "/api/v3/configuration")
+        worker = got.get("storageLocation") if isinstance(got, dict) else None
+    if not storage or not worker:
+        raise ShotsError(f"the Flamenco Manager at {o['manager']} did not say where its shared storage is: set "
+                         "shots.flamenco.storage (its path on this machine) and worker_storage (on the workers)")
+    return Farm(o["manager"], Path(storage).expanduser(), str(worker).rstrip("/\\"), o["chunk"])
+
+
+def chunks(frames: list[int], size: int) -> str:
+    """Frames as ranges of at most `size` frames each, one task per range: 1-10;11-20;25."""
+    runs: list[list[int]] = []
+    for n in sorted(set(frames)):
+        if runs and n == runs[-1][-1] + 1 and len(runs[-1]) < size:
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    return ";".join(f"{r[0]}-{r[-1]}" if len(r) > 1 else str(r[0]) for r in runs)
+
+
+def _stage_name(root: Path) -> str:
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", root.name).strip("-")[:40] or "project"
+    return f"{slug}-{hashlib.sha256(str(root).encode()).hexdigest()[:10]}"
+
+
+def _same(src: Path, dest: Path) -> bool:
+    return dest.is_file() and dest.stat().st_size == src.stat().st_size and file_digest(dest) == file_digest(src)
+
+
+def _copy(src: Path, dest: Path) -> None:
+    if _same(src, dest):
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(dest, lambda p: shutil.copyfile(src, p))
+
+
+class FlamencoTarget(RenderTarget):
+    name = "flamenco"
+    description = "a Flamenco render farm (Blender Studio's open render manager) you run"
+    remote = True
+
+    def status(self, root, engine):
+        if engine.name != "blender":
+            return TargetStatus(False, f"Flamenco renders Blender jobs; this shot's engine is {engine.name}")
+        try:
+            f = farm(root)
+            version = _call(f.manager, "GET", "/api/v3/version")
+            try:
+                _call(f.manager, "GET", f"/api/v3/jobs/type/{JOB_TYPE}")
+            except FarmError as e:
+                if e.code != 404:
+                    raise
+                return TargetStatus(False, f"the Flamenco Manager at {f.manager} has no {JOB_TYPE} job type: copy "
+                                           f"{JOB_TYPE_FILE} into the folder named scripts next to flamenco-manager")
+        except ShotsError as e:
+            return TargetStatus(False, str(e))
+        if not f.storage.is_dir():
+            return TargetStatus(False, f"the farm's shared storage {f.storage} is not on this machine: mount it, or "
+                                       "set shots.flamenco.storage to where it is")
+        v = version.get("version", "?") if isinstance(version, dict) else "?"
+        return TargetStatus(True, f"Flamenco {v} at {f.manager}, shared storage {f.storage} "
+                                  f"(on the workers: {f.worker_storage})")
+
+    def fingerprint(self, root, engine):
+        # the workers' Blender, not this machine's (which need not have one): known only as the farm it is on
+        return f"blender on flamenco {farm(root).manager} bridge {hashlib.sha256(BRIDGE.read_bytes()).hexdigest()[:16]}"
+
+    def destination(self, root):
+        f = farm(root)
+        return f"the Flamenco farm at {f.manager} (copied to its shared storage {f.storage})"
+
+    def run(self, engine, job, root, out, frames, progress=lambda _: None):
+        f = farm(root)
+        stage = f.storage / STAGE / _stage_name(root) / out.name
+        worker = "/".join([f.worker_storage, STAGE, _stage_name(root), out.name])
+        out.mkdir(parents=True, exist_ok=True)
+        running = _running(f, stage)  # before taking frames: a job that ends in between leaves them all there
+        todo = _take(stage / "frames", out, frames)  # frames an earlier run's job finished meanwhile
+        if running and todo:
+            progress(f"shots: farm job {running} for these frames is still running; waiting for it")
+            todo = _wait(f, running, stage, out, todo, progress)
+        if todo:
+            _stage_files(job, root, stage, worker)
+            jid = _submit(f, job, root, out.name, worker, todo)
+            (stage / "job-id").write_text(jid, encoding="utf-8")
+            progress(f"shots: farm job {jid} submitted to {f.manager}: {len(todo)} frames in tasks of {f.chunk}")
+            todo = _wait(f, jid, stage, out, todo, progress)
+        if todo:
+            raise ShotsError(f"the farm job finished, but {len(todo)} frames never reached {stage / 'frames'} "
+                             f"(first: {todo[0]}); see the job's task logs in the Manager's web page")
+        shutil.rmtree(stage, ignore_errors=True)
+        return f"Flamenco farm at {f.manager}"
+
+
+def _take(src: Path, out: Path, frames: list[int]) -> list[int]:
+    """Copy each finished frame of `frames` from the shared storage into the cache, whole; return those still to
+    come. The bridge writes a frame by a temporary name and then renames it, so one that is there is whole."""
+    todo = []
+    for n in frames:
+        if (out / frame_name(n)).is_file():
+            continue
+        there = src / frame_name(n)
+        if there.is_file():
+            write_atomic(out / frame_name(n), lambda p, there=there: shutil.copyfile(there, p))
+        else:
+            todo.append(n)
+    return todo
+
+
+def _running(f: Farm, stage: Path) -> str:
+    """The job an earlier run submitted for this stage, if it is still queued or rendering."""
+    try:
+        jid = (stage / "job-id").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if not jid:
+        return ""
+    try:
+        got = _call(f.manager, "GET", f"/api/v3/jobs/{urllib.parse.quote(jid)}")
+    except FarmError as e:
+        if e.code == 404:  # deleted on the farm
+            return ""
+        raise
+    return jid if isinstance(got, dict) and got.get("status") in RUNNING else ""
+
+
+def _stage_files(job: Job, root: Path, stage: Path, worker: str) -> None:
+    """The bridge, the job and the project files it reads, under `stage` on the shared storage, with every path in
+    the job as the workers see it."""
+    project = stage / "project"
+    for p in job.files:
+        rel = Path(p).relative_to(root)
+        _copy(Path(p), project / rel)
+    _copy(BRIDGE, stage / "bridge.py")
+    data = {**job.input, "root": f"{worker}/project", "out": f"{worker}/frames", "frames": []}
+    (stage / "frames").mkdir(parents=True, exist_ok=True)
+    write_atomic(stage / "job.json", lambda p: p.write_text(json.dumps(data, indent=2), encoding="utf-8"))
+
+
+def _submit(f: Farm, job: Job, root: Path, label: str, worker: str, todo: list[int]) -> str:
+    kind = _call(f.manager, "GET", f"/api/v3/jobs/type/{JOB_TYPE}")
+    body = {
+        "name": f"manimvox {root.name} {label}",
+        "type": JOB_TYPE,
+        "priority": 50,
+        "submitter_platform": PLATFORMS.get(sys.platform, sys.platform),
+        "settings": {"bridge": f"{worker}/bridge.py", "job": f"{worker}/job.json", "chunks": chunks(todo, f.chunk)},
+        "metadata": {"project": root.name, "frames": str(len(todo)), "engine": job.engine,
+                     "quality": job.quality.name},
+    }
+    if isinstance(kind, dict) and kind.get("etag"):
+        body["type_etag"] = kind["etag"]
+    got = _call(f.manager, "POST", "/api/v3/jobs", body)
+    jid = got.get("id") if isinstance(got, dict) else None
+    if not isinstance(jid, str) or not jid:
+        raise FarmError(f"the Flamenco Manager at {f.manager} took the job but gave no job id")
+    return jid
+
+
+def _wait(f: Farm, jid: str, stage: Path, out: Path, todo: list[int], progress: Callable[[str], None]) -> list[int]:
+    """Copy frames back as they land until the job ends; return the frames still missing. A job that failed or
+    was cancelled stops with the end of a failed task's log."""
+    total, shown = len(todo), -1
+    while True:
+        todo = _take(stage / "frames", out, todo)
+        if total - len(todo) != shown:
+            shown = total - len(todo)
+            progress(f"shots: farm: {shown} of {total} frames back")
+        got = _call(f.manager, "GET", f"/api/v3/jobs/{urllib.parse.quote(jid)}")
+        status = got.get("status") if isinstance(got, dict) else None
+        if status == "completed":
+            todo = _take(stage / "frames", out, todo)
+            if total - len(todo) != shown:
+                progress(f"shots: farm: {total - len(todo)} of {total} frames back")
+            return todo
+        if status in STOPPED:
+            raise ShotsError(f"the farm job {jid} {status.replace('-', ' ')}{_failure(f, jid)}; fix it and render "
+                             "again, which renders only the frames still missing")
+        if status not in RUNNING:
+            raise ShotsError(f"the farm job {jid} is in a state manimvox does not know: {status!r}")
+        if not todo:
+            return todo
+        time.sleep(POLL)
+
+
+def _failure(f: Farm, jid: str) -> str:
+    """The end of the log of the job's first failed task, or ''."""
+    try:
+        got = _call(f.manager, "GET", f"/api/v3/jobs/{urllib.parse.quote(jid)}/tasks")
+        tasks = got.get("tasks", []) if isinstance(got, dict) else []
+        failed = next((t for t in tasks if isinstance(t, dict) and t.get("status") == "failed"), None)
+        if failed is None:
+            return ""
+        req = urllib.request.Request(f"{f.manager}/api/v3/tasks/{urllib.parse.quote(str(failed.get('id')))}/logtail",
+                                     headers={"User-Agent": http.USER_AGENT})
+        with http._urlopen(req, timeout=30) as r:
+            tail = r.read().decode("utf-8", "replace").strip().splitlines()
+    except (ShotsError, OSError, http_client.HTTPException):
+        return ""
+    lines = [ln for ln in tail if "MANIMVOX" in ln and '"error"' in ln] or tail[-3:]
+    return f": task {failed.get('name', failed.get('id'))}: {' | '.join(lines)[-400:]}" if lines else ""

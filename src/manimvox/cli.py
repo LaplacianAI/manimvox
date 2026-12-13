@@ -124,7 +124,7 @@ def _cmd_edit(args) -> int:
 def _cmd_render(args) -> int:
     from .tools import _render
 
-    r = _render(str(Path.cwd()), args.episode, args.voice, _confirm(args), print, args.gpu_fallback)
+    r = _render(str(Path.cwd()), args.episode, args.voice, _confirm(args), print, args.gpu_fallback, args.where)
     print(f"final: {r.video}  (voice {r.voice})")
     print(r.audio)
     return 0 if r.ok else 1
@@ -280,7 +280,15 @@ def _cmd_shots(args) -> int:
     from .project import ProjectError, find_project
     from .shots.blender_app import BlenderError
     from .shots.engines import QUALITIES, engine_names, get_engine
-    from .shots.render import ShotsError, check_shot, engine_name, parse_times, preview_shot, render_shot
+    from .shots.render import (
+        ShotsError,
+        check_shot,
+        engine_name,
+        parse_times,
+        preview_shot,
+        render_shot,
+        target_name,
+    )
     from .shots.shot import ShotError
 
     try:
@@ -296,6 +304,20 @@ def _cmd_shots(args) -> int:
                 print(f"{mark} {name:<8} {'ok' if st.ready else '--':<3} {st.detail}")
                 print(f"  {'':<8}     {eng.description}; licence {eng.licence}")
             print("* is the engine this project uses (series.json shots.engine, default blender)")
+            from .shots.targets import get_target, target_names
+
+            where = target_name(root, "final")
+            print("where shots render:")
+            for name in target_names():
+                t = get_target(name)
+                st = t.status(root, get_engine(chosen))
+                ready = ready and (name != where or st.ready)
+                mark = "*" if name == where else " "
+                print(f"{mark} {name:<8} {'ok' if st.ready else '--':<3} {st.detail}")
+                print(f"  {'':<8}     {t.description}" + ("; sends the scene and files there, after asking"
+                                                         if t.remote else ""))
+            print("* is where a final renders (series.json shots.where, default local); previews and drafts render "
+                  "here")
             return 0 if ready else 1
         if args.shots_command == "presets":
             from .tools import list_presets
@@ -324,7 +346,8 @@ def _cmd_shots(args) -> int:
             how = f"drawn in {r.seconds:.1f} s on {r.device or r.engine}" if r.drawn else "unchanged, from the cache"
             print(f"wrote {r.path} ({args.name} at {t:g} s of {r.timing.length:g} s, {how})")
             return 0
-        r = render_shot(root, args.name, args.quality, engine=args.engine, times=times, length=args.length,
+        r = render_shot(root, args.name, args.quality, engine=args.engine, where=args.where, confirm=_confirm(args),
+                        times=times, length=args.length,
                         note=print if args.verbose else (lambda m: m.startswith("shots:") and print(m)))
         q = QUALITIES[args.quality]
         how = (f"{r.drawn} drawn in {r.seconds:.1f} s ({r.seconds / r.drawn:.1f} s a frame) on "
@@ -622,6 +645,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--gpu-fallback", action="store_true",
                    help="with post.gpu on (experimental), leave the GPU layers and effects out when no GPU renderer "
                         "works here or the gpu feature is off; it changes nothing for an episode without them")
+    s.add_argument("--where", help="where its 3D shots render (experimental): local, or flamenco (default "
+                                   "series.json shots.where, else local); a farm is used only after asking")
     s.set_defaults(func=_cmd_render)
 
     s = p._sub.add_parser("sheets", help="contact sheets of the finished video (else the last draft)")
@@ -709,6 +734,10 @@ def build_parser() -> argparse.ArgumentParser:
             c.add_argument("--quality", choices=["draft", "final"], default="draft",
                            help="draft: quick, 854x480 at 10 fps; final: 1920x1080 at 30 fps (default draft)")
             c.add_argument("--verbose", action="store_true", help="a line for every frame")
+            c.add_argument("--where", help="where it renders: local, or flamenco (default series.json shots.where "
+                                           "for a final, else local); a farm is used only after asking")
+            c.add_argument("-y", "--yes", action="store_true", default=argparse.SUPPRESS,
+                           help="answer yes, sending the shot to a farm included")
         c.add_argument("--time", action="append", metavar="MARK=SECONDS",
                        help="when a mark happens (repeatable); a mark not given comes 2 s after the one before")
         c.add_argument("--length", type=float, help="the shot's length in seconds (default 2 s after its last mark)")

@@ -288,19 +288,24 @@ class PrepareResult:
     voice: str
 
 
-def _consent(allow: bool, online: bool = False) -> Callable[[str], bool]:
+def _consent(allow: bool, online: bool = False, upload: bool = False) -> Callable[[str], bool]:
     """A confirm that never prompts: yes to a download when `allow` (or MANIMVOX_ASSUME_YES=1), yes to sending
-    narration to an online voice when `online` (or MANIMVOX_ALLOW_ONLINE=1)."""
-    from .confirm import ONLINE_QUESTION, env_agrees
+    narration to an online voice when `online` (or MANIMVOX_ALLOW_ONLINE=1), yes to sending a shot to a render farm
+    or cloud GPU when `upload` (or MANIMVOX_ALLOW_UPLOAD=1). Each is its own choice."""
+    from .confirm import ONLINE_QUESTION, UPLOAD_QUESTION, env_agrees
 
     def confirm(prompt: str) -> bool:
-        return env_agrees(prompt, os.environ) or (online if prompt.startswith(ONLINE_QUESTION) else allow)
+        if env_agrees(prompt, os.environ):
+            return True
+        if prompt.startswith(ONLINE_QUESTION):
+            return online
+        return upload if prompt.startswith(UPLOAD_QUESTION) else allow
 
     return confirm
 
 
 def _render(project: str, episode: str, voice: str | None, confirm: Callable[[str], bool],
-            say: Say | None, gpu_fallback: bool = False) -> RenderResult:
+            say: Say | None, gpu_fallback: bool = False, where: str | None = None) -> RenderResult:
     import shutil
 
     from . import runner
@@ -332,7 +337,8 @@ def _render(project: str, episode: str, voice: str | None, confirm: Callable[[st
         raise PostError(f"post.music: no file at {pr.root / pr.post.music}")  # before a long render, not after
     out.unlink(missing_ok=True)
     srt.unlink(missing_ok=True)
-    built = runner.render_episode(pr, ep, "final", spec, gpu_fallback=gpu_fallback, note=note)
+    built = runner.render_episode(pr, ep, "final", spec, gpu_fallback=gpu_fallback, note=note, where=where,
+                                  confirm=confirm)
     pr.out_dir.mkdir(parents=True, exist_ok=True)
     rep = check_audio(built, srt)  # the narration alone: a music bed would hide a silent line
     if pr.post.active and rep.ok:
@@ -354,7 +360,8 @@ def _render(project: str, episode: str, voice: str | None, confirm: Callable[[st
 
 @_tool
 def render(project: str, episode: str, voice: str | None = None, allow_download: bool = False,
-           allow_online: bool = False, gpu_fallback: bool = False) -> RenderResult:
+           allow_online: bool = False, gpu_fallback: bool = False, where: str | None = None,
+           allow_upload: bool = False) -> RenderResult:
     """Render the final 1080p episode with the voice, apply series.json post, and run the audio check; takes minutes.
 
     Args:
@@ -367,8 +374,13 @@ def render(project: str, episode: str, voice: str | None = None, allow_download:
         gpu_fallback: With series.json post.gpu on (experimental), render without the GPU layers and effects when no
             GPU renderer works here or the experimental feature "gpu" is off, instead of stopping. The notes say so.
             It changes nothing for an episode without GPU layers or effects.
+        where: EXPERIMENTAL. Where the episode's 3D shots render: "local" or "flamenco"; by default series.json's
+            shots.where, else this machine.
+        allow_upload: True only when the user has agreed that the shots' scenes and the project files they read are
+            sent to the render farm or cloud GPU `where` names; without it such a render is refused.
     """
-    return _render(project, episode, voice, _consent(allow_download, allow_online), None, gpu_fallback)
+    return _render(project, episode, voice, _consent(allow_download, allow_online, allow_upload), None,
+                   gpu_fallback, where)
 
 
 @_tool
@@ -820,26 +832,39 @@ class ShotEngineInfo:
 
 
 @dataclass
+class ShotTargetInfo:
+    name: str  # local, flamenco
+    ready: bool  # shots can render there now
+    detail: str  # where it is and what it runs, or why it cannot render and what to do
+    description: str
+    remote: bool  # it receives the scene and the project's files: rendering there needs allow_upload
+
+
+@dataclass
 class ShotsStatusResult:
     engine: str  # the engine this project uses (series.json shots.engine, default blender)
-    ready: bool  # that engine can render here
+    ready: bool  # that engine can render here, and on `where`
     engines: list[ShotEngineInfo]
     shots: list[str]  # the shots in the project's shots/ folder
+    where: str = "local"  # where a final renders (series.json shots.where, default local)
+    targets: list[ShotTargetInfo] = field(default_factory=list)
 
 
 @_tool
 def shots_status(project: str) -> ShotsStatusResult:
     """EXPERIMENTAL: the render engines for realistic 3D shots, whether each works here, which one the project
-    uses, and the project's shots (shots/<name>.json). Blender must be installed by the user: never install it
-    without asking. Needs the experimental feature "shots".
+    uses, where shots render (this machine, or a Flamenco render farm the user runs) and whether each works, and the
+    project's shots (shots/<name>.json). Blender must be installed by the user: never install it without asking.
+    Needs the experimental feature "shots".
 
     Args:
         project: The project folder.
     """
     from .experimental import require
     from .shots.engines import engine_names, get_engine
-    from .shots.render import engine_name
+    from .shots.render import engine_name, target_name
     from .shots.shot import shot_names
+    from .shots.targets import get_target, target_names
 
     root = _open(project).root
     require("shots", root)
@@ -849,8 +874,14 @@ def shots_status(project: str) -> ShotsStatusResult:
         eng = get_engine(name)
         st = eng.status()
         infos.append(ShotEngineInfo(name, st.ready, st.detail, eng.description, eng.licence))
-    ready = any(i.ready for i in infos if i.name == chosen)
-    return ShotsStatusResult(chosen, ready, infos, shot_names(root))
+    where = target_name(root, "final")
+    targets = []
+    for name in target_names():
+        t = get_target(name)
+        st = t.status(root, get_engine(chosen))
+        targets.append(ShotTargetInfo(name, st.ready, st.detail, t.description, t.remote))
+    ready = any(i.ready for i in infos if i.name == chosen) and any(t.ready for t in targets if t.name == where)
+    return ShotsStatusResult(chosen, ready, infos, shot_names(root), where, targets)
 
 
 @dataclass
@@ -974,11 +1005,12 @@ class ShotRenderResult:
 
 @_tool
 def render_shot(project: str, name: str, quality: str = "draft", times: list[str] | None = None,
-                length: float | None = None) -> ShotRenderResult:
+                length: float | None = None, where: str | None = None,
+                allow_upload: bool = False) -> ShotRenderResult:
     """EXPERIMENTAL: render every frame of the shot shots/<name>.json. A draft is 854x480 at 10 fps in EEVEE; a
     final is 1920x1080 at 30 fps in Cycles and takes about a minute a frame on a laptop GPU, so render a final only
-    when the user wants one. Frames are cached, and an interrupted render goes on from the frames already there.
-    Needs the experimental feature "shots".
+    when the user wants one, here or on the render farm they chose (where). Frames are cached, and an interrupted
+    render goes on from the frames already there. Needs the experimental feature "shots".
 
     Args:
         project: The project folder.
@@ -986,6 +1018,11 @@ def render_shot(project: str, name: str, quality: str = "draft", times: list[str
         quality: draft or final.
         times: When marks happen, as MARK=SECONDS such as ["open=1.5"].
         length: The shot's length in seconds.
+        where: Where it renders: "local" or "flamenco"; by default series.json's shots.where for a final, else this
+            machine. Without allow_upload a farm render is refused with a ToolError holding the question to put to
+            the user: what is sent, where, and how many frames.
+        allow_upload: True only when the user has agreed that the shot's scene and the project files it reads are
+            sent to the render farm `where` names.
     """
     from .shots.blender_app import BlenderError
     from .shots.render import parse_times
@@ -993,7 +1030,8 @@ def render_shot(project: str, name: str, quality: str = "draft", times: list[str
 
     root = _open(project).root
     try:
-        r = render_frames(root, name, quality, times=parse_times(times), length=length)
+        r = render_frames(root, name, quality, where=where, confirm=_consent(False, upload=allow_upload),
+                          times=parse_times(times), length=length)
     except BlenderError as e:
         raise ToolError(str(e)) from e
     return ShotRenderResult(str(r.path), r.quality, r.frames, r.drawn, round(r.seconds, 1), r.device)

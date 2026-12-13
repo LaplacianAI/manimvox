@@ -2,7 +2,7 @@
   "version": "0.11.0",
   "skills": {
     "manimvox": {
-      "sha256": "d4a550dba59f2280c75fad792c29f233914fd0c498ddbb66be76654256582b80",
+      "sha256": "a386b24e3f525d4f01f5af69f4a01364e7ae1a4965ead26cd342e7349719a2ed",
       "files": 1
     },
     "manimvox-animation": {
@@ -14,7 +14,7 @@
       "files": 3
     },
     "manimvox-cli": {
-      "sha256": "ee8ed44ec48474df4bc366e1608373a2705b7e928a08c5e25d6caeba59b93c1c",
+      "sha256": "499e0b824bd1f62ec5c606b0527a580fe67f714a07a0814c93d76d486e2cef96",
       "files": 2
     },
     "manimvox-concept": {

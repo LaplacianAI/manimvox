@@ -48,3 +48,18 @@ self.play(heart.hide())
 - The shot is drawn under Manim's picture, so labels, arrows and equations stay on top and crisp. `show()` and `hide()` fade it like any animation.
 - `manimvox draft` renders the shots as drafts (EEVEE, at the draft's size and 10 fps; a draft without Blender draws them with the fake engine and says so); `manimvox render` renders them as finals (Cycles, 1080p30, about a minute a frame on a laptop GPU: ask the user before a long final). Both reuse a shot's frames while the shot, its files and its marks are unchanged.
 - Before rendering an episode, `shots preview NAME --at MARK` is the quick way to fix how a shot looks.
+
+## Where it renders
+
+A final in Cycles takes about a minute a frame on a laptop, so it can render on a Flamenco render farm the user runs (Blender Studio's open render manager) instead. Previews and drafts render on this machine unless `--where` says otherwise; `series.json` `"shots": {"where": "flamenco"}` sends finals to the farm.
+
+```json
+"shots": {"where": "flamenco", "flamenco": {"manager": "http://farm.local:8080"}}
+```
+
+- The farm's shared storage must be mounted on this machine: manimvox copies the bridge, the shot's job and the project files it reads there, and copies each frame back as it lands. The Manager says where its storage is; when this machine or the workers see it at another path, set `"storage"` (here) and `"worker_storage"` (on the workers). `"chunk"` is the frames each task renders (10).
+- Once, the user copies the job type (`manimvox/shots/blender/manimvox_shot.js` in the installed package; `shots status` prints its path) into the folder named `scripts` next to `flamenco-manager`. Every worker needs Blender 4.2 or later.
+- `manimvox shots status` (tool `shots_status`) says whether the farm is reachable, has the job type and its storage is mounted, and which target a final uses.
+- **Ask the user first.** A farm receives the shot's scene and the project files it reads, so a render there stops with the question (what is sent, where, how many frames and about how long, from this project's earlier renders) until the user agrees: `--yes`, or `MANIMVOX_ALLOW_UPLOAD=1`, or the tools' `allow_upload=true`. `MANIMVOX_ASSUME_YES=1` is not that agreement. An episode's `manimvox render` asks once, before Manim runs.
+- `manimvox shots render NAME --quality final --where flamenco` renders one shot there; `manimvox render EPISODE --where flamenco` renders an episode's shots there. `--where local` renders here whatever `series.json` says.
+- A farm job keeps running if manimvox is stopped; the same render run again waits for it rather than submitting it twice, and renders only the frames still missing. Stop a job in the Manager's web page.

@@ -1,0 +1,119 @@
+"""Where a shot renders (issue #91 section 4.2; experimental, feature "shots"), looked up by name like engines.
+
+The engine says how a shot is drawn; the target says where. `local` runs the engine on this machine. `flamenco`
+sends the job to a Flamenco render farm the user runs (see flamenco.py). Previews and drafts render here unless told
+otherwise; series.json's shots.where says where a final renders.
+
+A target that sends the scene and the project's files off this machine is `remote`, and rendering on it asks first:
+the question starts "Send shot", and only --yes, MANIMVOX_ALLOW_UPLOAD=1 or an agent tool's allow_upload answers it,
+never MANIMVOX_ASSUME_YES. Before it asks, it says how many frames will render and, from this project's earlier
+renders, about how long they take."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from .engines import Job, RenderEngine
+
+
+class UnknownTarget(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class TargetStatus:
+    ready: bool
+    detail: str  # what it is and where, or why it cannot render and what to do
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """How much rendering a job is: its frames and, when this project has timed one like it, about how long."""
+    frames: int
+    seconds: float | None  # all the frames on one machine, from an earlier render of this project; None if none
+    measured: str = ""  # where that render ran, such as "local"
+
+    def text(self) -> str:
+        frames = f"{self.frames} frame{'s' if self.frames != 1 else ''}"
+        if self.seconds is None:
+            return f"{frames}; no frame like these has been timed in this project yet"
+        where = "this machine" if self.measured == "local" else self.measured
+        return f"{frames}, about {_duration(self.seconds)} of rendering as timed on {where}"
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 90:
+        return f"{seconds:.0f} s"
+    if seconds < 5400:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} h"
+
+
+class RenderTarget:
+    name = ""
+    description = ""
+    remote = False  # it sends the scene and the project's files off this machine: rendering there asks first
+
+    def status(self, root: Path, engine: RenderEngine) -> TargetStatus:
+        raise NotImplementedError
+
+    def fingerprint(self, root: Path, engine: RenderEngine) -> str:
+        """What the picture depends on besides the job (the engine's version where it runs): part of the cache
+        key."""
+        raise NotImplementedError
+
+    def destination(self, root: Path) -> str:
+        """Who receives the scene and files, for the question asked before a remote render."""
+        return "this machine"
+
+    def run(self, engine: RenderEngine, job: Job, root: Path, out: Path, frames: list[int],
+            progress: Callable[[str], None] = lambda _: None) -> str:
+        """Draw `frames` of `job` into `out`, as the engine's own run does; returns what drew them."""
+        raise NotImplementedError
+
+
+class LocalTarget(RenderTarget):
+    name = "local"
+    description = "this machine"
+
+    def status(self, root, engine):
+        st = engine.status()
+        return TargetStatus(st.ready, st.detail)
+
+    def fingerprint(self, root, engine):
+        return engine.fingerprint()
+
+    def run(self, engine, job, root, out, frames, progress=lambda _: None):
+        return engine.run(job, root, out, frames, progress)
+
+
+def _flamenco() -> RenderTarget:
+    from .flamenco import FlamencoTarget
+
+    return FlamencoTarget()
+
+
+_FACTORIES: dict[str, Callable[[], RenderTarget]] = {}
+_LIVE: dict[str, RenderTarget] = {}
+
+
+def register(name: str, factory: Callable[[], RenderTarget]) -> None:
+    _FACTORIES[name] = factory
+    _LIVE.pop(name, None)
+
+
+def target_names() -> list[str]:
+    return sorted(_FACTORIES)
+
+
+def get_target(name: str) -> RenderTarget:
+    if name not in _FACTORIES:
+        raise UnknownTarget(f"unknown render target {name!r} (known: {', '.join(target_names())})")
+    if name not in _LIVE:
+        _LIVE[name] = _FACTORIES[name]()
+    return _LIVE[name]
+
+
+register("local", LocalTarget)
+register("flamenco", _flamenco)

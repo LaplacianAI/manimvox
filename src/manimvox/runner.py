@@ -74,10 +74,13 @@ def _gpu_backend(project: Project, quality: Quality, fallback: bool, note: Calla
 
 
 def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None,
-                   gpu_fallback: bool = False, note: Callable[[str], None] | None = None) -> Path:
+                   gpu_fallback: bool = False, note: Callable[[str], None] | None = None, where: str | None = None,
+                   confirm: Callable[[str], bool] = lambda _: False) -> Path:
     """Render `ep` with Manim and return the video. With post.gpu on and GPU layers in the episode or effects in
     post.gpu, Manim renders with a clear background and `gpu.compose` draws the layers and effects around it; a draft
-    without a working renderer, or `gpu_fallback`, leaves them out with a warning."""
+    without a working renderer, or `gpu_fallback`, leaves them out with a warning. `where` is where its 3D shots
+    render (default: series.json's shots.where for a final, else this machine); a farm or cloud GPU is used only when
+    `confirm` agrees, asked once before Manim runs."""
     if not ep.path.exists():
         raise RenderError(f"{ep.path} does not exist")
     note = note or (lambda line: print(line, file=sys.stderr))
@@ -96,16 +99,28 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
             require("shots", project.root)
         except ExperimentalOff as e:
             raise RenderError(f"{ep.stem} shows a 3D shot (self.shot): {e}") from e
-        if quality == "final":  # a final draws its shots with the project's engine: it must work here
-            from .shots.engines import get_engine
-            from .shots.render import ShotsError, engine_name
+        from .shots.engines import get_engine
+        from .shots.render import ShotsError, engine_name, target_name
+        from .shots.targets import get_target
 
-            try:
-                status = get_engine(engine_name(project.root)).status()
-            except ShotsError as e:
-                raise RenderError(f"{ep.stem} shows a 3D shot: {e}") from e
-            if not status.ready:
-                raise RenderError(f"{ep.stem} shows a 3D shot, and its engine cannot render here: {status.detail}")
+        try:
+            eng = get_engine(engine_name(project.root))
+            target = get_target(target_name(project.root, quality, where))
+            # a final draws its shots with the project's engine where it renders: it must work there; a draft here
+            # falls back to flat colours
+            status = target.status(project.root, eng) if quality == "final" or target.remote else None
+            question = (f"Send shots of {ep.stem} to {target.destination(project.root)}? Each shot's {eng.name} job "
+                        "and the project files it reads are sent; how many frames, and about how long they take, "
+                        "is said once Manim has rendered the episode.") if target.remote else ""
+        except ShotsError as e:
+            raise RenderError(f"{ep.stem} shows a 3D shot: {e}") from e
+        if status is not None and not status.ready:
+            where_ = "its engine cannot render here" if target.name == "local" else f"it cannot render on {target.name}"
+            raise RenderError(f"{ep.stem} shows a 3D shot, and {where_}: {status.detail}")
+        if question and not confirm(question):
+            raise RenderError(f"not sent: {question} Ask the user; with their go-ahead pass --yes (agent tools: "
+                              "allow_upload=true), or render the shots here with --where local")
+        shot_where = target.name
     backend = _gpu_backend(project, quality, gpu_fallback, note) if gpu else None
     if backend is None and not layers:
         gpu = False  # effects only, and nothing to draw them on: the plain render, not a clear one to composite
@@ -117,7 +132,8 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
     built = built_path(project, ep, quality)
     built.unlink(missing_ok=True)  # only now: a render refused above keeps the last good video
     try:
-        return _render(project, ep, quality, voice, built, gpu, backend, note, gpu_env, shots)
+        return _render(project, ep, quality, voice, built, gpu, backend, note, gpu_env, shots,
+                       shot_where if shots else "local")
     finally:
         if backend is not None:
             from .gpu.probe import close_quietly
@@ -203,7 +219,8 @@ def _local_modules(node: ast.AST, path: Path, root: Path) -> list[Path]:
 
 
 def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec | None, built: Path, gpu: bool,
-            backend, note: Callable[[str], None], gpu_env: str | None = None, shots: bool = False) -> Path:
+            backend, note: Callable[[str], None], gpu_env: str | None = None, shots: bool = False,
+            shot_where: str = "local") -> Path:
     """`gpu`: Manim renders clear and the compositor draws under it (GPU layers, effects or shots)."""
     timeline = project.build_dir / ep.stem / "gpu.json"
     made = built.with_suffix(".mov") if gpu else built
@@ -235,7 +252,8 @@ def _render(project: Project, ep: EpisodeRef, quality: Quality, voice: VoiceSpec
         if gpu:
             try:
                 _compose(project, ep, made, built, timeline, backend, note,
-                         chunks=resume / "chunks" if keep else None, key=stamp, quality=quality)
+                         chunks=resume / "chunks" if keep else None, key=stamp, quality=quality,
+                         shot_where=shot_where)
             except BaseException as e:
                 kept = keep and _worth_retrying(e)
                 if kept:
@@ -401,7 +419,7 @@ def _restore(project: Project, ep: EpisodeRef, resume: Path, timeline: Path) -> 
 
 def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline: Path, backend,
              note: Callable[[str], None], chunks: Path | None = None, key: str = "",
-             quality: Quality = "final") -> None:
+             quality: Quality = "final", shot_where: str = "local") -> None:
     """Draw the episode's shots, GPU layers and post.gpu's effects around Manim's clear render `made`, into
     `built`."""
     from .blocks import blocks_path
@@ -423,7 +441,7 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
             what = [f"{len(layers)} layer{'s' if len(layers) != 1 else ''}"] if layers else []
             what += [", ".join(fx)] if fx else []
             note(f"gpu: drawing {' and '.join(what)}, text {project.post.gpu.text} ...")
-        shots = _shot_frames(project, ep, made, timeline.parent / "shots.json", quality, note)
+        shots = _shot_frames(project, ep, made, timeline.parent / "shots.json", quality, note, shot_where)
         compose(made, layers, Theme.from_dict(project.theme), built, backend, roots, progress=_every(),
                 text=project.post.gpu.text, effects=fx, chunks=chunks, key=key, note=note, shots=shots)
     except RenderError:
@@ -443,7 +461,7 @@ def _shot_rect(use, w: int, h: int) -> tuple[int, int, int, int]:
 
 
 def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, quality: Quality,
-                 note: Callable[[str], None]) -> list:
+                 note: Callable[[str], None], where: str = "local") -> list:
     """Render every shot the episode showed, for its span and with its marks where the narration placed them, at
     the video's size and rate (or its box's size), and return their frames for the compositor. A draft whose engine
     cannot render here draws them with the fake engine instead, with a warning; a final stops."""
@@ -467,7 +485,7 @@ def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, q
     rate = round(float(exact))  # shots render at whole frames a second; each frame is drawn at its own time
     episode_end = float(frame_count(made) / exact)
     engine = engine_name(project.root)
-    if quality == "draft" and not get_engine(engine).status().ready:
+    if quality == "draft" and where == "local" and not get_engine(engine).status().ready:
         note(f"warning: the {engine} engine cannot render here ({get_engine(engine).status().detail}), so this "
              "draft draws its shots with the fake engine: flat colours where the shots go")
         engine = "fake"
@@ -477,7 +495,9 @@ def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, q
             continue  # never on screen
         rect = _shot_rect(use, w, h)
         try:
-            r = render_shot(project.root, use.name, quality, engine=engine, times=use.marks(),
+            # a remote target was agreed to before Manim ran (render_episode)
+            r = render_shot(project.root, use.name, quality, engine=engine, where=where, confirm=lambda _: True,
+                            times=use.marks(),
                             length=use.length(episode_end), size=rect[2:], fps=rate, use=f"{ep.stem}.{i}",
                             note=lambda m: m.startswith("shots:") and note(m))  # not a line per frame
         except (ValueError, OSError) as e:
