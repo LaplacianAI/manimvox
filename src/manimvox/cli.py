@@ -620,7 +620,9 @@ def _cmd_skills(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="manimvox", description="Narrated, animated explainer videos with Manim.")
     p.add_argument("--version", action="version", version=f"manimvox {__version__}")
-    p.add_argument("-y", "--yes", action="store_true", help="answer yes to confirmations (model downloads)")
+    p.add_argument("-y", "--yes", action="store_true",
+                   help="answer yes to every confirmation: model downloads, sending narration to an online voice, "
+                        "and sending a 3D shot's scene and files to a render farm")
     p._sub = p.add_subparsers(dest="cmd", metavar="<command>")
     s = p._sub.add_parser("new", help="create a project folder")
     s.add_argument("dir")
@@ -641,7 +643,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = p._sub.add_parser("render", help="1080p render with voice, then the audio check")
     s.add_argument("episode")
     s.add_argument("--voice", default=None, help="engine:voice (overrides series.json)")
-    s.add_argument("-y", "--yes", action="store_true", default=argparse.SUPPRESS, help="answer yes to confirmations")
+    s.add_argument("-y", "--yes", action="store_true", default=argparse.SUPPRESS,
+                   help="answer yes to every confirmation: downloads, an online voice, a render farm")
     s.add_argument("--gpu-fallback", action="store_true",
                    help="with post.gpu on (experimental), leave the GPU layers and effects out when no GPU renderer "
                         "works here or the gpu feature is off; it changes nothing for an episode without them")

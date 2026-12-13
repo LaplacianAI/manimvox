@@ -207,7 +207,8 @@ def test_a_final_on_the_farm_renders_there_and_its_frames_come_back(tmp_path, fa
     assert any("farm job job-1 submitted" in n for n in notes) and any("6 of 6 frames back" in n for n in notes)
     again = render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: pytest.fail("asked"))
     assert again.drawn == 0 and len(farm.jobs) == 1  # cached: nothing sent again
-    assert estimate(root, "blender", QUALITIES["final"], "flamenco", 1).measured == "flamenco"  # timed there
+    # a farm's time includes its queue and the staging: only this machine's renders are timed
+    assert estimate(root, "blender", QUALITIES["final"], "flamenco", 1).seconds is None
 
 
 def test_the_farm_gets_the_bridge_the_job_and_the_files_with_paths_as_the_workers_see_them(tmp_path, farm):
@@ -350,3 +351,77 @@ def test_status_and_the_command_show_where_shots_render_and_ask_before_sending(t
     monkeypatch.setenv("MANIMVOX_ALLOW_UPLOAD", "1")
     assert main(["shots", "render", "heart", "--quality", "final", "--engine", "blender", "--length", "0.2"]) == 0
     assert "6 drawn" in capsys.readouterr().out and len(farm.jobs) == 1
+
+
+def test_a_job_no_worker_takes_stops_after_the_farms_wait_and_is_picked_up_later(tmp_path, farm, monkeypatch):
+    root = _farm_project(tmp_path, wait=0)
+    farm.render_frames = False
+    stuck = farm.__call__
+
+    def never_starts(req, timeout=None):  # the job stays queued: no worker is free
+        if req.get_method() == "GET" and "/api/v3/jobs/job-" in req.full_url:
+            return Manager._json({"status": "queued"})
+        return stuck(req, timeout)
+
+    monkeypatch.setattr(http, "_urlopen", never_starts)
+    with pytest.raises(ShotsError, match=r"farm job job-1 has been queued for 0 min with no frame landing.*run the "
+                                         r"same render again to wait for it"):
+        render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: True)
+    monkeypatch.setattr(http, "_urlopen", farm)  # a worker is free now
+    farm.render_frames = True
+    r = render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: True)
+    assert r.drawn == 6 and list(farm.jobs) == ["job-1"]  # the same job, not a second one
+
+
+def test_with_every_frame_back_a_job_with_tasks_still_waiting_keeps_its_folder(tmp_path, farm, monkeypatch):
+    root = _farm_project(tmp_path)
+    real = farm.__call__
+
+    def leftover(req, timeout=None):  # the frames are all there, but a task of the job is still queued
+        got = real(req, timeout)
+        if req.get_method() == "GET" and req.full_url.endswith("/api/v3/jobs/job-1") and farm.polls >= 2:
+            return Manager._json({"status": "queued"})
+        return got
+
+    monkeypatch.setattr(http, "_urlopen", leftover)
+    notes = []
+    r = render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: True, note=notes.append)
+    stage = Path(farm.jobs["job-1"]["body"]["settings"]["job"]).parent
+    assert r.drawn == 6 and (stage / "bridge.py").is_file()  # its queued task still reads it
+    assert any("still has tasks waiting" in n and str(stage) in n for n in notes)
+
+
+def test_a_cached_farm_final_is_reused_while_the_farm_is_down(tmp_path, farm, monkeypatch):
+    root = _farm_project(tmp_path)
+    render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: True)
+
+    def down(req, timeout=None):
+        raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    monkeypatch.setattr(http, "_urlopen", down)
+    monkeypatch.setattr(targets.get_target("flamenco"), "status",
+                        lambda root, engine: targets.TargetStatus(True, "as it was"))
+    assert render_shot(root, "heart", "final", engine="blender", length=0.2).drawn == 0
+
+
+def test_a_manager_older_than_3_5_is_refused(tmp_path, farm, monkeypatch):
+    from manimvox.shots.engines import get_engine
+
+    real = farm.__call__
+    monkeypatch.setattr(http, "_urlopen", lambda req, timeout=None: Manager._json({"version": "3.4.1"})
+                        if req.full_url.endswith("/api/v3/version") else real(req, timeout))
+    st = targets.get_target("flamenco").status(_farm_project(tmp_path), get_engine("blender"))
+    assert not st.ready and "is 3.4.1; manimvox needs Flamenco 3.5 or later" in st.detail
+
+
+def test_where_is_checked_even_for_an_episode_with_no_shots(tmp_path, monkeypatch):
+    from manimvox import runner
+
+    pr = _helpers("test_shots_episode")._episode(tmp_path, "pass")
+    monkeypatch.setattr(runner, "_render", lambda *a, **k: tmp_path / "out.mp4")
+    with pytest.raises(runner.RenderError, match="unknown render target 'mars'"):
+        runner.render_episode(pr, pr.episode("ep01"), "final", None, note=lambda s: None, where="mars")
+    notes = []
+    runner.render_episode(pr, pr.episode("ep01"), "final", None, note=notes.append, where="flamenco")
+    assert any("shows none, so it changes nothing" in n for n in notes)
+

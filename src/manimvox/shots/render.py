@@ -219,7 +219,8 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
         on = "" if target.name == "local" else f" on {target.name}"
         note(f"shots: rendering {len(todo)} {quality} frames of {name} with {eng.name}{on}")
         device = target.run(eng, job, root, folder, todo, note)
-        record_timing(root, eng.name, q, target.name, time.perf_counter() - t0, len(todo))
+        if not target.remote:  # a farm's time includes its queue, staging and frames from an earlier job
+            record_timing(root, eng.name, q, target.name, time.perf_counter() - t0, len(todo))
     # an older picture of this use, quality and engine, kept until this one is whole
     for old in (root / OUT / name).glob(prefix + "?" * len(key)):
         if old != folder and old.is_dir():

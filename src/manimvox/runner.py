@@ -92,6 +92,15 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
     layers = opts.enabled and _calls_gpu(ep, project.root)
     gpu = layers or (opts.enabled and bool(opts.effects))
     shots = _calls(ep, project.root, "shot")
+    if where is not None:  # a typo is an error even for an episode with no shots
+        from .shots.render import ShotsError, target_name
+
+        try:
+            target_name(project.root, quality, where)
+        except ShotsError as e:
+            raise RenderError(str(e)) from e
+        if not shots:
+            note(f"note: --where {where} is where 3D shots render, and {ep.stem} shows none, so it changes nothing")
     if shots:  # before Manim spends any time
         from .experimental import ExperimentalOff, require
 

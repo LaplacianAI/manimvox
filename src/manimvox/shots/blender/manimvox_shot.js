@@ -47,7 +47,7 @@ function compileJob(job) {
       exe: "{blender}",
       exeArgs: "{blenderArgs}",
       argsBefore: [],
-      blendfile: "",
+      blendfile: "", // left out of the command when empty (Flamenco 3.5 and later): the bridge builds the scene
       args: ["--factory-startup", "--python-exit-code", "1", "--python", settings.bridge, "--", settings.job,
              "--frames", chunk],
     }, frameCount(chunk)));

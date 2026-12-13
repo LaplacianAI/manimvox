@@ -56,6 +56,7 @@ class Farm:
     storage: Path  # the shared storage on this machine
     worker_storage: str  # the same folder as the workers see it
     chunk: int
+    wait: float = 1800.0  # seconds a job may wait (queued or paused) with no frame landing
 
 
 def _call(manager: str, method: str, path: str, body: dict | None = None, timeout: float = 30) -> object:
@@ -101,10 +102,14 @@ def _options(root: Path) -> dict:
     chunk = value.get("chunk", CHUNK)
     if not isinstance(chunk, int) or isinstance(chunk, bool) or chunk < 1:
         raise ShotsError(f"series.json shots.flamenco.chunk must be a whole number of frames, 1 or more, got {chunk!r}")
+    wait = value.get("wait", 30)
+    if not isinstance(wait, (int, float)) or isinstance(wait, bool) or wait < 0:
+        raise ShotsError(f"series.json shots.flamenco.wait must be the minutes a job may wait for a worker, got "
+                         f"{wait!r}")
     for key in ("storage", "worker_storage"):
         if key in value and not (isinstance(value[key], str) and value[key].strip()):
             raise ShotsError(f"series.json shots.flamenco.{key} must be a folder path, got {value[key]!r}")
-    return {**value, "manager": manager.rstrip("/"), "chunk": chunk}
+    return {**value, "manager": manager.rstrip("/"), "chunk": chunk, "wait": float(wait) * 60}
 
 
 def farm(root: Path) -> Farm:
@@ -121,7 +126,12 @@ def farm(root: Path) -> Farm:
     if not storage or not worker:
         raise ShotsError(f"the Flamenco Manager at {o['manager']} did not say where its shared storage is: set "
                          "shots.flamenco.storage (its path on this machine) and worker_storage (on the workers)")
-    return Farm(o["manager"], Path(storage).expanduser(), str(worker).rstrip("/\\"), o["chunk"])
+    return Farm(o["manager"], Path(storage).expanduser(), str(worker).rstrip("/\\"), o["chunk"], o["wait"])
+
+
+def _older(version: str, least: tuple[int, int]) -> bool:
+    m = re.match(r"v?(\d+)\.(\d+)", version)
+    return bool(m) and (int(m.group(1)), int(m.group(2))) < least
 
 
 def chunks(frames: list[int], size: int) -> str:
@@ -171,16 +181,20 @@ class FlamencoTarget(RenderTarget):
                                            f"{JOB_TYPE_FILE} into the folder named scripts next to flamenco-manager")
         except ShotsError as e:
             return TargetStatus(False, str(e))
+        v = version.get("version", "?") if isinstance(version, dict) else "?"
+        if _older(v, (3, 5)):  # blender-render took no Python script without a .blend until 3.5
+            return TargetStatus(False, f"the Flamenco Manager at {f.manager} is {v}; manimvox needs Flamenco 3.5 "
+                                       "or later")
         if not f.storage.is_dir():
             return TargetStatus(False, f"the farm's shared storage {f.storage} is not on this machine: mount it, or "
                                        "set shots.flamenco.storage to where it is")
-        v = version.get("version", "?") if isinstance(version, dict) else "?"
         return TargetStatus(True, f"Flamenco {v} at {f.manager}, shared storage {f.storage} "
                                   f"(on the workers: {f.worker_storage})")
 
     def fingerprint(self, root, engine):
         # the workers' Blender, not this machine's (which need not have one): known only as the farm it is on
-        return f"blender on flamenco {farm(root).manager} bridge {hashlib.sha256(BRIDGE.read_bytes()).hexdigest()[:16]}"
+        manager = _options(root)["manager"]  # no call to the farm: a cached final is reused while it is down
+        return f"blender on flamenco {manager} bridge {hashlib.sha256(BRIDGE.read_bytes()).hexdigest()[:16]}"
 
     def destination(self, root):
         f = farm(root)
@@ -193,19 +207,24 @@ class FlamencoTarget(RenderTarget):
         out.mkdir(parents=True, exist_ok=True)
         running = _running(f, stage)  # before taking frames: a job that ends in between leaves them all there
         todo = _take(stage / "frames", out, frames)  # frames an earlier run's job finished meanwhile
-        if running and todo:
+        ended = True
+        if running:  # waited for even when every frame is back: its folder goes only once it has ended
             progress(f"shots: farm job {running} for these frames is still running; waiting for it")
-            todo = _wait(f, running, stage, out, todo, progress)
+            todo, ended = _wait(f, running, stage, out, todo, progress)
         if todo:
             _stage_files(job, root, stage, worker)
             jid = _submit(f, job, root, out.name, worker, todo)
             (stage / "job-id").write_text(jid, encoding="utf-8")
             progress(f"shots: farm job {jid} submitted to {f.manager}: {len(todo)} frames in tasks of {f.chunk}")
-            todo = _wait(f, jid, stage, out, todo, progress)
+            todo, ended = _wait(f, jid, stage, out, todo, progress)
         if todo:
             raise ShotsError(f"the farm job finished, but {len(todo)} frames never reached {stage / 'frames'} "
                              f"(first: {todo[0]}); see the job's task logs in the Manager's web page")
-        shutil.rmtree(stage, ignore_errors=True)
+        if ended:
+            shutil.rmtree(stage, ignore_errors=True)  # every job that used it has ended
+        else:  # its queued tasks still read the files: they stay until the job ends
+            progress(f"shots: every frame is back, but the farm job still has tasks waiting; {stage} stays until "
+                     "it ends: cancel the job in the Manager's web page, then delete that folder")
         return f"Flamenco farm at {f.manager}"
 
 
@@ -274,14 +293,21 @@ def _submit(f: Farm, job: Job, root: Path, label: str, worker: str, todo: list[i
     return jid
 
 
-def _wait(f: Farm, jid: str, stage: Path, out: Path, todo: list[int], progress: Callable[[str], None]) -> list[int]:
-    """Copy frames back as they land until the job ends; return the frames still missing. A job that failed or
-    was cancelled stops with the end of a failed task's log."""
+def _wait(f: Farm, jid: str, stage: Path, out: Path, todo: list[int],
+          progress: Callable[[str], None]) -> tuple[list[int], bool]:
+    """Copy frames back as they land until the job ends; return the frames still missing, and whether the job
+    ended (when every frame is back, tasks still rendering are waited for, and tasks only queued are not). A job
+    that failed or
+    was cancelled stops with the end of a failed task's log, unless every frame is already back. A job that waits
+    (queued or paused) with no frame landing for the farm's `wait` stops with a ShotsError, and stays on the farm:
+    the same render run again waits for it."""
     total, shown = len(todo), -1
+    idle = time.monotonic()  # since the last frame landed, or the job last rendered
+    told = idle
     while True:
         todo = _take(stage / "frames", out, todo)
         if total - len(todo) != shown:
-            shown = total - len(todo)
+            shown, idle = total - len(todo), time.monotonic()
             progress(f"shots: farm: {shown} of {total} frames back")
         got = _call(f.manager, "GET", f"/api/v3/jobs/{urllib.parse.quote(jid)}")
         status = got.get("status") if isinstance(got, dict) else None
@@ -289,14 +315,26 @@ def _wait(f: Farm, jid: str, stage: Path, out: Path, todo: list[int], progress: 
             todo = _take(stage / "frames", out, todo)
             if total - len(todo) != shown:
                 progress(f"shots: farm: {total - len(todo)} of {total} frames back")
-            return todo
+            return todo, True
         if status in STOPPED:
+            if not todo:  # every frame is back: what else the job did does not matter
+                return todo, True
             raise ShotsError(f"the farm job {jid} {status.replace('-', ' ')}{_failure(f, jid)}; fix it and render "
                              "again, which renders only the frames still missing")
         if status not in RUNNING:
             raise ShotsError(f"the farm job {jid} is in a state manimvox does not know: {status!r}")
-        if not todo:
-            return todo
+        if not todo and status != "active":  # every frame is back; what is left only waits for a worker
+            return todo, False
+        now = time.monotonic()
+        if status == "active":
+            idle = now  # rendering, not waiting for a worker
+        elif now - idle >= f.wait:
+            raise ShotsError(f"the farm job {jid} has been {status} for {f.wait / 60:g} min with no frame landing "
+                             "(no worker free, or it is paused in the Manager's web page); it stays on the farm: "
+                             "run the same render again to wait for it, or cancel it in the Manager's web page")
+        if now - told >= 300:
+            told = now
+            progress(f"shots: farm job {jid} is {status}: {shown} of {total} frames back")
         time.sleep(POLL)
 
 
