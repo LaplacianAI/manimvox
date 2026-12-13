@@ -275,6 +275,55 @@ def _cmd_gpu_preview(args) -> int:
     return 0
 
 
+def _cmd_shots(args) -> int:
+    from .experimental import ExperimentalOff, require
+    from .project import ProjectError, find_project
+    from .shots.blender_app import BlenderError
+    from .shots.engines import QUALITIES, engine_names, get_engine
+    from .shots.render import ShotsError, check_shot, engine_name, parse_times, preview_shot, render_shot
+    from .shots.shot import ShotError
+
+    try:
+        root = find_project(Path.cwd())
+        require("shots", root)
+        if args.shots_command == "status":
+            chosen = engine_name(root)
+            for name in engine_names():
+                eng = get_engine(name)
+                st = eng.status()
+                mark = "*" if name == chosen else " "
+                print(f"{mark} {name:<8} {'ok' if st.ready else '--':<3} {st.detail}")
+                print(f"  {'':<8}     {eng.description}; licence {eng.licence}")
+            print("* is the engine this project uses (series.json shots.engine, default blender)")
+            return 0 if get_engine(chosen).status().ready else 1
+        if args.shots_command == "check":
+            shot, warnings = check_shot(root, args.name)
+            moves = ", ".join(f"{m.kind} {m.start}->{m.end}" for m in shot.moves) or "none"
+            print(f"ok: shot {shot.name}: {len(shot.assets)} assets, marks {', '.join(shot.marks) or 'none'}, "
+                  f"camera moves {moves}")
+            for w in warnings:
+                print(f"warning: {w}")
+            return 0
+        times = parse_times(args.time)
+        if args.shots_command == "preview":
+            r = preview_shot(root, args.name, args.at, engine=args.engine, times=times, length=args.length,
+                             out=Path(args.out) if args.out else None)
+            t = r.timing.at(args.at)
+            how = f"drawn in {r.seconds:.1f} s on {r.device or r.engine}" if r.drawn else "unchanged, from the cache"
+            print(f"wrote {r.path} ({args.name} at {t:g} s of {r.timing.length:g} s, {how})")
+            return 0
+        r = render_shot(root, args.name, args.quality, engine=args.engine, times=times, length=args.length,
+                        note=print if args.verbose else (lambda m: m.startswith("shots:") and print(m)))
+        q = QUALITIES[args.quality]
+        how = (f"{r.drawn} drawn in {r.seconds:.1f} s ({r.seconds / r.drawn:.1f} s a frame) on "
+               f"{r.device or r.engine}" if r.drawn else "all unchanged, from the cache")
+        print(f"{r.frames} frames ({r.timing.length:g} s at {q.fps} fps, {q.size[0]}x{q.size[1]}) in {r.path}: {how}")
+        return 0
+    except (ExperimentalOff, ProjectError, ShotError, ShotsError, BlenderError, ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
 def _cmd_assets(args) -> int:
     from . import assets
     from .project import find_project
@@ -624,6 +673,31 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--seed", type=int, default=1, help="the seed the shader sees (default 1)")
     pv.add_argument("--out", help="the PNG (default build/gpu_preview/<block>@<time>s.png)")
     pv.set_defaults(func=_cmd_gpu_preview)
+
+    s = p._sub.add_parser("shots", help="experimental realistic 3D shots: status, check, preview, render (needs the "
+                                       "shots feature)")
+    g = s.add_subparsers(dest="shots_command", required=True)
+    st = g.add_parser("status", help="the render engines, whether each works here, and which this project uses")
+    st.set_defaults(func=_cmd_shots)
+    ck = g.add_parser("check", help="check shots/NAME.json: the schema, its files and their licence records")
+    ck.add_argument("name", help="the shot: shots/<name>.json")
+    ck.set_defaults(func=_cmd_shots)
+    for cmd, text in (("preview", "render one frame of a shot at a mark or a time, to look at"),
+                      ("render", "render every frame of a shot as a draft or a final, cached and resumable")):
+        c = g.add_parser(cmd, help=text)
+        c.add_argument("name", help="the shot: shots/<name>.json")
+        if cmd == "preview":
+            c.add_argument("--at", default="start", help="a mark, or a time in seconds (default start)")
+            c.add_argument("--out", help="also copy the PNG here (it is kept in build/shots/<name>/)")
+        else:
+            c.add_argument("--quality", choices=["draft", "final"], default="draft",
+                           help="draft: quick, 854x480 at 10 fps; final: 1920x1080 at 30 fps (default draft)")
+            c.add_argument("--verbose", action="store_true", help="a line for every frame")
+        c.add_argument("--time", action="append", metavar="MARK=SECONDS",
+                       help="when a mark happens (repeatable); a mark not given comes 2 s after the one before")
+        c.add_argument("--length", type=float, help="the shot's length in seconds (default 2 s after its last mark)")
+        c.add_argument("--engine", help="the render engine (default series.json shots.engine, else blender)")
+        c.set_defaults(func=_cmd_shots)
 
     s = p._sub.add_parser("assets", help="fetch a model, scan, dataset or image into research/, with its licence")
     sub = s.add_subparsers(dest="action", metavar="<action>", required=True)

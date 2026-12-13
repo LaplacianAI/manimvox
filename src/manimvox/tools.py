@@ -810,6 +810,125 @@ def preview_gpu_block(project: str, block: str, time: float = 4.0, values: list[
     return GpuPreviewResult(str(r.path), r.renderer, r.adapter, r.layer, source, r.note)
 
 
+@dataclass
+class ShotEngineInfo:
+    name: str  # blender, fake
+    ready: bool  # it can render here
+    detail: str  # where it was found and its version, or why it cannot render
+    description: str
+    licence: str
+
+
+@dataclass
+class ShotsStatusResult:
+    engine: str  # the engine this project uses (series.json shots.engine, default blender)
+    ready: bool  # that engine can render here
+    engines: list[ShotEngineInfo]
+    shots: list[str]  # the shots in the project's shots/ folder
+
+
+@_tool
+def shots_status(project: str) -> ShotsStatusResult:
+    """EXPERIMENTAL: the render engines for realistic 3D shots, whether each works here, which one the project
+    uses, and the project's shots (shots/<name>.json). Blender must be installed by the user: never install it
+    without asking. Needs the experimental feature "shots".
+
+    Args:
+        project: The project folder.
+    """
+    from .experimental import require
+    from .shots.engines import engine_names, get_engine
+    from .shots.render import engine_name
+    from .shots.shot import shot_names
+
+    root = _open(project).root
+    require("shots", root)
+    chosen = engine_name(root)
+    infos = []
+    for name in engine_names():
+        eng = get_engine(name)
+        st = eng.status()
+        infos.append(ShotEngineInfo(name, st.ready, st.detail, eng.description, eng.licence))
+    ready = any(i.ready for i in infos if i.name == chosen)
+    return ShotsStatusResult(chosen, ready, infos, shot_names(root))
+
+
+@dataclass
+class ShotPreviewResult:
+    path: str  # the PNG, in the project's build/shots/<name>/
+    seconds_into_shot: float
+    length: float  # the shot's length in seconds, with the marks' times used
+    marks: dict[str, float]  # every mark's time, start and end included
+    cached: bool  # the same frame was already rendered
+    device: str  # what drew it ("" when it came from the cache)
+    warnings: list[str]  # files with no source or licence on record
+
+
+@_tool
+def preview_shot(project: str, name: str, at: str = "start", times: list[str] | None = None,
+                 length: float | None = None) -> ShotPreviewResult:
+    """EXPERIMENTAL: render one frame of the shot shots/<name>.json at preview quality (960x540, EEVEE, a few
+    seconds) and return the PNG: look at it, fix the shot, preview again. A shot that is not valid is an error
+    listing every fault. Needs the experimental feature "shots" and a working engine (see shots_status).
+
+    Args:
+        project: The project folder.
+        name: The shot, as in shots/<name>.json.
+        at: A mark of the shot (start, end, or one of its marks), or a time in seconds such as "1.5".
+        times: When marks happen, as MARK=SECONDS such as ["open=1.5"]; a mark not given comes 2 s after the one
+            before (or the length shared evenly).
+        length: The shot's length in seconds.
+    """
+    from .shots.blender_app import BlenderError
+    from .shots.render import check_shot, parse_times
+    from .shots.render import preview_shot as preview
+
+    root = _open(project).root
+    try:
+        r = preview(root, name, at, times=parse_times(times), length=length)
+    except BlenderError as e:
+        raise ToolError(str(e)) from e
+    return ShotPreviewResult(str(r.path), r.timing.at(at), r.timing.length, r.timing.times, not r.drawn, r.device,
+                             check_shot(root, name)[1])
+
+
+@dataclass
+class ShotRenderResult:
+    folder: str  # the frames, 00001.png on, in the project's build/shots/<name>/
+    quality: str
+    frames: int  # in the shot
+    drawn: int  # rendered by this call; the rest came from the cache or an earlier, interrupted render
+    seconds: float  # this call's rendering time
+    device: str
+
+
+@_tool
+def render_shot(project: str, name: str, quality: str = "draft", times: list[str] | None = None,
+                length: float | None = None) -> ShotRenderResult:
+    """EXPERIMENTAL: render every frame of the shot shots/<name>.json. A draft is 854x480 at 10 fps in EEVEE; a
+    final is 1920x1080 at 30 fps in Cycles and takes about a minute a frame on a laptop GPU, so render a final only
+    when the user wants one. Frames are cached, and an interrupted render goes on from the frames already there.
+    Needs the experimental feature "shots".
+
+    Args:
+        project: The project folder.
+        name: The shot, as in shots/<name>.json.
+        quality: draft or final.
+        times: When marks happen, as MARK=SECONDS such as ["open=1.5"].
+        length: The shot's length in seconds.
+    """
+    from .shots.blender_app import BlenderError
+    from .shots.render import parse_times
+    from .shots.render import render_shot as render_frames
+
+    root = _open(project).root
+    try:
+        r = render_frames(root, name, quality, times=parse_times(times), length=length)
+    except BlenderError as e:
+        raise ToolError(str(e)) from e
+    return ShotRenderResult(str(r.path), r.quality, r.frames, r.drawn, round(r.seconds, 1), r.device)
+
+
 @_tool
 def doctor() -> DoctorResult:
     """Check Python, cairo, Pango and its fonts, Manim, the chart extras and every voice engine; a FAIL row names its fix."""
@@ -848,7 +967,7 @@ def doctor() -> DoctorResult:
         rows.append(DoctorRow("ok" if found else "--",
                               f"charts {mod}: {'installed' if found else 'not installed (extra: ' + extra + ')'}"))
     from .experimental import enabled, here
-    from .shots.engine import BlenderError, find_blender, require_blender
+    from .shots.blender_app import BlenderError, find_blender, require_blender
 
     # optional: realistic 3D shots. Blender is started (to read its version) only while the feature is on
     if not enabled("shots", here()):
@@ -1274,10 +1393,11 @@ def export_edit(project: str, name: str, voice: str | None = None, allow_downloa
 
 TOOLS = (new_project, brief_questions, write_brief, draft, render, check, contact_sheet, voices, prepare_voice,
          list_blocks, add_block, join, index, package, doctor, fetch_asset, list_assets, probe_media, new_edit,
-         render_edit, transcribe_media, sync_media, export_edit, experimental, gpu_status, preview_gpu_block)
-# the tool for each command a skill may name; `gpu status` is gpu_status (`gpu preview`, preview_gpu_block) and `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
+         render_edit, transcribe_media, sync_media, export_edit, experimental, gpu_status, preview_gpu_block,
+         shots_status, preview_shot, render_shot)
+# the tool for each command a skill may name; `gpu status` is gpu_status (`gpu preview`, preview_gpu_block), `shots status` is shots_status (`shots preview`, preview_shot; `shots render`, render_shot) and `voices --prepare` is prepare_voice and `add --list` is list_blocks and `assets list` is list_assets and `edit new` is new_edit and `edit probe` is probe_media (with --transcribe, transcribe_media) and `edit sync` is sync_media and `edit export` is export_edit
 COMMANDS = {"new": "new_project", "brief": "write_brief", "draft": "draft", "render": "render", "check": "check", "sheets": "contact_sheet", "voices": "voices",
             "add": "add_block", "join": "join", "index": "index", "package": "package", "doctor": "doctor",
             "assets": "fetch_asset", "edit": "render_edit", "experimental": "experimental",
-            "gpu": "gpu_status"}
+            "gpu": "gpu_status", "shots": "shots_status"}
 SHELL_ONLY = frozenset({"skills", "blocks"})  # skills installs into coding agents; blocks check runs a folder's code: neither is an agent tool

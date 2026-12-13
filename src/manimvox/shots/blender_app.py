@@ -75,23 +75,6 @@ def require_blender() -> tuple[Path, tuple[int, int, int]]:
     return path, version
 
 
-BUILTIN_HDRIS = ("studio", "city", "courtyard", "forest", "interior", "night", "sunrise", "sunset")
-
-
-def hdri(name: str) -> str:
-    """A path to an .exr or .hdr file, or the name of one of the CC0 studio-light HDRIs Blender ships, which the
-    bridge finds in Blender's own data files."""
-    p = Path(name).expanduser()
-    if p.suffix.lower() in (".exr", ".hdr"):
-        if not p.is_file():
-            raise BlenderError(f"no HDRI at {p}")
-        return str(p.resolve())
-    if name not in BUILTIN_HDRIS:
-        raise BlenderError(f"HDRI {name!r} is neither an .exr/.hdr file nor one Blender ships "
-                           f"({', '.join(BUILTIN_HDRIS)})")
-    return name
-
-
 def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], None] | None = None,
             timeout: float | None = None) -> list[dict]:
     """Run `job` (see bridge.py) on Blender in a separate process and return its events. Raises BlenderError with
