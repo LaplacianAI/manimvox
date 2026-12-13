@@ -217,3 +217,50 @@ def test_an_episode_shows_its_shot_on_the_narration_clock(tmp_path, framed):
     rendered = sorted(folder.glob("*.png"))
     again = render_episode(pr, pr.episode("ep01"), "draft", None, note=notes.append)
     assert again == mp4 and sorted(folder.glob("*.png")) == rendered  # the shot's frames came from its cache
+
+
+def test_a_framed_shot_stays_inside_the_frame_and_is_never_too_small():
+    from manimvox.runner import _shot_rect
+
+    assert _shot_rect(_use(), 854, 480) == (0, 0, 854, 480)
+    assert _shot_rect(_use(place="framed", box=[0.5, 0.25, 0.5, 0.5]), 854, 480) == (427, 120, 427, 240)
+    edge = _use(place="framed", box=[0.985, 0.99, 0.015, 0.01])  # narrower than 16 px against the corner
+    x, y, w, h = _shot_rect(edge, 854, 480)
+    assert (w, h) == (16, 16) and x + w <= 854 and y + h <= 480
+
+
+def test_a_shot_that_never_ran_or_an_episode_without_shots_is_no_error(tmp_path):
+    from manimvox.runner import _shot_frames
+
+    pr = _episode(tmp_path, 'if False:\n            s = self.shot("demo")')
+    ep = pr.episode("ep01")
+    empty = pr.build_dir / "ep01_hello" / "shots.json"
+    empty.parent.mkdir(parents=True)
+    empty.write_text(stl.dump([]))
+    assert _shot_frames(pr, ep, tmp_path / "none.mov", empty, "draft", lambda s: None) == []
+    (ep.path).write_text("from manimvox.kit import *\n\nclass Ep01(Episode):\n    def build(self):\n"
+                         "        self.wait(1)\n")
+    assert _shot_frames(pr, ep, tmp_path / "none.mov", tmp_path / "gone.json", "draft", lambda s: None) == []
+
+
+def test_an_episode_with_a_hyphen_in_its_name_renders_its_shot(tmp_path):
+    from manimvox.shots.render import render_shot
+
+    root = _shot_project(tmp_path)
+    (root / "series.json").write_text(json.dumps({"series": "x", "experimental": ["shots"]}))
+    r = render_shot(root, "demo", engine="fake", length=0.2, use="ep01-intro.0")
+    assert r.path.name.startswith("draft-ep01-intro.0-") and r.frames == 2
+
+
+def test_bloom_is_not_mentioned_for_a_shot_when_post_gpu_is_off(tmp_path, monkeypatch):
+    from manimvox import runner
+    from manimvox.project import load_project
+
+    pr = _episode(tmp_path, 's = self.shot("demo", shown=False)')
+    conf = json.loads((pr.root / "series.json").read_text())
+    (pr.root / "series.json").write_text(json.dumps(conf | {"post": {"gpu": {"bloom": 0.5}}}))
+    pr = load_project(pr.root)
+    monkeypatch.setattr(runner, "_render", lambda *a, **k: "rendered")
+    notes = []
+    assert runner.render_episode(pr, pr.episode("ep01"), "draft", None, note=notes.append) == "rendered"
+    assert not any("glow" in n for n in notes) and any("not \"enabled\"" in n for n in notes)

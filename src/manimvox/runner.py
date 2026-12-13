@@ -101,9 +101,9 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
         gpu = False  # effects only, and nothing to draw them on: the plain render, not a clear one to composite
     # what Manim's run is told: GPU layers may be added ("1"), or would not be drawn ("plain")
     gpu_env = "1" if gpu else ("plain" if opts.enabled else None)
-    gpu = gpu or shots  # either way Manim renders clear and the compositor draws what goes under it
     if gpu and opts.bloom:
         _warn_idle_bloom(project, layers, note)  # before Manim spends any time
+    gpu = gpu or shots  # either way Manim renders clear and the compositor draws what goes under it
     built = built_path(project, ep, quality)
     built.unlink(missing_ok=True)  # only now: a render refused above keeps the last good video
     try:
@@ -134,11 +134,11 @@ def _calls_gpu(ep: EpisodeRef, root: Path) -> bool:
 
 
 def _calls(ep: EpisodeRef, root: Path, method: str) -> bool:
-    """Whether the episode calls self.<method>(...) (Episode.gpu, Episode.shot) in its code (not a comment or a
-    string), in its file or
-    in a module of the project it imports, such as a shared base class. Only such an episode is rendered clear and
-    composited, and needs a renderer; another one, even with post.gpu on, renders as usual and may not add a GPU
-    layer (a layer from code this cannot see stops with a hint). A file that does not parse is left to Manim."""
+    """Whether the episode calls self.<method>(...) (Episode.gpu, Episode.shot) in its code, not a comment or a
+    string: in its file or in a project module it imports, such as a shared base class. Only an episode that calls
+    self.gpu or self.shot is rendered clear and composited (GPU layers also need a renderer); another one renders as
+    usual, and a layer or shot added from code this cannot see stops with a hint. A file that does not parse is left
+    to Manim."""
     seen: set[Path] = set()
     todo = [ep.path.resolve()]
     root = root.resolve()
@@ -422,6 +422,16 @@ def _compose(project: Project, ep: EpisodeRef, made: Path, built: Path, timeline
         raise RenderError(f"gpu compose failed for {ep.stem}: {type(e).__name__}: {e}") from e
 
 
+def _shot_rect(use, w: int, h: int) -> tuple[int, int, int, int]:
+    """Where a shot goes in a w x h frame, in pixels (left, top, width, height): the whole frame, or its box, at
+    least 16 px each way (as engines need) and kept inside the frame."""
+    if use.place == "full":
+        return (0, 0, w, h)
+    left, top, bw, bh = use.box
+    rw, rh = min(w, max(16, round(bw * w))), min(h, max(16, round(bh * h)))
+    return (max(0, min(round(left * w), w - rw)), max(0, min(round(top * h), h - rh)), rw, rh)
+
+
 def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, quality: Quality,
                  note: Callable[[str], None]) -> list:
     """Render every shot the episode showed, for its span and with its marks where the narration placed them, at
@@ -435,10 +445,12 @@ def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, q
     from .shots.engines import get_engine
     from .shots.render import engine_name, render_shot
 
-    uses = stl.load(timeline)
-    if not uses:
-        if _calls(ep, project.root, "shot"):
+    if not timeline.is_file():
+        if _calls(ep, project.root, "shot"):  # every Episode shown shots writes one, even empty: something is wrong
             raise RenderError(f"{ep.stem} wrote no shot timeline ({timeline}); is its scene a manimvox Episode?")
+        return []  # GPU layers or effects only
+    uses = stl.load(timeline)
+    if not uses:  # self.shot() is in the code but never ran (a branch not taken)
         return []
     w, h, fps = video_info(made)
     rate = round(float(Fraction(fps).limit_denominator(1001)))
@@ -452,12 +464,7 @@ def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, q
     for i, use in enumerate(uses):
         if use.end(episode_end) <= use.t0 and not use.shown:
             continue  # never on screen
-        if use.place == "full":
-            rect = (0, 0, w, h)
-        else:
-            left, top, bw, bh = use.box
-            x, y = round(left * w), round(top * h)
-            rect = (x, y, max(16, min(w - x, round(bw * w))), max(16, min(h - y, round(bh * h))))
+        rect = _shot_rect(use, w, h)
         try:
             r = render_shot(project.root, use.name, quality, engine=engine, times=use.marks(),
                             length=use.length(episode_end), size=rect[2:], fps=rate, use=f"{ep.stem}.{i}",

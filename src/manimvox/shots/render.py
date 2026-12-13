@@ -136,8 +136,8 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
                              f"{q.fps} fps")
     job = eng.compile(shot, when, q, frame_times(when, q.fps), root)
     key = cache_key(job, root, eng.fingerprint())
-    if use and not re.fullmatch(r"[A-Za-z0-9_.]+", use):
-        raise ShotsError(f"use must be letters, digits, _ and ., got {use!r}")
+    if use and not re.fullmatch(r"[A-Za-z0-9_.-]+", use):  # an episode's stem may hold any of these
+        raise ShotsError(f"use must be letters, digits, _, . and -, got {use!r}")
     prefix = f"{quality}-{use}-" if use else f"{quality}-"
     folder = root / OUT / name / f"{prefix}{key}"
     folder.mkdir(parents=True, exist_ok=True)
