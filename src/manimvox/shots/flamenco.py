@@ -220,7 +220,8 @@ class FlamencoTarget(RenderTarget):
         if todo:
             _stage_files(job, root, stage, worker)
             jid = _submit(f, job, root, out.name, worker, todo)
-            (stage / "job-id").write_text(jid, encoding="utf-8")
+            # whole or not at all, at once: a rerun finds the job by it instead of submitting a second one
+            write_atomic(stage / "job-id", lambda p: p.write_text(jid, encoding="utf-8"))
             progress(f"shots: farm job {jid} submitted to {f.manager}: {len(todo)} frames in tasks of {f.chunk}")
             todo, ended = _wait(f, jid, stage, out, todo, progress)
         if todo:

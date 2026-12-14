@@ -39,7 +39,8 @@ class Estimate:
         if self.seconds is None:
             return f"{frames}; no frame like these has been timed in this project yet"
         where = "this machine" if self.measured == "local" else self.measured
-        return f"{frames}, about {_duration(self.seconds)} of rendering as timed on {where}"
+        return (f"{frames}, about {_duration(self.seconds)} of rendering for one machine as timed on {where} "
+                "(a farm's workers share it)")
 
 
 def _duration(seconds: float) -> str:

@@ -94,7 +94,7 @@ def record_timing(root: Path, engine: str, quality: Quality, target: str, second
         data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         data = data if isinstance(data, dict) else {}
         megapixels = quality.size[0] * quality.size[1] / 1e6
-        data[_timing_key(engine, quality.name, target)] = round(seconds / frames / megapixels, 3)
+        data[_timing_key(engine, quality.name, target)] = round(seconds / frames / megapixels, 6)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except (OSError, ValueError):
@@ -196,7 +196,10 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
             raise ShotsError(f"a shot is at least 16x16 pixels at 1 fps or more, got {q.size[0]}x{q.size[1]} at "
                              f"{q.fps} fps")
     job = eng.compile(shot, when, q, frame_times(when, q.fps), root)
-    key = cache_key(job, root, target.fingerprint(root, eng))
+    try:
+        key = cache_key(job, root, target.fingerprint(root, eng))
+    except RuntimeError as e:  # the engine is not here to name its version (BlenderError): say why, as status does
+        raise ShotsError(str(e)) from e
     if use and not re.fullmatch(r"[A-Za-z0-9_.-]+", use):  # an episode's stem may hold any of these
         raise ShotsError(f"use must be letters, digits, _, . and -, got {use!r}")
     # the engine is in the name, so a draft drawn by the fake engine in a pinch never replaces Blender's frames

@@ -62,9 +62,11 @@ def test_an_estimate_comes_from_this_projects_own_timed_frames(tmp_path):
     record_timing(root, "blender", final, "local", 800.0, 10)  # 80 s a frame at 1080p
     e = estimate(root, "blender", final, "flamenco", 240)
     assert e.measured == "local" and e.seconds == pytest.approx(240 * 80, rel=1e-3)
-    assert e.text() == "240 frames, about 5.3 h of rendering as timed on this machine"
+    assert e.text() == ("240 frames, about 5.3 h of rendering for one machine as timed on this machine "
+                        "(a farm's workers share it)")
     record_timing(root, "blender", final, "flamenco", 200.0, 10)  # the farm's own timing wins
-    assert estimate(root, "blender", final, "flamenco", 6).text() == "6 frames, about 2 min of rendering as timed on flamenco"
+    assert estimate(root, "blender", final, "flamenco", 6).text().startswith("6 frames, about 2 min of rendering for "
+                                                                           "one machine as timed on flamenco")
 
 
 def test_the_flamenco_job_type_is_gpl_like_the_bridge_and_ships_beside_it():
@@ -539,3 +541,24 @@ def test_shots_status_lists_the_targets_even_with_a_bad_where(tmp_path, monkeypa
     assert main(["shots", "status"]) == 1
     out = capsys.readouterr()
     assert "where shots render:" in out.out and "unknown render target 'mars'" in out.err
+
+
+def test_a_quick_render_still_leaves_a_timing(tmp_path):
+    root = _project(tmp_path)
+    record_timing(root, "fake", QUALITIES["draft"], "local", 0.0001, 10)  # far under a millisecond a frame
+    assert estimate(root, "fake", QUALITIES["draft"], "local", 10).seconds > 0
+
+
+def test_without_blender_a_local_render_says_why_as_status_does(tmp_path, monkeypatch):
+    from manimvox.shots import blender_app
+
+    def missing():
+        raise blender_app.BlenderError("Blender was not found: install Blender 4.2 or later")
+
+    monkeypatch.setattr(blender_app, "require_blender", missing)
+    from manimvox.shots.engines import get_engine
+
+    get_engine("blender")._found = None
+    with pytest.raises(ShotsError, match="Blender was not found"):
+        render_shot(_project(tmp_path), "heart", "final", engine="blender", length=0.2)
+
