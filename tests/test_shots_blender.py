@@ -38,6 +38,11 @@ def test_the_bridge_is_gpl_and_imports_nothing_from_manimvox():
         head = path.read_text(encoding="utf-8").splitlines()[0]
         assert head == "# SPDX-License-Identifier: GPL-3.0-or-later", path
         assert not _imports(path) & {"manimvox", "."}, f"{path} imports manimvox"
+    for path in BRIDGE_DIR.iterdir():  # everything else in the folder, the Flamenco job type included
+        if path.is_file() and path.name != "LICENSE" and path.suffix != ".pyc":
+            comment = "#" if path.suffix == ".py" else "//"
+            head = path.read_text(encoding="utf-8").splitlines()[0]
+            assert head == f"{comment} SPDX-License-Identifier: GPL-3.0-or-later", path
     assert "GNU GENERAL PUBLIC LICENSE" in (BRIDGE_DIR / "LICENSE").read_text()
     pyproject = (SRC.parents[1] / "pyproject.toml").read_text()
     assert 'license = "MIT AND GPL-3.0-or-later"' in pyproject

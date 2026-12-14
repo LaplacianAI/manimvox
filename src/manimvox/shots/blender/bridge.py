@@ -19,7 +19,8 @@ models whole, elevation in degrees, slide to its right in model radii]. `materia
 Principled BSDF inputs that replace its materials (or {"kind": "xray", ...}); `background` is what the camera sees
 behind the models (linear RGB, or null for the HDRI); `lamps` are lamps aimed at the models; `focus_track` holds,
 for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. Only the frames listed in
-`frames` are rendered, each to a temporary name and then moved into place, so a frame in `out` is always whole.
+`frames` (or given after the job as --frames 1-10,12) are rendered, each to a temporary name and then moved into
+place, so a frame in `out` is always whole.
 
 Each event is printed on its own line as `MANIMVOX {json}`, so the caller reads progress and timings from stdout
 among Blender's own messages."""
@@ -40,11 +41,23 @@ def say(**event):
     print("MANIMVOX " + json.dumps(event), flush=True)
 
 
+def frame_ranges(text):
+    """Frames such as 1-10,12 as a list (on a render farm each task renders its own ranges of one job)."""
+    frames = []
+    for part in text.split(","):
+        first, _, last = part.strip().partition("-")
+        frames += list(range(int(first), int(last or first) + 1))
+    return frames
+
+
 def job_from_argv():
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    if len(args) != 1:
-        raise SystemExit("usage: blender -b --factory-startup --python bridge.py -- job.json")
-    return json.loads(Path(args[0]).read_text(encoding="utf-8"))
+    if len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--frames"):
+        raise SystemExit("usage: blender -b --factory-startup --python bridge.py -- job.json [--frames 1-10,12]")
+    job = json.loads(Path(args[0]).read_text(encoding="utf-8"))
+    if len(args) == 3:
+        job["frames"] = frame_ranges(args[2])
+    return job
 
 
 def clear_scene():

@@ -30,7 +30,8 @@ src/manimvox/
   _cairo.py         pycairo helpers shared by scenes and post
   gpu/              experimental GPU layers: renderers (wgpu, Chromium), probe, compositor, effects, preview
   shots/            experimental realistic 3D shots: the shot schema, render engines (blender, fake), cached renders
-  shots/blender/    the bridge that runs inside Blender: GPL-3.0-or-later, the only code that may import bpy
+  shots/blender/    the bridge that runs inside Blender and the Flamenco job type: GPL-3.0-or-later; only it may import bpy
+  shots/targets.py  where a shot renders: local, or flamenco (shots/flamenco.py, over the Manager's HTTP API)
   checks/           theme, layout, audio, contact sheets
   voice/            the voice interface, cache, downloads, HTTP, audio conversion
   voice/engines/    one module per text-to-speech engine
