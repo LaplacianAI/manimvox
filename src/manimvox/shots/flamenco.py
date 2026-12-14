@@ -9,7 +9,9 @@ machine must see as well. manimvox copies the bridge, the job and the project fi
 
 `storage` (the shared storage's path on this machine) is asked of the Manager when not given. Paths go to the farm
 as this machine sees them, with the submitter's platform, as Flamenco's own Blender add-on sends them: the Manager's
-two-way variables turn them into each worker's path. `worker_storage` sets the workers' path instead; `chunk` is the frames each task renders (10). A job still running when manimvox stops
+two-way variables turn them into each worker's path (internal/manager/api_impl/varrepl.go: at submission every
+top-level string setting becomes `{variable}/...`, and each task's command parameters, list elements included, are
+expanded for the worker's platform). `worker_storage` sets the workers' path instead; `chunk` is the frames each task renders (10). A job still running when manimvox stops
 keeps rendering on the farm, and the same render run again waits for it instead of submitting it twice; stop it in
 the Manager's web page. This module only talks to the Manager over HTTP and copies files: it uses no Flamenco or
 Blender code."""
