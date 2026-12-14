@@ -43,7 +43,7 @@ CHUNK = 10
 RUNNING = frozenset({"queued", "active", "requeueing", "under-construction", "paused", "pause-requested",
                      "cancel-requested"})
 STOPPED = frozenset({"failed", "canceled", "construction-failed"})
-DONE = frozenset({"completed", "archiving", "archived"})  # archived: completed, then moved aside on the farm
+DONE = frozenset({"completed", "archive-requested", "archiving", "archived"})  # completed, then moved aside
 BLIPS = 6  # Manager errors in a row (unreachable, or 5xx) a wait rides out before it stops
 PLATFORMS = {"darwin": "darwin", "linux": "linux", "win32": "windows"}  # as Flamenco (Go) names them
 
@@ -261,7 +261,9 @@ def _running(f: Farm, stage: Path) -> str:
         if e.code == 404:  # deleted on the farm
             return ""
         raise
-    return jid if isinstance(got, dict) and got.get("status") in RUNNING else ""
+    status = got.get("status") if isinstance(got, dict) else None
+    # a state manimvox does not know (a newer Flamenco's) counts as running: waited for, never submitted twice
+    return jid if status not in STOPPED | DONE else ""
 
 
 def _stage_files(job: Job, root: Path, stage: Path, worker: str) -> None:
@@ -340,8 +342,8 @@ def _wait(f: Farm, jid: str, stage: Path, out: Path, todo: list[int],
                 if status == "construction-failed" else ""
             raise ShotsError(f"the farm job {jid} {status.replace('-', ' ')}{hint}{_failure(f, jid)}; fix it and "
                              "render again, which renders only the frames still missing")
-        if status not in RUNNING:
-            raise ShotsError(f"the farm job {jid} is in a state manimvox does not know: {status!r}")
+        # a state manimvox does not know (a newer Flamenco's) is waited out like a queued job: frames still land,
+        # and `wait` ends it if none do
         if not todo and status not in ("active", "cancel-requested"):  # every frame is back; what is left only
             return todo, False  # waits for a worker (one being cancelled is waited for: it ends soon)
         now = time.monotonic()

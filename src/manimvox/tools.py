@@ -885,7 +885,10 @@ def shots_status(project: str) -> ShotsStatusResult:
         t = get_target(name)
         st = t.status(root, get_engine(chosen))
         targets.append(ShotTargetInfo(name, st.ready, st.detail, t.description, t.remote))
-    ready = any(i.ready for i in infos if i.name == chosen) and any(t.ready for t in targets if t.name == where)
+    final = next((t for t in targets if t.name == where), None)
+    engine_here = any(i.ready for i in infos if i.name == chosen)
+    # a farm's finals need no Blender here: its own status says whether it can render them
+    ready = final is not None and final.ready and (final.remote or engine_here)
     return ShotsStatusResult(chosen, ready, infos, shot_names(root), where or bad, targets)
 
 

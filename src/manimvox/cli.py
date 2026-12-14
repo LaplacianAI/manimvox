@@ -311,7 +311,8 @@ def _cmd_shots(args) -> int:
             for name in target_names():
                 t = get_target(name)
                 st = t.status(root, get_engine(chosen))
-                ready = ready and (name != where or st.ready)
+                if name == where:  # a farm's finals need no Blender here; its own status says if it can render
+                    ready = st.ready if t.remote else ready and st.ready
                 mark = "*" if name == where else " "
                 print(f"{mark} {name:<8} {'ok' if st.ready else '--':<3} {st.detail}")
                 print(f"  {'':<8}     {t.description}" + ("; sends the scene and files there, after asking"
@@ -350,8 +351,9 @@ def _cmd_shots(args) -> int:
                         times=times, length=args.length,
                         note=print if args.verbose else (lambda m: m.startswith("shots:") and print(m)))
         q = QUALITIES[args.quality]
-        how = (f"{r.drawn} drawn in {r.seconds:.1f} s ({r.seconds / r.drawn:.1f} s a frame) on "
-               f"{r.device or r.engine}" if r.drawn else "all unchanged, from the cache")
+        rate = "" if r.device.startswith("Flamenco") else f" ({r.seconds / r.drawn:.1f} s a frame)" if r.drawn else ""
+        how = (f"{r.drawn} drawn in {r.seconds:.1f} s{rate} on {r.device or r.engine}" if r.drawn
+               else "all unchanged, from the cache")
         print(f"{r.frames} frames ({r.timing.length:g} s at {q.fps} fps, {q.size[0]}x{q.size[1]}) in {r.path}: {how}")
         return 0
     except (ExperimentalOff, ProjectError, ShotError, ShotsError, BlenderError, ValueError, OSError) as e:

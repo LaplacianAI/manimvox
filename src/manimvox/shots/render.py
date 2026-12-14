@@ -202,8 +202,7 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     # the engine is in the name, so a draft drawn by the fake engine in a pinch never replaces Blender's frames
     prefix = f"{quality}-{eng.name}-{use}-" if use else f"{quality}-{eng.name}-"
     folder = root / OUT / name / f"{prefix}{key}"
-    folder.mkdir(parents=True, exist_ok=True)
-    for part in folder.glob(".*.part.png"):  # cut short by an earlier run
+    for part in folder.glob(".*.part.png"):  # cut short by an earlier run (none when the folder is not there yet)
         part.unlink(missing_ok=True)
     todo = [n for n in range(1, job.frames + 1) if not (folder / frame_name(n)).is_file()]
     if todo and len(todo) < job.frames:
@@ -223,6 +222,7 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
                              "allow_upload=true), or render here with --where local")
         note(f"shots: {name}: {estimate(root, eng.name, q, target.name, len(todo)).text()} on {target.name}")
     if todo:
+        folder.mkdir(parents=True, exist_ok=True)  # only now: a render refused above leaves nothing behind
         t0 = time.perf_counter()  # after the question: an answer's wait is not rendering
         on = "" if target.name == "local" else f" on {target.name}"
         note(f"shots: rendering {len(todo)} {quality} frames of {name} with {eng.name}{on}")

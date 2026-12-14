@@ -469,3 +469,39 @@ def test_a_job_being_cancelled_keeps_its_files_until_it_is_cancelled(tmp_path, f
     r = render_shot(_farm_project(tmp_path), "heart", "final", engine="blender", length=0.2, confirm=lambda q: True)
     stage = Path(farm.jobs["job-1"]["body"]["settings"]["job"]).parent
     assert r.drawn == 6 and seen == [True, True, True] and not stage.exists()  # gone once canceled
+
+
+def test_a_state_manimvox_does_not_know_is_waited_out_and_archived_is_done(tmp_path, farm, monkeypatch):
+    real, states = farm.__call__, iter(["rebalancing", "archive-requested"])
+
+    def newer(req, timeout=None):  # a newer Flamenco's state, then the job is archived once complete
+        got = real(req, timeout)
+        if req.full_url.endswith("/api/v3/jobs/job-1") and farm.polls >= 2:
+            return Manager._json({"status": next(states)})
+        return got
+
+    monkeypatch.setattr(http, "_urlopen", newer)
+    r = render_shot(_farm_project(tmp_path), "heart", "final", engine="blender", length=0.2, confirm=lambda q: True)
+    assert r.drawn == 6 and len(farm.jobs) == 1
+
+
+def test_finals_on_a_farm_are_ready_without_blender_here(tmp_path, farm, monkeypatch):
+    from manimvox import tools
+    from manimvox.cli import main
+    from manimvox.shots import engines
+
+    root = _farm_project(tmp_path)
+    monkeypatch.setattr(engines.BlenderEngine, "status", lambda self: engines.EngineStatus(False, "no Blender"))
+    assert tools.shots_status(str(root)).ready
+    monkeypatch.chdir(root)
+    assert main(["shots", "status"]) == 0
+    monkeypatch.setattr(engines.BlenderEngine, "status", lambda self: engines.EngineStatus(True, "Blender"))
+    farm.job_type = False
+    assert not tools.shots_status(str(root)).ready and main(["shots", "status"]) == 1
+
+
+def test_a_refused_farm_render_leaves_no_cache_folder(tmp_path, farm):
+    root = _farm_project(tmp_path)
+    with pytest.raises(ShotsError, match="not sent"):
+        render_shot(root, "heart", "final", engine="blender", length=0.2)
+    assert not (root / "build" / "shots" / "heart").exists() or not any((root / "build/shots/heart").iterdir())
