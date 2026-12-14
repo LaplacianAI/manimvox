@@ -141,24 +141,25 @@ def test_a_final_on_modal_asks_first_with_the_price(tmp_path, modal):
     asked = []
     with pytest.raises(ShotsError, match="not sent: Send shot heart to Modal"):
         render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: asked.append(q) or False)
-    assert "up to 10 L4 GPUs on Modal at $0.74 an hour each, billed by the second" in asked[0]
+    assert ("up to 10 L4 GPUs on Modal at $0.74 an hour each, billed by the second, so the total is not known "
+            "before it runs; a call still running after 60 min (shots.modal.timeout) is stopped") in asked[0]
     assert not modal.calls
     record_timing(root, "blender", QUALITIES["final"], "local", 600.0, 10)  # 60 s a frame here, at 1080p
     with pytest.raises(ShotsError):
         render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: asked.append(q) or False)
-    assert "about $0.07 if a L4 is as quick as this machine" in asked[1]  # 6 frames x 60 s at $0.74 an hour
+    assert "about $0.07 if a L4 is as quick as this machine (it is usually quicker), plus each GPU's" in asked[1]  # 6 frames x 60 s at $0.74 an hour
 
 
 def test_a_final_on_modal_stages_the_job_and_brings_every_frame_back(tmp_path, modal):
     root = _project(tmp_path, chunk=4, gpus=3)
     notes = []
     r = render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: True, note=notes.append)
-    assert (r.frames, r.drawn, r.device) == (6, 6, "Modal, 2 L40S GPUs")
+    assert (r.frames, r.drawn, r.device) == (6, 6, "Modal, up to 2 L40S GPUs")
     assert [p.read_bytes() for p in sorted(r.path.glob("*.png"))] == [f"frame {n}".encode() for n in range(1, 7)]
     assert "-blender-modal-" in r.path.name and modal.calls == ["1-4", "5-6"]
     o = modal.function_options
     assert (o["gpu"], o["max_containers"], o["serialized"], o["include_source"]) == ("L40S", 3, True, False)
-    assert set(o["volumes"]) == {"/job"} and o["timeout"] == modal_target.TIMEOUT
+    assert set(o["volumes"]) == {"/job"} and o["timeout"] == 60 * 60
     v = modal.volume_dir
     assert (v / "bridge.py").read_bytes() == BRIDGE.read_bytes()
     assert (v / "project" / "research" / "assets" / "m.glb").read_bytes() == b"glTF model bytes"
@@ -275,9 +276,12 @@ def test_a_file_outside_the_project_is_refused_before_anything_is_sent(tmp_path,
     link = tmp_path / "link"
     link.symlink_to(root)
     model = root / "research" / "assets" / "m.glb"
-    assert modal_target._remote_paths([link / "research/assets/m.glb", model.resolve()], link) == [
-        (link / "research/assets/m.glb", "/project/research/assets/m.glb"),
-        (model.resolve(), "/project/research/assets/m.glb")]
+    assert modal_target._remote_paths([link / "research/assets/m.glb"], link) == [
+        (link / "research/assets/m.glb", "/project/research/assets/m.glb")]
+    assert modal_target._remote_paths([model.resolve()], link) == [(model.resolve(), "/project/research/assets/m.glb")]
+    # a file the job names twice is sent once
+    assert modal_target._remote_paths([model, Path("research/assets/m.glb")], root) == [
+        (model, "/project/research/assets/m.glb")]
     # a link in the project to a file outside it would send that file: refused too
     (root / "research" / "assets" / "linked.glb").symlink_to(elsewhere)
     with pytest.raises(ShotsError, match=r"linked.glb is outside the project .*\(it links to .*elsewhere.glb\)"):
@@ -311,3 +315,30 @@ def test_a_python_the_image_cannot_have_is_named_before_the_question(tmp_path, m
                                           "the render's image must have (this machine's): run manimvox with one of 3.0")
     modal.config.config["image_builder_version"] = "2026.10"
     assert targets.get_target("modal").status(_project(tmp_path / "b"), get_engine("blender")).ready
+
+
+def test_a_call_is_stopped_after_the_timeout_set_in_minutes(tmp_path, modal):
+    render_shot(_project(tmp_path, timeout=15), "heart", "final", engine="blender", length=0.07,
+                confirm=lambda q: True)
+    assert modal.function_options["timeout"] == 15 * 60
+    st = targets.get_target("modal").status(_project(tmp_path / "b", timeout=24 * 60 + 1), get_engine("blender"))
+    assert "shots.modal.timeout must be a whole number, 1 to 1440" in st.detail
+
+
+def test_a_frame_this_machine_cannot_write_is_not_called_a_modal_error(tmp_path, modal, monkeypatch):
+    def full(path, write):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(modal_target, "write_atomic", full)
+    with pytest.raises(ShotsError, match=r"^could not write frame 1 into .*No space left on device"):
+        render_shot(_project(tmp_path), "heart", "final", engine="blender", length=0.07, confirm=lambda q: True)
+
+
+def test_modal_refusing_this_python_says_which_python_the_image_needs(tmp_path, modal):
+    def refused(*a, **k):
+        raise RuntimeError("Python 3.99 is not supported by the '2025.06' Image builder")
+
+    modal.Image.debian_slim = staticmethod(refused)
+    here = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    with pytest.raises(ShotsError, match=rf"Image builder \(the image must have this machine's Python, {here}"):
+        render_shot(_project(tmp_path), "heart", "final", engine="blender", length=0.07, confirm=lambda q: True)

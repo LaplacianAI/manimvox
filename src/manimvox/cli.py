@@ -743,8 +743,8 @@ def build_parser() -> argparse.ArgumentParser:
             c.add_argument("--quality", choices=["draft", "final"], default="draft",
                            help="draft: quick, 854x480 at 10 fps; final: 1920x1080 at 30 fps (default draft)")
             c.add_argument("--verbose", action="store_true", help="a line for every frame")
-            c.add_argument("--where", help="where it renders: local, flamenco or modal (default series.json shots.where "
-                                           "for a final, else local); a farm is used only after asking")
+            c.add_argument("--where", help="where it renders: local, flamenco or modal (default series.json "
+                                           "shots.where for a final, else local); a farm is used only after asking")
             c.add_argument("-y", "--yes", action="store_true", default=argparse.SUPPRESS,
                            help="answer yes, sending the shot to a farm included")
         c.add_argument("--time", action="append", metavar="MARK=SECONDS",

@@ -46,9 +46,14 @@ class Estimate:
         if self.price is None:
             return said
         said += f"; {self.price.what} at ${self.price.per_hour:.2f} an hour each, billed by the second"
-        if self.seconds is not None:  # GPU time is what is paid for, however many GPUs share it
+        if self.seconds is None:
+            said += ", so the total is not known before it runs"
+        else:  # GPU time is what is paid for, however many GPUs share it
             said += (f": about ${self.price.per_hour * self.seconds / 3600:.2f} if a {self.price.gpu} is as quick as "
-                     f"{'this machine' if self.measured == 'local' else self.measured} (it is usually quicker)")
+                     f"{'this machine' if self.measured == 'local' else self.measured} (it is usually quicker), plus "
+                     "each GPU's start-up and the image's first build")
+        if self.price.limit:
+            said += f"; {self.price.limit}"
         return said
 
 
@@ -57,6 +62,7 @@ class Price:
     gpu: str  # such as L40S
     per_hour: float  # US dollars for one GPU
     what: str  # how many, where: "up to 10 L40S GPUs on Modal"
+    limit: str = ""  # what bounds the cost of a GPU that hangs
 
 
 def _duration(seconds: float) -> str:

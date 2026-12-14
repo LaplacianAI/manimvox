@@ -11,7 +11,8 @@ so nothing goes on billing. In series.json:
     "shots": {"where": "modal", "modal": {"gpu": "L40S", "gpus": 10}}
 
 `gpu` is one of Modal's GPU types (L40S), `gpus` how many render at once (10, Modal's limit for a Starter plan),
-`chunk` the frames each call renders (4), `blender` the Blender version (5.3.1). Modal's own login is used:
+`chunk` the frames each call renders (4), `timeout` the minutes a call may run before Modal stops it (60), `blender`
+the Blender version (5.3.1). Modal's own login is used:
 `modal token new`, or MODAL_TOKEN_ID and MODAL_TOKEN_SECRET. This module never uses Blender's Python API."""
 from __future__ import annotations
 
@@ -36,7 +37,8 @@ GPU, GPUS, CHUNK, BLENDER = "L40S", 10, 4, "5.3.1"
 # refused by modal 1.7, which names 2025.06 instead
 BUILDER, BUILDER_ENV = "2025.06", "MODAL_IMAGE_BUILDER_VERSION"
 _builder_lock, _builder_users = threading.Lock(), 0
-TIMEOUT = 3 * 3600  # seconds one call may take: a chunk of Cycles frames, well within Modal's 24 h
+# minutes one call may take before Modal stops it: a chunk of Cycles frames, and the most a hung Blender is paid for
+TIMEOUT = 60
 # what Blender's Linux build needs on Debian, besides the NVIDIA driver Modal provides
 APT = ["curl", "ca-certificates", "xz-utils", "libx11-6", "libxi6", "libxxf86vm1", "libxfixes3", "libxrender1",
        "libxkbcommon0", "libsm6", "libice6", "libgl1", "libegl1", "libglib2.0-0"]
@@ -50,10 +52,11 @@ def _options(root: Path) -> dict:
     if gpu not in PRICES:
         raise ShotsError(f"series.json shots.modal.gpu must be one of {', '.join(PRICES)}, got {gpu!r}")
     out = {"gpu": gpu}
-    for key, default in (("gpus", GPUS), ("chunk", CHUNK)):
+    for key, default, most in (("gpus", GPUS, None), ("chunk", CHUNK, None), ("timeout", TIMEOUT, 24 * 60)):
         n = value.get(key, default)
-        if not isinstance(n, int) or isinstance(n, bool) or n < 1:
-            raise ShotsError(f"series.json shots.modal.{key} must be a whole number, 1 or more, got {n!r}")
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1 or (most and n > most):
+            limit = f"1 to {most}" if most else "1 or more"
+            raise ShotsError(f"series.json shots.modal.{key} must be a whole number, {limit}, got {n!r}")
         out[key] = n
     blender = value.get("blender", BLENDER)
     if not isinstance(blender, str) or not re.fullmatch(r"\d+\.\d+\.\d+", blender):
@@ -119,9 +122,9 @@ def _builder(modal):
 
 def _remote_paths(files, root: Path) -> list[tuple[Path, str]]:
     """Each file the job reads, and where it goes on the Volume: under project/, as it sits in the project (the job
-    names it so). A file whose contents are outside the project, a link to one included, is refused before anything
-    is sent: the user agreed to send the project's files."""
-    out = []
+    names it so), each once. A file whose contents are outside the project, a link to one included, is refused before
+    anything is sent: the user agreed to send the project's files."""
+    out: dict[str, Path] = {}
     for f in files:
         src = Path(f) if Path(f).is_absolute() else root / f
         real = src.resolve()
@@ -133,8 +136,8 @@ def _remote_paths(files, root: Path) -> list[tuple[Path, str]]:
         named = Path(os.path.abspath(src))
         rel = named.relative_to(os.path.abspath(root)) if named.is_relative_to(os.path.abspath(root)) else \
             real.relative_to(root.resolve())
-        out.append((src, "/project/" + rel.as_posix()))
-    return out
+        out.setdefault("/project/" + rel.as_posix(), src)
+    return [(src, dest) for dest, src in out.items()]
 
 
 def _modal():
@@ -177,7 +180,9 @@ class ModalTarget(RenderTarget):
 
     def price(self, root):
         o = _options(root)
-        return Price(o["gpu"], PRICES[o["gpu"]] * 3600, f"up to {o['gpus']} {o['gpu']} GPUs on Modal")
+        return Price(o["gpu"], PRICES[o["gpu"]] * 3600, f"up to {o['gpus']} {o['gpu']} GPUs on Modal",
+                     f"a call still running after {o['timeout']} min (shots.modal.timeout) is stopped, so a hung GPU "
+                     "costs at most that")
 
     def destination(self, root):
         o = _options(root)
@@ -198,22 +203,22 @@ class ModalTarget(RenderTarget):
         staged = _remote_paths(job.files, root)
         parts = chunks(frames, o["chunk"]).split(";")
         spec = json.dumps({**job.input, "frames": []}).encode()
-        image = (modal.Image.debian_slim(python_version=f"{sys.version_info[0]}.{sys.version_info[1]}")
-                 .apt_install(*APT)
-                 .run_commands(f"curl -fsSL {blender_url(o['blender'])} | tar -xJ -C /opt",
-                               f"ln -s /opt/blender-{o['blender']}-linux-x64/blender /usr/local/bin/blender"))
-        app = modal.App("manimvox-shots")
         total, back, failed = len(frames), 0, []
         progress(f"shots: modal: {total} frames in {len(parts)} calls on up to {min(o['gpus'], len(parts))} "
                  f"{o['gpu']} GPUs")
         try:
+            image = (modal.Image.debian_slim(python_version=f"{sys.version_info[0]}.{sys.version_info[1]}")
+                     .apt_install(*APT)
+                     .run_commands(f"curl -fsSL {blender_url(o['blender'])} | tar -xJ -C /opt",
+                                   f"ln -s /opt/blender-{o['blender']}-linux-x64/blender /usr/local/bin/blender"))
+            app = modal.App("manimvox-shots")
             with _builder(modal), modal.Volume.ephemeral() as volume:
                 with volume.batch_upload() as batch:
                     batch.put_file(str(BRIDGE), "/bridge.py")
                     batch.put_file(_bytes(spec), "/job.json")
                     for src, dest in staged:
                         batch.put_file(str(src), dest)
-                render = app.function(image=image, gpu=o["gpu"], timeout=TIMEOUT, serialized=True,
+                render = app.function(image=image, gpu=o["gpu"], timeout=o["timeout"] * 60, serialized=True,
                                       include_source=False, max_containers=o["gpus"],
                                       volumes={"/job": volume})(make_worker())
                 with app.run():
@@ -223,11 +228,21 @@ class ModalTarget(RenderTarget):
                             failed.append(done)
                             continue
                         for n, png in done:
-                            write_atomic(out / frame_name(n), lambda p, png=png: p.write_bytes(png))
+                            try:
+                                write_atomic(out / frame_name(n), lambda p, png=png: p.write_bytes(png))
+                            except OSError as e:  # this machine's disk, not Modal
+                                raise ShotsError(f"could not write frame {n} into {out}: {e}; the frames already "
+                                                 "written are kept") from e
                         back += len(done)
                         progress(f"shots: modal: {back} of {total} frames back")
+        except ShotsError:
+            raise
         except Exception as e:  # Modal's own errors (login, quota, the app stopping) are one line here
-            raise ShotsError(f"Modal: {type(e).__name__}: {e}; the frames already back are kept, and the same "
+            # the SDK's table of the image's Pythons is private, so its own refusal is explained here too
+            here = f"{sys.version_info[0]}.{sys.version_info[1]}"
+            hint = (f" (the image must have this machine's Python, {here}: run manimvox with a Python Modal's image "
+                    "builder has)") if "python" in str(e).lower() else ""
+            raise ShotsError(f"Modal: {type(e).__name__}: {e}{hint}; the frames already back are kept, and the same "
                              "render run again renders only the rest") from e
         if failed:
             e = failed[0]
@@ -237,8 +252,8 @@ class ModalTarget(RenderTarget):
         missing = [n for n in frames if not (out / frame_name(n)).is_file()]
         if missing:
             raise ShotsError(f"Modal returned no frame {missing[0]} ({len(missing)} missing); run the render again")
-        used = min(o["gpus"], len(parts))
-        return f"Modal, {used} {o['gpu']} GPU{'s' if used > 1 else ''}"
+        most = min(o["gpus"], len(parts))
+        return f"Modal, {'1' if most == 1 else f'up to {most}'} {o['gpu']} GPU{'s' if most > 1 else ''}"
 
 
 def _bytes(data: bytes):
