@@ -7,8 +7,9 @@ machine must see as well. manimvox copies the bridge, the job and the project fi
 
     "shots": {"where": "flamenco", "flamenco": {"manager": "http://farm.local:8080"}}
 
-`storage` (the shared storage's path on this machine) and `worker_storage` (its path on the workers) are asked of
-the Manager when not given; `chunk` is the frames each task renders (10). A job still running when manimvox stops
+`storage` (the shared storage's path on this machine) is asked of the Manager when not given. Paths go to the farm
+as this machine sees them, with the submitter's platform, as Flamenco's own Blender add-on sends them: the Manager's
+two-way variables turn them into each worker's path. `worker_storage` sets the workers' path instead; `chunk` is the frames each task renders (10). A job still running when manimvox stops
 keeps rendering on the farm, and the same render run again waits for it instead of submitting it twice; stop it in
 the Manager's web page. This module only talks to the Manager over HTTP and copies files: it uses no Flamenco or
 Blender code."""
@@ -124,9 +125,8 @@ def farm(root: Path) -> Farm:
         platform = PLATFORMS.get(sys.platform, sys.platform)
         got = _call(o["manager"], "GET", f"/api/v3/configuration/shared-storage/users/{platform}")
         storage = got.get("location") if isinstance(got, dict) else None
-    if worker is None:
-        got = _call(o["manager"], "GET", "/api/v3/configuration")
-        worker = got.get("storageLocation") if isinstance(got, dict) else None
+    if worker is None:  # as this machine sees it: Flamenco's two-way variables give each worker its own path
+        worker = storage
     if not storage or not worker:
         raise ShotsError(f"the Flamenco Manager at {o['manager']} did not say where its shared storage is: set "
                          "shots.flamenco.storage (its path on this machine) and worker_storage (on the workers)")
@@ -272,7 +272,7 @@ def _stage_files(job: Job, root: Path, stage: Path, worker: str) -> None:
     project = stage / "project"
     for p in job.files:
         try:
-            rel = Path(p).resolve().relative_to(root.resolve())
+            rel = Path(p).relative_to(root)  # as the job names it (a link is copied as the file it leads to)
         except ValueError:
             raise ShotsError(f"{p} is not inside the project ({root}), so it cannot be sent to the farm; copy it "
                              "into the project") from None

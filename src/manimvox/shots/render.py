@@ -200,7 +200,9 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     if use and not re.fullmatch(r"[A-Za-z0-9_.-]+", use):  # an episode's stem may hold any of these
         raise ShotsError(f"use must be letters, digits, _, . and -, got {use!r}")
     # the engine is in the name, so a draft drawn by the fake engine in a pinch never replaces Blender's frames
-    prefix = f"{quality}-{eng.name}-{use}-" if use else f"{quality}-{eng.name}-"
+    # a farm's frames have a name of their own, so rendering on the farm never replaces this machine's, nor back
+    by = f"{eng.name}-{target.name}" if target.remote else eng.name
+    prefix = f"{quality}-{by}-{use}-" if use else f"{quality}-{by}-"
     folder = root / OUT / name / f"{prefix}{key}"
     for part in folder.glob(".*.part.png"):  # cut short by an earlier run (none when the folder is not there yet)
         part.unlink(missing_ok=True)
@@ -213,14 +215,18 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
         if not status.ready:
             raise ShotsError(status.detail)
     if todo and target.remote:
-        files = sum(Path(p).stat().st_size for p in job.files)
+        try:
+            files = sum(Path(p).stat().st_size for p in job.files)
+        except OSError as e:
+            raise ShotsError(f"shot {name} reads {e.filename}, which is gone: {e.strerror}") from None
+        guess = estimate(root, eng.name, q, target.name, len(todo)).text()
         question = (f"Send shot {name} to {target.destination(root)}? It sends the {eng.name} job and "
                     f"{len(job.files)} project file{'s' if len(job.files) != 1 else ''} ({files / 1e6:.1f} MB) to "
-                    f"render {estimate(root, eng.name, q, target.name, len(todo)).text()}.")
+                    f"render {guess}.")
         if not confirm(question):
             raise ShotsError(f"not sent: {question} Ask the user; with their go-ahead pass --yes (agent tools: "
                              "allow_upload=true), or render here with --where local")
-        note(f"shots: {name}: {estimate(root, eng.name, q, target.name, len(todo)).text()} on {target.name}")
+        note(f"shots: {name}: {guess} on {target.name}")
     if todo:
         folder.mkdir(parents=True, exist_ok=True)  # only now: a render refused above leaves nothing behind
         t0 = time.perf_counter()  # after the question: an answer's wait is not rendering

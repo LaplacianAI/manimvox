@@ -80,7 +80,8 @@ def render_episode(project: Project, ep: EpisodeRef, quality: Quality, voice: Vo
     post.gpu, Manim renders with a clear background and `gpu.compose` draws the layers and effects around it; a draft
     without a working renderer, or `gpu_fallback`, leaves them out with a warning. `where` is where its 3D shots
     render (default: series.json's shots.where for a final, else this machine); a farm or cloud GPU is used only when
-    `confirm` agrees, asked once before Manim runs."""
+    `confirm` agrees, asked once an episode, for the first shot with frames to render (after Manim, which places its
+    marks)."""
     if not ep.path.exists():
         raise RenderError(f"{ep.path} does not exist")
     note = note or (lambda line: print(line, file=sys.stderr))

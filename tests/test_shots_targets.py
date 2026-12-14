@@ -505,3 +505,37 @@ def test_a_refused_farm_render_leaves_no_cache_folder(tmp_path, farm):
     with pytest.raises(ShotsError, match="not sent"):
         render_shot(root, "heart", "final", engine="blender", length=0.2)
     assert not (root / "build" / "shots" / "heart").exists() or not any((root / "build/shots/heart").iterdir())
+
+
+def test_rendering_on_the_farm_keeps_this_machines_frames_and_back(tmp_path, farm, monkeypatch):
+    from manimvox.shots import engines
+
+    root = _farm_project(tmp_path)
+    monkeypatch.setattr(engines.BlenderEngine, "status", lambda self: engines.EngineStatus(True, "here"))
+    monkeypatch.setattr(engines.BlenderEngine, "fingerprint", lambda self: "blender here")
+    monkeypatch.setattr(engines.BlenderEngine, "run", lambda self, job, root, out, frames, progress=None: [
+        (out / f"{n:05d}.png").write_bytes(b"local") for n in frames] and "here")
+    here = render_shot(root, "heart", "final", engine="blender", where="local", length=0.2)
+    there = render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: True)
+    assert here.path.is_dir() and there.path.is_dir() and here.path != there.path
+    assert "-blender-flamenco-" in there.path.name
+    assert render_shot(root, "heart", "final", engine="blender", where="local", length=0.2).drawn == 0
+
+
+def test_paths_go_to_the_farm_as_this_machine_sees_them(tmp_path, farm, monkeypatch):
+    real = farm.__call__
+    monkeypatch.setattr(http, "_urlopen", lambda req, timeout=None: Manager._json(
+        {"storageLocation": "/srv/flamenco", "shamanEnabled": False, "isFirstRun": False})
+        if req.full_url.endswith("/api/v3/configuration") else real(req, timeout))
+    f = flamenco.farm(_farm_project(tmp_path))
+    assert f.worker_storage == str(farm.storage)  # not the Manager's own path: two-way variables map it
+    assert flamenco.farm(_farm_project(tmp_path / "b", worker_storage="/mnt/render")).worker_storage == "/mnt/render"
+
+
+def test_shots_status_lists_the_targets_even_with_a_bad_where(tmp_path, monkeypatch, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.chdir(_project(tmp_path, where="mars"))
+    assert main(["shots", "status"]) == 1
+    out = capsys.readouterr()
+    assert "where shots render:" in out.out and "unknown render target 'mars'" in out.err

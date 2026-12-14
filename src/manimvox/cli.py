@@ -306,7 +306,11 @@ def _cmd_shots(args) -> int:
             print("* is the engine this project uses (series.json shots.engine, default blender)")
             from .shots.targets import get_target, target_names
 
-            where = target_name(root, "final")
+            try:
+                where = target_name(root, "final")
+            except ShotsError as e:  # still list the targets
+                where, ready = "", False
+                print(f"error: {e}", file=sys.stderr)
             print("where shots render:")
             for name in target_names():
                 t = get_target(name)
