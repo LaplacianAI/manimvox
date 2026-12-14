@@ -39,8 +39,12 @@ JOB_TYPE_FILE = BRIDGE.parent / "manimvox_shot.js"
 STAGE = "manimvox"  # the folder on the shared storage that holds every job manimvox stages
 POLL = 10.0  # seconds between looks at a running job
 CHUNK = 10
-RUNNING = frozenset({"queued", "active", "requeueing", "under-construction", "paused", "pause-requested"})
-STOPPED = frozenset({"failed", "canceled", "cancel-requested"})
+# a cancel-requested job's tasks may still be reading its files, so it runs until it is canceled
+RUNNING = frozenset({"queued", "active", "requeueing", "under-construction", "paused", "pause-requested",
+                     "cancel-requested"})
+STOPPED = frozenset({"failed", "canceled", "construction-failed"})
+DONE = frozenset({"completed", "archiving", "archived"})  # archived: completed, then moved aside on the farm
+BLIPS = 6  # Manager errors in a row (unreachable, or 5xx) a wait rides out before it stops
 PLATFORMS = {"darwin": "darwin", "linux": "linux", "win32": "windows"}  # as Flamenco (Go) names them
 
 
@@ -56,7 +60,7 @@ class Farm:
     storage: Path  # the shared storage on this machine
     worker_storage: str  # the same folder as the workers see it
     chunk: int
-    wait: float = 1800.0  # seconds a job may wait (queued or paused) with no frame landing
+    wait: float = 1800.0  # seconds a job may wait (queued or paused) with no frame landing; 0 for no limit
 
 
 def _call(manager: str, method: str, path: str, body: dict | None = None, timeout: float = 30) -> object:
@@ -104,8 +108,8 @@ def _options(root: Path) -> dict:
         raise ShotsError(f"series.json shots.flamenco.chunk must be a whole number of frames, 1 or more, got {chunk!r}")
     wait = value.get("wait", 30)
     if not isinstance(wait, (int, float)) or isinstance(wait, bool) or wait < 0:
-        raise ShotsError(f"series.json shots.flamenco.wait must be the minutes a job may wait for a worker, got "
-                         f"{wait!r}")
+        raise ShotsError(f"series.json shots.flamenco.wait must be the minutes a job may wait for a worker (0 for "
+                         f"no limit), got {wait!r}")
     for key in ("storage", "worker_storage"):
         if key in value and not (isinstance(value[key], str) and value[key].strip()):
             raise ShotsError(f"series.json shots.flamenco.{key} must be a folder path, got {value[key]!r}")
@@ -265,7 +269,11 @@ def _stage_files(job: Job, root: Path, stage: Path, worker: str) -> None:
     the job as the workers see it."""
     project = stage / "project"
     for p in job.files:
-        rel = Path(p).relative_to(root)
+        try:
+            rel = Path(p).resolve().relative_to(root.resolve())
+        except ValueError:
+            raise ShotsError(f"{p} is not inside the project ({root}), so it cannot be sent to the farm; copy it "
+                             "into the project") from None
         _copy(Path(p), project / rel)
     _copy(BRIDGE, stage / "bridge.py")
     data = {**job.input, "root": f"{worker}/project", "out": f"{worker}/frames", "frames": []}
@@ -303,15 +311,24 @@ def _wait(f: Farm, jid: str, stage: Path, out: Path, todo: list[int],
     the same render run again waits for it."""
     total, shown = len(todo), -1
     idle = time.monotonic()  # since the last frame landed, or the job last rendered
-    told = idle
+    told, blips = idle, 0
     while True:
         todo = _take(stage / "frames", out, todo)
         if total - len(todo) != shown:
             shown, idle = total - len(todo), time.monotonic()
             progress(f"shots: farm: {shown} of {total} frames back")
-        got = _call(f.manager, "GET", f"/api/v3/jobs/{urllib.parse.quote(jid)}")
+        try:
+            got = _call(f.manager, "GET", f"/api/v3/jobs/{urllib.parse.quote(jid)}")
+            blips = 0
+        except FarmError as e:
+            blips += 1
+            if (e.code and e.code < 500) or blips >= BLIPS:
+                raise
+            progress(f"shots: {e}; trying again")  # a Manager restarting, or the network dropping, for a moment
+            time.sleep(max(POLL, 5.0))
+            continue
         status = got.get("status") if isinstance(got, dict) else None
-        if status == "completed":
+        if status in DONE:
             todo = _take(stage / "frames", out, todo)
             if total - len(todo) != shown:
                 progress(f"shots: farm: {total - len(todo)} of {total} frames back")
@@ -319,16 +336,18 @@ def _wait(f: Farm, jid: str, stage: Path, out: Path, todo: list[int],
         if status in STOPPED:
             if not todo:  # every frame is back: what else the job did does not matter
                 return todo, True
-            raise ShotsError(f"the farm job {jid} {status.replace('-', ' ')}{_failure(f, jid)}; fix it and render "
-                             "again, which renders only the frames still missing")
+            hint = " (check the manimvox-shot job type in the Manager's scripts folder)" \
+                if status == "construction-failed" else ""
+            raise ShotsError(f"the farm job {jid} {status.replace('-', ' ')}{hint}{_failure(f, jid)}; fix it and "
+                             "render again, which renders only the frames still missing")
         if status not in RUNNING:
             raise ShotsError(f"the farm job {jid} is in a state manimvox does not know: {status!r}")
-        if not todo and status != "active":  # every frame is back; what is left only waits for a worker
-            return todo, False
+        if not todo and status not in ("active", "cancel-requested"):  # every frame is back; what is left only
+            return todo, False  # waits for a worker (one being cancelled is waited for: it ends soon)
         now = time.monotonic()
-        if status == "active":
-            idle = now  # rendering, not waiting for a worker
-        elif now - idle >= f.wait:
+        if status in ("active", "cancel-requested"):
+            idle = now  # rendering, or stopping: not waiting for a worker
+        elif f.wait > 0 and now - idle >= f.wait:
             raise ShotsError(f"the farm job {jid} has been {status} for {f.wait / 60:g} min with no frame landing "
                              "(no worker free, or it is paused in the Manager's web page); it stays on the farm: "
                              "run the same render again to wait for it, or cancel it in the Manager's web page")

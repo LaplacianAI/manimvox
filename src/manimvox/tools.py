@@ -846,7 +846,7 @@ class ShotsStatusResult:
     ready: bool  # that engine can render here, and on `where`
     engines: list[ShotEngineInfo]
     shots: list[str]  # the shots in the project's shots/ folder
-    where: str = "local"  # where a final renders (series.json shots.where, default local)
+    where: str = "local"  # where a final renders (series.json shots.where, default local), or why it is not valid
     targets: list[ShotTargetInfo] = field(default_factory=list)
 
 
@@ -862,7 +862,7 @@ def shots_status(project: str) -> ShotsStatusResult:
     """
     from .experimental import require
     from .shots.engines import engine_names, get_engine
-    from .shots.render import engine_name, target_name
+    from .shots.render import ShotsError, engine_name, target_name
     from .shots.shot import shot_names
     from .shots.targets import get_target, target_names
 
@@ -874,14 +874,19 @@ def shots_status(project: str) -> ShotsStatusResult:
         eng = get_engine(name)
         st = eng.status()
         infos.append(ShotEngineInfo(name, st.ready, st.detail, eng.description, eng.licence))
-    where = target_name(root, "final")
+    try:
+        where = target_name(root, "final")
+    except ShotsError as e:  # a bad shots.where: reported, with the engines and targets still listed
+        where, bad = "", str(e)
+    else:
+        bad = ""
     targets = []
     for name in target_names():
         t = get_target(name)
         st = t.status(root, get_engine(chosen))
         targets.append(ShotTargetInfo(name, st.ready, st.detail, t.description, t.remote))
     ready = any(i.ready for i in infos if i.name == chosen) and any(t.ready for t in targets if t.name == where)
-    return ShotsStatusResult(chosen, ready, infos, shot_names(root), where, targets)
+    return ShotsStatusResult(chosen, ready, infos, shot_names(root), where or bad, targets)
 
 
 @dataclass

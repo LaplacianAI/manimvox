@@ -155,7 +155,8 @@ def frame_times(when: Timing, fps: int) -> list[float]:
 
 
 def _prepare(root: Path, name: str, engine: str | None, times: dict[str, float] | None, length: float | None,
-             where: str = "local"):
+             where: str = "local", check: bool = True):
+    """The shot, its engine, the target and the timing; with `check`, stops unless the target can render now."""
     from ..experimental import require
     from .targets import get_target
 
@@ -166,9 +167,10 @@ def _prepare(root: Path, name: str, engine: str | None, times: dict[str, float] 
     if missing:
         raise ShotsError(f"the {eng.name} engine cannot draw shot {name}: {'; '.join(missing)}")
     target = get_target(where)
-    status = target.status(root, eng)
-    if not status.ready:
-        raise ShotsError(status.detail)
+    if check:
+        status = target.status(root, eng)
+        if not status.ready:
+            raise ShotsError(status.detail)
     return shot, eng, target, timing(shot, times, length)
 
 
@@ -185,7 +187,8 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     if quality not in ("draft", "final"):
         raise ShotsError(f"a shot renders as draft or final, got {quality!r} (for one frame, preview it)")
     root = Path(root).resolve()
-    shot, eng, target, when = _prepare(root, name, engine, times, length, target_name(root, quality, where))
+    # the target is checked only when frames are missing: a cached final needs no farm
+    shot, eng, target, when = _prepare(root, name, engine, times, length, target_name(root, quality, where), False)
     q = QUALITIES[quality]
     if size is not None or fps is not None:
         q = Quality(q.name, tuple(size or q.size), fps or q.fps)
@@ -206,6 +209,10 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     if todo and len(todo) < job.frames:
         note(f"shots: {job.frames - len(todo)} of {job.frames} frames already rendered, going on from there")
     device, t0 = "", time.perf_counter()
+    if todo:
+        status = target.status(root, eng)
+        if not status.ready:
+            raise ShotsError(status.detail)
     if todo and target.remote:
         files = sum(Path(p).stat().st_size for p in job.files)
         question = (f"Send shot {name} to {target.destination(root)}? It sends the {eng.name} job and "
@@ -216,6 +223,7 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
                              "allow_upload=true), or render here with --where local")
         note(f"shots: {name}: {estimate(root, eng.name, q, target.name, len(todo)).text()} on {target.name}")
     if todo:
+        t0 = time.perf_counter()  # after the question: an answer's wait is not rendering
         on = "" if target.name == "local" else f" on {target.name}"
         note(f"shots: rendering {len(todo)} {quality} frames of {name} with {eng.name}{on}")
         device = target.run(eng, job, root, folder, todo, note)

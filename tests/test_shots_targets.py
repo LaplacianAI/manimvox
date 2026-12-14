@@ -261,26 +261,29 @@ def test_a_farm_job_still_running_is_waited_for_not_sent_twice(tmp_path, farm):
     assert any(f"farm job {jid} for these frames is still running" in n for n in notes)
 
 
-def test_an_episode_final_on_a_farm_asks_once_before_manim_runs(tmp_path, monkeypatch, farm):
+def test_an_episode_final_on_a_farm_asks_only_for_shots_to_render_and_once(tmp_path, monkeypatch, farm):
     from manimvox import runner
 
-    _episode = _helpers("test_shots_episode")._episode
-
-    pr = _episode(tmp_path, 's = self.shot("demo")')
+    pr = _helpers("test_shots_episode")._episode(tmp_path, 's = self.shot("demo")')
     conf = json.loads((pr.root / "series.json").read_text())
     conf["shots"] = {"engine": "blender", "where": "flamenco", "flamenco": {"manager": "http://farm:8080"}}
     (pr.root / "series.json").write_text(json.dumps(conf))
-    monkeypatch.setattr(runner, "_render", lambda *a, **k: pytest.fail("Manim ran"))
-    asked = []
-    with pytest.raises(runner.RenderError, match="not sent: Send shots of ep01_hello to the Flamenco farm"):
-        runner.render_episode(pr, pr.episode("ep01"), "final", None, note=lambda s: None,
-                              confirm=lambda q: asked.append(q) or False)
-    assert len(asked) == 1
-    seen = {}
-    monkeypatch.setattr(runner, "_render", lambda *a, **k: seen.setdefault("where", a[10]))
-    runner.render_episode(pr, pr.episode("ep01"), "final", None, note=lambda s: None, confirm=lambda q: True)
-    assert seen["where"] == "flamenco"
 
+    def down(req, timeout=None):  # nothing asks the farm before Manim: its frames may all be cached
+        raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    monkeypatch.setattr(http, "_urlopen", down)
+    seen = {}
+    monkeypatch.setattr(runner, "_render", lambda *a, **k: seen.setdefault("args", a))
+    asked = []
+    runner.render_episode(pr, pr.episode("ep01"), "final", None, note=lambda s: None,
+                          confirm=lambda q: asked.append(q) or False)
+    assert seen["args"][10] == "flamenco" and not asked
+    once = seen["args"][11]  # what each shot's render asks through
+    q = "Send shot demo to the Flamenco farm at http://farm:8080? It sends ..."
+    assert once(q) is False and once(q.replace("demo", "other")) is False
+    assert len(asked) == 1 and asked[0].endswith("The answer covers this episode's other shots too.")
+    assert once("Download the model?") is False and len(asked) == 2  # other questions are asked as ever
 
 def _helpers(name: str):
     import importlib.util
@@ -354,7 +357,7 @@ def test_status_and_the_command_show_where_shots_render_and_ask_before_sending(t
 
 
 def test_a_job_no_worker_takes_stops_after_the_farms_wait_and_is_picked_up_later(tmp_path, farm, monkeypatch):
-    root = _farm_project(tmp_path, wait=0)
+    root = _farm_project(tmp_path, wait=0.0001)  # minutes: at once
     farm.render_frames = False
     stuck = farm.__call__
 
@@ -364,7 +367,7 @@ def test_a_job_no_worker_takes_stops_after_the_farms_wait_and_is_picked_up_later
         return stuck(req, timeout)
 
     monkeypatch.setattr(http, "_urlopen", never_starts)
-    with pytest.raises(ShotsError, match=r"farm job job-1 has been queued for 0 min with no frame landing.*run the "
+    with pytest.raises(ShotsError, match=r"farm job job-1 has been queued for 0.0001 min with no frame landing.*run the "
                                          r"same render again to wait for it"):
         render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: True)
     monkeypatch.setattr(http, "_urlopen", farm)  # a worker is free now
@@ -425,3 +428,44 @@ def test_where_is_checked_even_for_an_episode_with_no_shots(tmp_path, monkeypatc
     runner.render_episode(pr, pr.episode("ep01"), "final", None, note=notes.append, where="flamenco")
     assert any("shows none, so it changes nothing" in n for n in notes)
 
+
+
+def test_a_moment_without_the_manager_is_ridden_out(tmp_path, farm, monkeypatch):
+    real, blips = farm.__call__, []
+
+    def flaky(req, timeout=None):  # the Manager restarts while the job renders
+        if req.full_url.endswith("/api/v3/jobs/job-1") and len(blips) < 2:
+            blips.append(1)
+            raise urllib.error.URLError(ConnectionRefusedError("refused"))
+        return real(req, timeout)
+
+    monkeypatch.setattr(http, "_urlopen", flaky)
+    monkeypatch.setattr(flamenco.time, "sleep", lambda s: None)
+    notes = []
+    r = render_shot(_farm_project(tmp_path), "heart", "final", engine="blender", length=0.2, confirm=lambda q: True,
+                    note=notes.append)
+    assert r.drawn == 6 and sum("trying again" in n for n in notes) == 2
+
+
+def test_a_job_the_farm_could_not_build_points_at_the_job_type(tmp_path, farm):
+    farm.finish, farm.render_frames = "construction-failed", False
+    with pytest.raises(ShotsError, match=r"construction failed \(check the manimvox-shot job type"):
+        render_shot(_farm_project(tmp_path), "heart", "final", engine="blender", length=0.2, confirm=lambda q: True)
+
+
+def test_a_job_being_cancelled_keeps_its_files_until_it_is_cancelled(tmp_path, farm, monkeypatch):
+    real, states = farm.__call__, iter(["cancel-requested", "cancel-requested", "canceled"])
+    seen = []
+
+    def cancelling(req, timeout=None):  # every frame is back, then the user cancels the job's leftover tasks
+        got = real(req, timeout)
+        if req.full_url.endswith("/api/v3/jobs/job-1") and farm.polls >= 2:
+            stage = Path(farm.jobs["job-1"]["body"]["settings"]["job"]).parent
+            seen.append(stage.is_dir())
+            return Manager._json({"status": next(states)})
+        return got
+
+    monkeypatch.setattr(http, "_urlopen", cancelling)
+    r = render_shot(_farm_project(tmp_path), "heart", "final", engine="blender", length=0.2, confirm=lambda q: True)
+    stage = Path(farm.jobs["job-1"]["body"]["settings"]["job"]).parent
+    assert r.drawn == 6 and seen == [True, True, True] and not stage.exists()  # gone once canceled
