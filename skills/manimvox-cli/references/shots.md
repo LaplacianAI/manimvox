@@ -51,7 +51,20 @@ self.play(heart.hide())
 
 ## Where it renders
 
-A final in Cycles takes about a minute a frame on a laptop, so it can render on a Flamenco render farm the user runs (Blender Studio's open render manager) instead. Previews and drafts render on this machine unless `--where` says otherwise; `series.json` `"shots": {"where": "flamenco"}` sends finals to the farm.
+A final in Cycles takes about a minute a frame on a laptop, so it can render elsewhere: on a Flamenco render farm the user runs (Blender Studio's open render manager), or on cloud GPUs rented from Modal. Previews and drafts render on this machine unless `--where` says otherwise; `series.json` `"shots": {"where": "flamenco"}` (or `"modal"`) sends finals there.
+
+### On Modal's cloud GPUs
+
+```json
+"shots": {"where": "modal", "modal": {"gpu": "L40S", "gpus": 10}}
+```
+
+- Needs `manimvox[modal]` (Modal's Python SDK; ask the user before installing it) and the user's Modal account with a payment method: `modal token new` logs in, or `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. `manimvox shots status` says whether both are there.
+- A render builds one image with Blender's Linux build (`"blender"`, 5.3.1; Modal caches it after its first build, which takes a few minutes), puts the bridge, the job and the project files it reads on a Volume that lasts only for the render, and renders `"chunk"` frames a call (4) on up to `"gpus"` GPUs at once (10, the limit of Modal's Starter plan). `"gpu"` is one of Modal's types: `T4`, `L4`, `A10`, `L40S` (the default), `A100-40GB`, `A100-80GB`, `RTX-PRO-6000`, `H100`, `H200`, `B200`.
+- **It costs money.** GPUs are billed by the second; the question before a render says the GPU's hourly price and, from this project's earlier renders, about what the frames cost. Ask the user, and pass `--yes` (tools: `allow_upload=true`) only with their go-ahead, as for a farm.
+- Frames are written into the shot's cache as each call returns, and the app stops when the render ends or manimvox stops, so nothing goes on billing; the same render run again renders only the frames still missing.
+
+### On a Flamenco farm
 
 ```json
 "shots": {"where": "flamenco", "flamenco": {"manager": "http://farm.local:8080"}}

@@ -33,7 +33,7 @@ def _project(tmp_path: Path, **shots) -> Path:
 
 def test_previews_and_drafts_render_here_and_a_final_where_series_json_says(tmp_path):
     root = _project(tmp_path, where="flamenco")
-    assert targets.target_names() == ["flamenco", "local"]
+    assert targets.target_names() == ["flamenco", "local", "modal"]
     assert (target_name(root, "draft"), target_name(root, "final")) == ("local", "flamenco")
     assert target_name(root, "draft", "flamenco") == "flamenco"  # asked for by name
     assert target_name(_project(tmp_path / "b"), "final") == "local"
@@ -342,7 +342,7 @@ def test_status_and_the_command_show_where_shots_render_and_ask_before_sending(t
 
     root = _farm_project(tmp_path)
     st = tools.shots_status(str(root))
-    assert st.where == "flamenco" and [t.name for t in st.targets] == ["flamenco", "local"]
+    assert st.where == "flamenco" and [t.name for t in st.targets] == ["flamenco", "local", "modal"]
     assert st.targets[0].ready and st.targets[0].remote and not st.targets[1].remote
     monkeypatch.chdir(root)
     monkeypatch.delenv("MANIMVOX_ALLOW_UPLOAD", raising=False)

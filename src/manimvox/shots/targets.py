@@ -33,14 +33,30 @@ class Estimate:
     frames: int
     seconds: float | None  # all the frames on one machine, from an earlier render of this project; None if none
     measured: str = ""  # where that render ran, such as "local"
+    price: Price | None = None  # what the target charges, for a cloud GPU
 
     def text(self) -> str:
         frames = f"{self.frames} frame{'s' if self.frames != 1 else ''}"
         if self.seconds is None:
-            return f"{frames}; no frame like these has been timed in this project yet"
-        where = "this machine" if self.measured == "local" else self.measured
-        return (f"{frames}, about {_duration(self.seconds)} of rendering for one machine as timed on {where} "
-                "(a farm's workers share it)")
+            said = f"{frames}; no frame like these has been timed in this project yet"
+        else:
+            where = "this machine" if self.measured == "local" else self.measured
+            said = (f"{frames}, about {_duration(self.seconds)} of rendering for one machine as timed on {where} "
+                    "(a farm's workers share it)")
+        if self.price is None:
+            return said
+        said += f"; {self.price.what} at ${self.price.per_hour:.2f} an hour each, billed by the second"
+        if self.seconds is not None:  # GPU time is what is paid for, however many GPUs share it
+            said += (f": about ${self.price.per_hour * self.seconds / 3600:.2f} if a {self.price.gpu} is as quick as "
+                     f"{'this machine' if self.measured == 'local' else self.measured} (it is usually quicker)")
+        return said
+
+
+@dataclass(frozen=True)
+class Price:
+    gpu: str  # such as L40S
+    per_hour: float  # US dollars for one GPU
+    what: str  # how many, where: "up to 10 L40S GPUs on Modal"
 
 
 def _duration(seconds: float) -> str:
@@ -63,6 +79,10 @@ class RenderTarget:
         """What the picture depends on besides the job (the engine's version where it runs): part of the cache
         key."""
         raise NotImplementedError
+
+    def price(self, root: Path) -> Price | None:
+        """What it charges, for the question asked before a render there; None when it is not paid by the hour."""
+        return None
 
     def destination(self, root: Path) -> str:
         """Who receives the scene and files, for the question asked before a remote render."""
@@ -95,6 +115,12 @@ def _flamenco() -> RenderTarget:
     return FlamencoTarget()
 
 
+def _modal() -> RenderTarget:
+    from .modal_target import ModalTarget
+
+    return ModalTarget()
+
+
 _FACTORIES: dict[str, Callable[[], RenderTarget]] = {}
 _LIVE: dict[str, RenderTarget] = {}
 
@@ -118,3 +144,4 @@ def get_target(name: str) -> RenderTarget:
 
 register("local", LocalTarget)
 register("flamenco", _flamenco)
+register("modal", _modal)
