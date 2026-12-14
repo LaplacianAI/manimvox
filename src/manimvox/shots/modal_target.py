@@ -19,6 +19,8 @@ import hashlib
 import os
 import re
 import sys
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from .blender_app import BRIDGE
@@ -30,6 +32,10 @@ from .targets import Price, RenderTarget, TargetStatus
 PRICES = {"T4": 0.000150, "L4": 0.000206, "A10": 0.000275, "L40S": 0.000553, "A100-40GB": 0.000608,
           "A100-80GB": 0.000747, "RTX-PRO-6000": 0.000942, "H100": 0.001192, "H200": 0.001386, "B200": 0.002081}
 GPU, GPUS, CHUNK, BLENDER = "L40S", 10, 4, "5.3.1"
+# the image builder this image is built with, unless the user chose one: an older workspace's default (2024.10) is
+# refused by modal 1.7, which names 2025.06 instead
+BUILDER, BUILDER_ENV = "2025.06", "MODAL_IMAGE_BUILDER_VERSION"
+_builder_lock, _builder_users = threading.Lock(), 0
 TIMEOUT = 3 * 3600  # seconds one call may take: a chunk of Cycles frames, well within Modal's 24 h
 # what Blender's Linux build needs on Debian, besides the NVIDIA driver Modal provides
 APT = ["curl", "ca-certificates", "xz-utils", "libx11-6", "libxi6", "libxxf86vm1", "libxfixes3", "libxrender1",
@@ -72,6 +78,63 @@ def _signed_in(modal) -> bool:
         return False
 
 
+def _builder_version(modal) -> str:
+    return modal.config.config.get("image_builder_version") or BUILDER
+
+
+def _python_refused(modal) -> str | None:
+    """Why the image cannot have this machine's Python, which it must (the worker goes to the container by value),
+    or None. Read from the SDK's own table, which is not public: a newer SDK without it is not checked here."""
+    try:
+        from modal._image import SUPPORTED_PYTHON_SERIES
+    except ImportError:
+        return None
+    here, builder = f"{sys.version_info[0]}.{sys.version_info[1]}", _builder_version(modal)
+    series = SUPPORTED_PYTHON_SERIES.get(builder)
+    if series is None or here in series:
+        return None
+    return (f"Modal's image builder {builder} has no Python {here}, which the render's image must have (this "
+            f"machine's): run manimvox with one of {', '.join(s for s in series if not s.endswith('t'))}")
+
+
+@contextmanager
+def _builder(modal):
+    """Build with BUILDER unless the user chose a builder: an older workspace's default is refused by modal 1.7.
+    Modal reads the choice from the environment, so renders in threads share it, and the last one out removes it."""
+    global _builder_users
+    with _builder_lock:
+        own = bool(_builder_users) or not modal.config.config.get("image_builder_version")
+        if own:
+            _builder_users += 1
+            os.environ[BUILDER_ENV] = BUILDER
+    try:
+        yield
+    finally:
+        if own:
+            with _builder_lock:
+                _builder_users -= 1
+                if not _builder_users:
+                    os.environ.pop(BUILDER_ENV, None)
+
+
+def _remote_paths(files, root: Path) -> list[tuple[Path, str]]:
+    """Each file the job reads, and where it goes on the Volume: under project/, as it sits in the project (the job
+    names it so). A file outside the project, even through a link, is refused before anything is sent."""
+    out = []
+    for f in files:
+        src = Path(f) if Path(f).is_absolute() else root / f
+        for a, b in ((os.path.abspath(src), os.path.abspath(root)), (src.resolve(), root.resolve())):
+            try:
+                out.append((src, "/project/" + Path(a).relative_to(b).as_posix()))
+                break
+            except ValueError:
+                continue
+        else:
+            raise ShotsError(f"{f} is outside the project {root}, and Modal gets only the project's files: copy it "
+                             "into the project (research/assets/ for a model)")
+    return out
+
+
 def _modal():
     try:
         import modal
@@ -100,6 +163,8 @@ class ModalTarget(RenderTarget):
             return TargetStatus(False, "Modal has no login on this machine: run `modal token new` (or set "
                                        "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET); it needs a Modal account with a "
                                        "payment method for GPUs")
+        if refused := _python_refused(modal):
+            return TargetStatus(False, refused)
         return TargetStatus(True, f"Modal {modal.__version__}: up to {o['gpus']} {o['gpu']} GPUs at "
                                   f"${PRICES[o['gpu']] * 3600:.2f} an hour each, Blender {o['blender']}")
 
@@ -126,6 +191,9 @@ class ModalTarget(RenderTarget):
         if modal is None:
             raise ShotsError("Modal's Python SDK is not installed: install manimvox[modal] (ask the user first)")
         o = _options(root)
+        if refused := _python_refused(modal):
+            raise ShotsError(refused)
+        staged = _remote_paths(job.files, root)
         parts = chunks(frames, o["chunk"]).split(";")
         spec = json.dumps({**job.input, "frames": []}).encode()
         image = (modal.Image.debian_slim(python_version=f"{sys.version_info[0]}.{sys.version_info[1]}")
@@ -133,30 +201,37 @@ class ModalTarget(RenderTarget):
                  .run_commands(f"curl -fsSL {blender_url(o['blender'])} | tar -xJ -C /opt",
                                f"ln -s /opt/blender-{o['blender']}-linux-x64/blender /usr/local/bin/blender"))
         app = modal.App("manimvox-shots")
-        total, back = len(frames), 0
+        total, back, failed = len(frames), 0, []
         progress(f"shots: modal: {total} frames in {len(parts)} calls on up to {min(o['gpus'], len(parts))} "
                  f"{o['gpu']} GPUs")
         try:
-            with modal.Volume.ephemeral() as volume:
+            with _builder(modal), modal.Volume.ephemeral() as volume:
                 with volume.batch_upload() as batch:
                     batch.put_file(str(BRIDGE), "/bridge.py")
                     batch.put_file(_bytes(spec), "/job.json")
-                    for p in job.files:
-                        batch.put_file(str(p), "/project/" + Path(p).relative_to(root).as_posix())
+                    for src, dest in staged:
+                        batch.put_file(str(src), dest)
                 render = app.function(image=image, gpu=o["gpu"], timeout=TIMEOUT, serialized=True,
                                       include_source=False, max_containers=o["gpus"],
                                       volumes={"/job": volume})(make_worker())
                 with app.run():
-                    for done in render.map(parts, order_outputs=False):
+                    # a failed call comes back as its error, so the other GPUs' frames are still written
+                    for done in render.map(parts, order_outputs=False, return_exceptions=True):
+                        if isinstance(done, BaseException):
+                            failed.append(done)
+                            continue
                         for n, png in done:
                             write_atomic(out / frame_name(n), lambda p, png=png: p.write_bytes(png))
                         back += len(done)
                         progress(f"shots: modal: {back} of {total} frames back")
-        except ShotsError:
-            raise
-        except Exception as e:  # Modal's own errors (login, quota, a failed call) are one line here
+        except Exception as e:  # Modal's own errors (login, quota, the app stopping) are one line here
             raise ShotsError(f"Modal: {type(e).__name__}: {e}; the frames already back are kept, and the same "
                              "render run again renders only the rest") from e
+        if failed:
+            e = failed[0]
+            raise ShotsError(f"Modal: {len(failed)} of {len(parts)} calls failed, the first with {type(e).__name__}: "
+                             f"{e}; the other {back} frames are kept, and the same render run again renders only the "
+                             "rest")
         missing = [n for n in frames if not (out / frame_name(n)).is_file()]
         if missing:
             raise ShotsError(f"Modal returned no frame {missing[0]} ({len(missing)} missing); run the render again")
