@@ -119,19 +119,21 @@ def _builder(modal):
 
 def _remote_paths(files, root: Path) -> list[tuple[Path, str]]:
     """Each file the job reads, and where it goes on the Volume: under project/, as it sits in the project (the job
-    names it so). A file outside the project, even through a link, is refused before anything is sent."""
+    names it so). A file whose contents are outside the project, a link to one included, is refused before anything
+    is sent: the user agreed to send the project's files."""
     out = []
     for f in files:
         src = Path(f) if Path(f).is_absolute() else root / f
-        for a, b in ((os.path.abspath(src), os.path.abspath(root)), (src.resolve(), root.resolve())):
-            try:
-                out.append((src, "/project/" + Path(a).relative_to(b).as_posix()))
-                break
-            except ValueError:
-                continue
-        else:
-            raise ShotsError(f"{f} is outside the project {root}, and Modal gets only the project's files: copy it "
-                             "into the project (research/assets/ for a model)")
+        real = src.resolve()
+        if not real.is_relative_to(root.resolve()):
+            link = f" (it links to {real})" if real != Path(os.path.abspath(src)) else ""
+            raise ShotsError(f"{f} is outside the project {root}{link}, "
+                             "and Modal gets only the project's files: copy it into the project (research/assets/ "
+                             "for a model)")
+        named = Path(os.path.abspath(src))
+        rel = named.relative_to(os.path.abspath(root)) if named.is_relative_to(os.path.abspath(root)) else \
+            real.relative_to(root.resolve())
+        out.append((src, "/project/" + rel.as_posix()))
     return out
 
 
@@ -235,7 +237,8 @@ class ModalTarget(RenderTarget):
         missing = [n for n in frames if not (out / frame_name(n)).is_file()]
         if missing:
             raise ShotsError(f"Modal returned no frame {missing[0]} ({len(missing)} missing); run the render again")
-        return f"Modal, {o['gpu']} GPUs"
+        used = min(o["gpus"], len(parts))
+        return f"Modal, {used} {o['gpu']} GPU{'s' if used > 1 else ''}"
 
 
 def _bytes(data: bytes):

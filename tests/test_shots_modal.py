@@ -153,7 +153,7 @@ def test_a_final_on_modal_stages_the_job_and_brings_every_frame_back(tmp_path, m
     root = _project(tmp_path, chunk=4, gpus=3)
     notes = []
     r = render_shot(root, "heart", "final", engine="blender", length=0.2, confirm=lambda q: True, note=notes.append)
-    assert (r.frames, r.drawn, r.device) == (6, 6, "Modal, L40S GPUs")
+    assert (r.frames, r.drawn, r.device) == (6, 6, "Modal, 2 L40S GPUs")
     assert [p.read_bytes() for p in sorted(r.path.glob("*.png"))] == [f"frame {n}".encode() for n in range(1, 7)]
     assert "-blender-modal-" in r.path.name and modal.calls == ["1-4", "5-6"]
     o = modal.function_options
@@ -278,6 +278,10 @@ def test_a_file_outside_the_project_is_refused_before_anything_is_sent(tmp_path,
     assert modal_target._remote_paths([link / "research/assets/m.glb", model.resolve()], link) == [
         (link / "research/assets/m.glb", "/project/research/assets/m.glb"),
         (model.resolve(), "/project/research/assets/m.glb")]
+    # a link in the project to a file outside it would send that file: refused too
+    (root / "research" / "assets" / "linked.glb").symlink_to(elsewhere)
+    with pytest.raises(ShotsError, match=r"linked.glb is outside the project .*\(it links to .*elsewhere.glb\)"):
+        modal_target._remote_paths([root / "research/assets/linked.glb"], root)
     assert not modal.volume_dir.exists()
 
 
