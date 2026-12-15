@@ -604,6 +604,12 @@ def _parts_of(model: Path, raw: object, at: str, errors: list[str]) -> tuple[str
         return None
     nodes = _nodes(model)
     names = [n.get("name") for n in nodes if isinstance(n.get("name"), str)]
+    try:
+        doc = gltf_json(model)
+    except (OSError, ValueError):
+        doc = {}
+    animated = {c.get("target", {}).get("node") for a in doc.get("animations") or [] if isinstance(a, dict)
+                for c in a.get("channels") or [] if isinstance(c, dict) and isinstance(c.get("target"), dict)}
     bad = []
     for name in dict.fromkeys(raw):
         numbered = re.fullmatch(r"(.+)\.\d{3}", name)
@@ -615,6 +621,18 @@ def _parts_of(model: Path, raw: object, at: str, errors: list[str]) -> tuple[str
             bad.append(f"{name!r} (two nodes are named {numbered[1]!r}, and Blender numbers one of them like this)")
         elif not _meshes_under(nodes, (name,)):
             bad.append(f"{name!r} (no mesh is at or under it)")
+        else:
+            # Blender's glTF importer moves a skinned mesh under its skeleton, and splits one with nodes under it or
+            # an animation of its own from its node: such a mesh is found only by naming its own, unsplit node
+            k = names.index(name)
+            under = sorted(nodes[m].get("name") or f"#{m}" for m in _meshes_under(nodes, (name,))
+                           if "skin" in nodes[m] and m != k)
+            if under:
+                bad.append(f"{name!r} (skinned meshes under it, which Blender moves to their skeleton: name each "
+                           f"itself: {', '.join(under[:6])}{' ...' if len(under) > 6 else ''})")
+            elif "skin" in nodes[k] and (nodes[k].get("children") or k in animated):
+                why = "nodes under it" if nodes[k].get("children") else "an animation of its own"
+                bad.append(f"{name!r} (a skinned mesh with {why}, which Blender splits from its node)")
     if bad:
         have = sorted(n for n in names if names.count(n) == 1 and _meshes_under(nodes, (n,)))
         errors.append(f"{at}: {', '.join(bad)}; parts of {model.name}: {', '.join(have[:20]) or 'none named'}"

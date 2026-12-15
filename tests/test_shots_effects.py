@@ -138,6 +138,30 @@ def test_a_part_named_as_blender_numbers_a_twin_is_refused(tmp_path):
         load_shot(root, "demo")
 
 
+def test_a_skinned_mesh_is_named_itself_as_blender_moves_it_to_its_skeleton(tmp_path):
+    root = _project(tmp_path, {"assets": MODEL, "marks": ["open"]}, m={"clips": {}})
+    path = _boxes(root / "research" / "assets" / "m.gltf")
+    doc = json.loads(path.read_text())
+    doc["nodes"] += [{"name": "outfit", "children": [6, 7]}, {"name": "Hips"},
+                     {"name": "suit", "mesh": 0, "skin": 0}, {"name": "hat", "mesh": 1, "skin": 0, "children": [5]}]
+    doc["skins"] = [{"joints": [5]}]
+    path.write_text(json.dumps(doc))
+
+    def errors(parts):
+        (root / "shots" / "demo.json").write_text(json.dumps({"assets": MODEL, "marks": ["open"], "effects": [
+            {"asset": "box", "xray": 1, "parts": parts, "from": "start", "to": "open"}]}))
+        try:
+            load_shot(root, "demo")
+        except ShotError as e:
+            return str(e)
+        return ""
+
+    assert errors(["suit"]) == ""
+    assert "'outfit' (skinned meshes under it, which Blender moves to their skeleton: name each itself: hat, suit)" \
+        in errors(["outfit"])
+    assert "'hat' (a skinned mesh with nodes under it, which Blender splits from its node)" in errors(["hat"])
+
+
 def test_shots_check_and_the_agent_tool_say_what_each_effect_does(tmp_path, capsys, monkeypatch):
     from manimvox import tools
     from manimvox.cli import main

@@ -682,20 +682,22 @@ def mixed(mat, other):
 
 def cut(fx, meshes, moving=False):
     """Cut the meshes at a plane that moves in from the side named, on the asset so the cut moves with it: at 0 it
-    stands just outside the meshes, at 1 it has passed them all, and it rides along with what a clip carries. An open cut hides what is past the plane in the
-    materials, so what is inside shows; a filled one cuts with Blender's exact boolean, which closes the cut face of
-    a closed mesh (a solid section)."""
+    stands just outside the meshes, at 1 it has passed them all, and it rides along with what a clip carries. An
+    open cut hides what is past the plane in the materials, so what is inside shows; a filled one cuts with
+    Blender's exact boolean, which closes the cut face of a closed mesh (a solid section)."""
     asset = bpy.data.objects[fx["asset"]]
     bpy.context.scene.frame_set(1)
     local = in_asset(asset, meshes)
     lo, hi = local.min(axis=0), local.max(axis=0)
     axis, sign = SIDES[fx["side"]]
     size = float(max(hi - lo)) or 1.0
-    eps, span = size * 1e-3, float(hi[axis] - lo[axis]) + size * 2e-3
-    # a model a clip carries (a walk) takes its cut along: the plane rides with its middle
-    ride = riding(asset, meshes, axis, len(fx["track"])) if moving else [0.0] * len(fx["track"])
-    edge = [(float(lo[axis]) - eps + v * span if sign < 0 else float(hi[axis]) + eps - v * span) + r
-            for v, r in zip(fx["track"], ride)]
+    # a model a clip carries (a walk) takes its cut along: the plane rides with its middle, and sweeps as far as
+    # any frame's limbs reach
+    middles, below, above = riding(asset, meshes, axis, len(fx["track"]), moving)
+    eps = size * 1e-3
+    span = above - below + 2 * eps
+    edge = [m + below - eps + v * span if sign < 0 else m + above + eps - v * span
+            for v, m in zip(fx["track"], middles)]
     if fx.get("fill"):
         filled(fx, meshes, asset, (lo + hi) / 2, size * 4, axis, sign, edge)
         return
@@ -728,17 +730,19 @@ def in_asset(asset, meshes):
     return points(meshes) @ m[:3, :3].T + m[:3, 3]
 
 
-def riding(asset, meshes, axis, frames):
-    """How far the meshes' middle (the mean of their vertices, which a swinging arm hardly moves) has gone along
-    `axis` on each frame since the first, in the asset's space: what a clip's own travel, a walk say, adds."""
-    bpy.context.scene.frame_set(1)
-    first = in_asset(asset, meshes)[:, axis].mean()
-    out = []
-    for n in range(1, frames + 1):
+def riding(asset, meshes, axis, frames, moving):
+    """Where the meshes are along `axis` on each frame, in the asset's space: their middle (the mean of their
+    vertices, which a swinging arm hardly moves) on each frame, and how far below and above it they reach on any
+    frame. A model no clip carries is where it is on the first frame throughout."""
+    middles, below, above = [], 0.0, 0.0
+    for n in range(1, (frames if moving else 1) + 1):
         bpy.context.scene.frame_set(n)
-        out.append(float(in_asset(asset, meshes)[:, axis].mean() - first))
+        at = in_asset(asset, meshes)[:, axis]
+        middle = float(at.mean())
+        middles.append(middle)
+        below, above = min(below, float(at.min()) - middle), max(above, float(at.max()) - middle)
     bpy.context.scene.frame_set(1)
-    return out
+    return middles + [middles[-1]] * (frames - len(middles)), below, above
 
 
 def filled(fx, meshes, asset, middle, big, axis, sign, edge):

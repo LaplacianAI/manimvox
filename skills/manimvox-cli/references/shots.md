@@ -43,7 +43,7 @@ With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` 
 
 - **`xray`** fades the asset to a see-through glow, bright at its edges: 0 is solid, 1 is all glow. `color` (#rrggbb) tints the glow.
 - **`cut`** cuts away `amount` of the asset (0 to 1) from one side: `front` (the side facing the camera as the shot starts), `back`, `left`, `right`, `top` or `bottom`. The cut moves with the asset when it turns or moves. It is open, so what is inside shows, and it works on any model, a scan or a walking figure too. With `"fill": true` it closes the cut face instead, a solid section like an engineering drawing's; that needs a closed (watertight) mesh.
-- **`parts`** (optional) names nodes of the model's glTF, each with what is under it: cut the skin to show the organs, or X-ray the ribs to show the heart. `shots check` lists the parts a model has when you name another. Without `parts` the effect is on the whole asset.
+- **`parts`** (optional) names nodes of the model's glTF, each with what is under it: cut the skin to show the organs, or X-ray the ribs to show the heart. `shots check` lists the parts a model has when you name another. A skinned mesh (one a skeleton moves, as a figure's clothes) is named itself, not a node above it, since Blender moves it under its skeleton. Without `parts` the effect is on the whole asset.
 - Each item takes its effect from where the last one of its kind left it to its own value, eased between its marks, so `xray` 1 and then `xray` 0 fades it out and back. Two items on the same parts may follow each other but not overlap; cuts on the same parts come from one side, filled or not alike.
 
 ## Models made in Blender
