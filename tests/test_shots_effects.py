@@ -186,7 +186,18 @@ def test_a_part_is_found_by_its_node_whatever_is_unnamed_and_bones_have_no_objec
     assert errors(["sk"]) == ""  # the skinned mesh named itself, after a node with no name
     assert "'hand' (meshes on bones, which Blender moves off their node: hand)" in errors(["hand"])
     assert "'skel' (a bone, or the skeleton, of which Blender makes no object)" in errors(["skel"])
-    assert "'spare' (not in the model's scene, so Blender does not bring it in)" in errors(["spare"])
+    assert errors(["spare"]) == ""  # in no scene: Blender brings it in all the same
+    doc["scenes"].append({"nodes": [4]})
+    path.write_text(json.dumps(doc))
+    assert "'spare' (only in another of the model's scenes, which Blender does not bring in)" in errors(["spare"])
+    # a node above the skeleton is an ordinary one: a wrapper of static meshes is a part like any
+    doc["nodes"] += [{"name": "root", "children": [6, 7]}, {"name": "prop", "mesh": 1},
+                     {"name": "rig", "children": [1]}]  # root holds a prop and the rig, which holds the bones
+    doc["scenes"] = [{"nodes": [0, 2, 5]}]
+    path.write_text(json.dumps(doc))
+    assert errors(["prop"]) == ""
+    assert "'root' (meshes on bones, which Blender moves off their node: hand)" in errors(["root"])  # not a bone
+    assert "'rig' (a bone, or the skeleton" in errors(["rig"])
 
 
 def test_shots_check_and_the_agent_tool_say_what_each_effect_does(tmp_path, capsys, monkeypatch):

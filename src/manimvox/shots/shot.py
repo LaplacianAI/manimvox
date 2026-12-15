@@ -610,25 +610,47 @@ def _parts_of(model: Path, raw: object, at: str, errors: list[str]) -> tuple[str
         doc = {}
     animated = {c.get("target", {}).get("node") for a in doc.get("animations") or [] if isinstance(a, dict)
                 for c in a.get("channels") or [] if isinstance(c, dict) and isinstance(c.get("target"), dict)}
-    joints = {j for sk in doc.get("skins") or [] if isinstance(sk, dict) for j in sk.get("joints") or []
-              if isinstance(j, int)}
     parent = {c: k for k, n in enumerate(nodes) for c in n.get("children") or [] if isinstance(c, int)}
-    boned = set(joints)  # bones, and the nodes above them: Blender makes them the skeleton, not objects
-    for j in joints:
-        while j in parent and parent[j] not in boned:
-            j = parent[j]
-            boned.add(j)
-    scenes = doc.get("scenes") or []
+
+    def chain(k: int) -> list[int]:  # the node and those above it, up to a root
+        out = [k]
+        while out[-1] in parent and parent[out[-1]] not in out:
+            out.append(parent[out[-1]])
+        return out
+    boned: set[int] = set()  # bones and their skeleton, as Blender's importer makes them: no objects of their own
+    for sk in doc.get("skins") or []:
+        joints = [j for j in (sk.get("joints") or []) if isinstance(j, int) and 0 <= j < len(nodes)] \
+            if isinstance(sk, dict) else []
+        if not joints:
+            continue
+        ends = joints + ([sk["skeleton"]] if isinstance(sk.get("skeleton"), int) else [])
+        common = [k for k in chain(ends[0]) if all(k in chain(e) for e in ends[1:])]
+        arma = common[0] if common else None  # the deepest node above them all; a bone's parent holds the bones
+        if arma is not None and arma in joints:
+            arma = parent.get(arma)
+        boned.update(joints)
+        for j in joints:
+            for k in chain(j)[1:]:
+                if k == arma:
+                    break
+                boned.add(k)
+        if arma is not None:
+            boned.add(arma)
+    scenes = [sc for sc in doc.get("scenes") or [] if isinstance(sc, dict)]
     first = doc.get("scene", 0)
-    roots = scenes[first].get("nodes") if isinstance(first, int) and 0 <= first < len(scenes) and \
-        isinstance(scenes[first], dict) else None
-    shown = _meshes_under(nodes, ()) if roots is None else set()  # the scene's nodes: the importer brings no other
-    todo = [r for r in roots or [] if isinstance(r, int)]
-    while todo:
-        k = todo.pop()
-        if k not in shown and 0 <= k < len(nodes):
-            shown.add(k)
-            todo += [c for c in nodes[k].get("children") or [] if isinstance(c, int)]
+
+    def reached(roots: list) -> set[int]:
+        seen: set[int] = set()
+        todo = [r for r in roots if isinstance(r, int)]
+        while todo:
+            k = todo.pop()
+            if k not in seen and 0 <= k < len(nodes):
+                seen.add(k)
+                todo += [c for c in nodes[k].get("children") or [] if isinstance(c, int)]
+        return seen
+    # Blender brings in the scene it shows and the nodes in no scene, not those only in another scene
+    main = reached(scenes[first].get("nodes") or []) if isinstance(first, int) and 0 <= first < len(scenes) else set()
+    elsewhere = set().union(*(reached(sc.get("nodes") or []) for k, sc in enumerate(scenes) if k != first)) - main
     index = {n.get("name"): k for k, n in enumerate(nodes) if isinstance(n.get("name"), str)}
     bad = []
     for name in dict.fromkeys(raw):
@@ -653,8 +675,8 @@ def _parts_of(model: Path, raw: object, at: str, errors: list[str]) -> tuple[str
             elif on_bones:
                 bad.append(f"{name!r} (meshes on bones, which Blender moves off their node: "
                            f"{', '.join(on_bones[:6])}{' ...' if len(on_bones) > 6 else ''})")
-            elif shown and k not in shown:
-                bad.append(f"{name!r} (not in the model's scene, so Blender does not bring it in)")
+            elif k in elsewhere:
+                bad.append(f"{name!r} (only in another of the model's scenes, which Blender does not bring in)")
             elif under:
                 bad.append(f"{name!r} (skinned meshes under it, which Blender moves to their skeleton: name each "
                            f"itself: {', '.join(under[:6])}{' ...' if len(under) > 6 else ''})")
