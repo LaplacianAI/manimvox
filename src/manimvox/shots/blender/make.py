@@ -55,13 +55,17 @@ def enable(module):
     return mod
 
 
-def rendered(o):
+def hidden_collections():
+    """The collections hidden from renders, directly or through a parent collection."""
+    hidden = {c for c in bpy.data.collections if c.hide_render}
+    return hidden | {child for c in hidden for child in c.children_recursive}
+
+
+def rendered(o, hidden):
     """Whether `o` is in the picture: in the view layer (not in an excluded collection), not hidden from renders,
-    and in no collection hidden from renders, directly or through a parent collection."""
+    and in no collection of `hidden` (hidden_collections())."""
     if o.name not in bpy.context.view_layer.objects or o.hide_render:
         return False
-    hidden = {c for c in bpy.data.collections if c.hide_render}
-    hidden |= {child for c in hidden for child in c.children_recursive}
     return not any(c in hidden for c in o.users_collection)
 
 
@@ -141,12 +145,9 @@ def make_mpfb(spec, root, install):
     # the shape it was given, as plain geometry: no helper meshes, masks or shape keys left for the glTF
     ExportService.bake_modifiers_remove_helpers(human, bake_masks=True, bake_subdiv=False, remove_helpers=True)
     for o in dict.fromkeys([human, *rig.children]):  # the body is a child of its rig too: once each
-        keys = o.data.shape_keys if o.type == "MESH" else None
-        if keys is not None:
-            o.shape_key_add(name="shape", from_mix=True)
-            for k in list(keys.key_blocks)[:-1]:
-                o.shape_key_remove(k)
-            o.shape_key_remove(keys.key_blocks[0])
+        if o.type == "MESH" and o.data.shape_keys is not None:  # the mix of its keys, applied to the mesh
+            with bpy.context.temp_override(object=o, active_object=o, selected_objects=[o]):
+                bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
     return rig
 
 
@@ -182,7 +183,8 @@ DRAWN = ("MESH", "CURVE", "SURFACE", "META", "FONT")
 def save(out):
     """Everything that renders, with what holds it (armatures, empties), as one .glb."""
     bpy.context.view_layer.update()  # the view layer's objects as the recipe left them (linked, excluded)
-    meshes = [o for o in bpy.context.scene.objects if rendered(o) and o.type in DRAWN]
+    hidden = hidden_collections()
+    meshes = [o for o in bpy.context.scene.objects if o.type in DRAWN and rendered(o, hidden)]
     if not meshes:
         raise SystemExit("the recipe made nothing that renders (no mesh, curve or text in the scene)")
     # with what holds and moves them: their parents and the skeletons that bend them, which never render themselves
@@ -192,8 +194,8 @@ def save(out):
     for m in meshes:
         holders = [m.parent] + [mod.object for mod in m.modifiers if mod.type == "ARMATURE"]
         for h in holders:
-            while h is not None:
-                if h.name in layer:
+            while h is not None:  # an empty or a rig; a mesh, light or camera that holds it is not part of the model
+                if h.name in layer and h.type in ("ARMATURE", "EMPTY"):
                     keep[h] = None
                 h = h.parent
     keep = list(keep)

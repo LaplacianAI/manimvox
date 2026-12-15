@@ -458,8 +458,8 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
     if dest.exists() and src.recipe:  # made by manimvox: the same recipe is there, or a changed one is built again
         digest = file_digest(dest)
         ours = [e for e in load(root) if e.get("file") == rel and e.get("url") == record_url]
-        # the file it made, or the one before a rebuild that was cut short (recorded as "was" until it ends)
-        if not any(digest in (e.get("sha256"), e.get("was")) for e in ours):
+        # the file it made, or the one a rebuild that was cut short put in place (recorded as pending until then)
+        if not any(digest in (e.get("sha256"), e.get("pending")) for e in ours):
             raise AssetError(f"{rel} already exists and is not the model {record_url} made (no record of it in "
                              f"{ASSETS_JSON}): delete it to build the model there, or pass --name to save it under "
                              "another name")
@@ -572,9 +572,8 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
                 if dest.exists() and not p.replace:
                     raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
                 before = (root / ASSETS_JSON).read_bytes() if p.replace else b""
-                if p.replace:  # the record names both until the new file is in place, so a cut-short rebuild is ours
-                    record(root, Fetched(p, part, file_digest(part), part.stat().st_size, False),
-                           today or datetime.date.today(), was=file_digest(dest))
+                if p.replace:  # the new file is pending in the record until it is in place: ours if a crash comes
+                    _pending(root, p.file, file_digest(part))
                 try:
                     os.replace(part, dest)
                 except BaseException:
@@ -605,7 +604,17 @@ def load(root: Path) -> list[dict]:
         raise AssetError(f"{ASSETS_JSON} is not valid JSON; fix or remove it") from None
 
 
-def record(root: Path, f: Fetched, today: datetime.date, was: str = "") -> None:
+def _pending(root: Path, rel: str, digest: str) -> None:
+    """Mark the record of `rel` with the file about to replace it, keeping what it says of the file there now."""
+    items = load(root)
+    for e in items:
+        if e.get("file") == rel:
+            e["pending"] = digest
+    (root / ASSETS_JSON).write_text(json.dumps({"assets": items}, indent=2, ensure_ascii=False) + "\n",
+                                    encoding="utf-8")
+
+
+def record(root: Path, f: Fetched, today: datetime.date) -> None:
     p = f.plan
     entry = {"url": p.url, "page": p.page, "file": p.file, "sha256": f.sha256, "bytes": f.bytes,
              "licence": p.licence, "licence_stated": p.licence_stated, "licence_detected": p.licence_detected,
@@ -613,16 +622,13 @@ def record(root: Path, f: Fetched, today: datetime.date, was: str = "") -> None:
              "fetched": today.isoformat()}
     if p.recipe:  # what the model was made from, so a changed recipe is built again
         entry["recipe"] = p.recipe
-    if was:  # a rebuild under way: the file it replaces is still ours
-        entry["was"] = was
     if p.parts:  # the files it reads, beside it: covered by the same record
         entry["parts"] = [x.path for x in p.parts]
     items = [a for a in load(root) if a.get("file") != p.file] + [entry]
     path = root / ASSETS_JSON
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"assets": items}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    if not was:  # FACTS.md says what is there once it is there
-        _facts(root, entry)
+    _facts(root, entry)
 
 
 def _facts(root: Path, e: dict) -> None:

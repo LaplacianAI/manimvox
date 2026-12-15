@@ -157,28 +157,59 @@ def load_recipe(root: Path, name: str) -> Recipe:
 
 
 def imported(script: Path, root: Path) -> list[Path]:
-    """The project's own modules `script` imports, and those they import: a .py beside the importer or at the project
-    root, found by its name (an `import x`, `from x import y` or `from x.y import z` names x). A module that is not
-    there is not the project's (bpy, math, numpy)."""
+    """The project's own modules `script` imports, and those they import: modules and packages beside the importer
+    or at the project root, by the names its imports give (`import a.b`, `from a.b import c`, where c may be a
+    module too, and relative imports such as `from .a import b`). A name that is not there is not the project's
+    (bpy, math, numpy)."""
     import ast
 
+    def files(folder: Path, parts: list[str]) -> list[Path]:
+        """The files a dotted name loads from `folder`: each package's __init__.py on the way, then the module."""
+        out, here = [], folder
+        for k, part in enumerate(parts):
+            if (here / part / "__init__.py").is_file():
+                here = here / part
+                out.append(here / "__init__.py")
+            elif (here / f"{part}.py").is_file():
+                out.append(here / f"{part}.py")
+                break
+            elif k == 0 or not (here / part).is_dir():  # a namespace folder goes on; anything else is not ours
+                break
+            else:
+                here = here / part
+        return out
+
     found: list[Path] = []
-    todo = [script]
+    todo = [script.resolve()]
     while todo:
         path = todo.pop()
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except (OSError, SyntaxError, UnicodeDecodeError):
             continue
-        names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-        names |= {n.module.split(".")[0] for n in ast.walk(tree)
-                  if isinstance(n, ast.ImportFrom) and n.module and not n.level}
-        for name in sorted(names):
-            for folder in (path.parent, root):
-                module = (folder / f"{name}.py").resolve()
-                if module.is_file() and module.is_relative_to(root) and module != script and module not in found:
-                    found.append(module)
-                    todo.append(module)
+        wanted: list[tuple[list[Path], list[str]]] = []
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                wanted += [([path.parent, root], a.name.split(".")) for a in n.names]
+            elif isinstance(n, ast.ImportFrom):
+                if n.level:  # relative: from the importer's package, up level - 1 folders
+                    base = path.parent
+                    for _ in range(n.level - 1):
+                        base = base.parent
+                    bases = [base]
+                else:
+                    bases = [path.parent, root]
+                mod = n.module.split(".") if n.module else []
+                wanted += [(bases, mod + [a.name]) for a in n.names]  # `from a import b`: b may be a module
+        for bases, parts in wanted:
+            for base in bases:
+                got = [p.resolve() for p in files(base, parts)]
+                got = [p for p in got if p.is_relative_to(root)]
+                if got:
+                    for module in got:
+                        if module != script.resolve() and module not in found:
+                            found.append(module)
+                            todo.append(module)
                     break
     return found
 

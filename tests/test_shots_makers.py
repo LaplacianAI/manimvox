@@ -78,6 +78,14 @@ def test_the_modules_a_script_imports_count_as_what_it_is_made_from(tmp_path):
     first = r.digest(root)
     (root / "shapes.py").write_text("teeth = 16\n")
     assert load_recipe(root, "gear").digest(root) != first  # a change two imports away builds it again
+    (models / "thing.py").write_text("from parts.arm import build\nfrom . import local\n")
+    (models / "parts").mkdir()
+    (models / "parts" / "__init__.py").write_text("")
+    (models / "parts" / "arm.py").write_text("from .joint import j\n")
+    (models / "parts" / "joint.py").write_text("j = 1\n")
+    (models / "local.py").write_text("x = 1\n")
+    got = [p.relative_to(models).as_posix() for p in load_recipe(root, "gear").inputs[2:]]
+    assert sorted(got) == ["local.py", "parts/__init__.py", "parts/arm.py", "parts/joint.py"]
 
 
 def test_no_recipe_and_a_bad_name_say_so(tmp_path):
@@ -166,15 +174,15 @@ def test_a_rebuild_cut_short_is_built_again_not_refused(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):  # stopped between the record and the new file
         assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
     monkeypatch.setattr(assets.os, "replace", real_replace)
-    assert (root / "FACTS.md").read_text() == facts and "was" not in assets.load(root)[-1]  # put back as it was
-    entry = assets.load(root)[-1]  # as if the power went: the record written, the file not replaced
-    assets.record(root, assets.Fetched(assets.plan(root, "make:gear"), root / "x", "new" * 21 + "n", 1, False),
-                  __import__("datetime").date.today(), was=entry["sha256"])
+    assert (root / "FACTS.md").read_text() == facts and "pending" not in assets.load(root)[-1]  # put back
+    old = assets.load(root)[-1]["sha256"]
+    assets._pending(root, "research/assets/gear.glb", "f" * 64)  # as if the power went just before the replace
+    assert assets.load(root)[-1]["sha256"] == old  # the record never names a file that is not there
     again = assets.plan(root, "make:gear")  # the old file is still ours: built again
     assert again.replace
     assets.fetch(root, again, confirm=lambda q: True)
     assert b"changed" in (root / "research" / "assets" / "gear.glb").read_bytes()
-    assert "was" not in assets.load(root)[-1] and assets.plan(root, "make:gear").present
+    assert "pending" not in assets.load(root)[-1] and assets.plan(root, "make:gear").present
 
 
 def test_a_new_licence_or_credit_for_a_made_model_is_recorded_without_a_rebuild(tmp_path, monkeypatch):
