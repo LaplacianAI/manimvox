@@ -136,9 +136,13 @@ def place(spot, meshes, where, rel):
         if longest <= 0:
             raise SystemExit(f"{rel}: the model has no size")
         spot.scale = (where["size"] / longest,) * 3
-    spot.rotation_euler = (0, 0, math.radians(where.get("turn") or 0))
+    # the middle of its underside as it faces in its file, then turned with it: a turn of 30 degrees moves that
+    # point, not the middle of the box around the turned model
     lo, hi = bounds(meshes)
-    spot.location += goal - Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
+    mid = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
+    turn = math.radians(where.get("turn") or 0)
+    spot.rotation_euler = (0, 0, turn)
+    spot.location = goal - Matrix.Rotation(turn, 3, "Z") @ mid
 
 
 def unplaced(bake, job):

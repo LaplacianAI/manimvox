@@ -64,7 +64,8 @@ MOVES_OF_ASSET = ("turn", "move", "scale")  # what moves the whole model; any nu
 class Place:
     """Where an asset stands, set once for the whole shot: `size` metres along its longest side (None keeps its
     file's), `turn` degrees about the vertical, and `at` [right, up, toward the camera] metres for the middle of its
-    underside (None keeps that point where its file puts it)."""
+    underside (None keeps that point where its file puts it). Places are relative: the shot frames its models
+    together and stands the lowest on the ground."""
     at: tuple[float, float, float] | None = None
     turn: float = 0.0
     size: float | None = None
@@ -419,15 +420,17 @@ def model_size(path: Path) -> float | None:
         doc = gltf_json(path)
     except (OSError, ValueError):
         return None
-    if any(isinstance(n, dict) and ("matrix" in n or n.get("scale", [1, 1, 1]) != [1, 1, 1])
-           for n in doc.get("nodes") or []):
+    nodes = [n for n in doc.get("nodes") or [] if isinstance(n, dict)]
+    if any("matrix" in n or n.get("scale", [1, 1, 1]) != [1, 1, 1] for n in nodes):
         return None
+    if sum("mesh" in n for n in nodes) > 1 and any("translation" in n or "rotation" in n for n in nodes):
+        return None  # parts placed apart: their meshes' own bounds say little of the whole
     acc = doc.get("accessors") or []
     lo, hi = [math.inf] * 3, [-math.inf] * 3
     for mesh in doc.get("meshes") or []:
         for prim in mesh.get("primitives") or []:
             k = (prim.get("attributes") or {}).get("POSITION")
-            a = acc[k] if isinstance(k, int) and 0 <= k < len(acc) else {}
+            a = acc[k] if isinstance(k, int) and 0 <= k < len(acc) and isinstance(acc[k], dict) else {}
             mn, mx = a.get("min"), a.get("max")
             if isinstance(mn, list) and isinstance(mx, list) and len(mn) == len(mx) == 3:
                 try:
