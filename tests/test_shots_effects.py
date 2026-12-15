@@ -105,6 +105,9 @@ def test_an_xray_takes_its_own_colour(tmp_path):
      r"effects\[0\].fill must be true or false"),
     ([{"asset": "box", "xray": 1, "fill": True, "from": "open", "to": "close"}], r"fill is only for cut"),
     ([{"asset": "box", "xray": 1, "from": "open", "to": "close", "glow": 1}], r"'glow' not in shot version 1"),
+    ([{"asset": "box", "xray": 1, "color": "#66ccff", "from": "start", "to": "open"},
+      {"asset": "box", "xray": 0, "color": "#ff0000", "from": "open", "to": "close"}],
+     r"an X-ray on box glows in one colour"),
 ])
 def test_an_effect_says_what_is_wrong_with_it(tmp_path, effects, match):
     with pytest.raises(ShotError, match=match):
@@ -122,6 +125,17 @@ def test_parts_apart_take_effects_of_their_own_and_a_shot_without_effects_keeps_
          "to": "open"}]}))
     shot = load_shot(root, "demo")
     assert [e.text() for e in shot.effects][-1] == "box cut left 0.5 filled [core] start->open"
+
+
+def test_a_part_named_as_blender_numbers_a_twin_is_refused(tmp_path):
+    root = _project(tmp_path, {"assets": MODEL, "marks": ["open"], "effects": [
+        {"asset": "box", "xray": 1, "parts": ["core.001"], "from": "start", "to": "open"}]}, m={"clips": {}})
+    path = _boxes(root / "research" / "assets" / "m.gltf")
+    doc = json.loads(path.read_text())
+    doc["nodes"] += [{"name": "core", "mesh": 1}, {"name": "core.001", "mesh": 1}]
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ShotError, match=r"'core.001' \(two nodes are named 'core', and Blender numbers one"):
+        load_shot(root, "demo")
 
 
 def test_shots_check_and_the_agent_tool_say_what_each_effect_does(tmp_path, capsys, monkeypatch):
@@ -165,3 +179,34 @@ def test_blender_shows_the_inside_with_an_xray_or_a_cut(tmp_path):
     # filled, the cut closes the skin's face short of the core, so nothing of it shows
     filled = red([{"asset": "box", "cut": "front", "fill": True, "amount": 0.3, "from": "start", "to": "end"}])
     assert filled < 0.001, filled
+
+    # an asset named as a node of its model ("skin"): the asset and the node are told apart
+    (root / "shots" / "demo.json").write_text(json.dumps({"assets": {"skin": MODEL["box"]}, "effects": [
+        {"asset": "skin", "parts": ["skin"], "xray": 1, "from": "start", "to": "end"}], "world": {"ground": False}}))
+    d = render_shot(root, "demo", "draft", engine="blender", length=0.5)
+    px = list(Image.open(d.path / f"{d.frames:05d}.png").convert("RGB").getdata())
+    assert sum(r > 120 and r > 2 * g and r > 2 * b for r, g, b in px) / len(px) > 0.005
+
+
+@pytest.mark.blender
+def test_blender_cut_rides_along_with_what_a_clip_carries(tmp_path):
+    from PIL import Image
+
+    from manimvox.shots.render import render_shot
+
+    from .test_shots import _blender
+    from .test_shots_motion import _animated_cube
+
+    _blender()
+    root = _project(tmp_path, {"assets": {}}, m={"clips": {}})
+    _animated_cube(root / "research" / "assets" / "m.gltf", lift=2)  # Rise carries the cube 2 up in 1 s
+    (root / "shots" / "demo.json").write_text(json.dumps({
+        "assets": {"cube": {"file": "research/assets/m.gltf"}}, "world": {"ground": False},
+        "motion": [{"asset": "cube", "play": "Rise", "from": "start", "to": "end"}],
+        "effects": [{"asset": "cube", "cut": "top", "amount": 0.5, "from": "start", "to": "end"}]}))
+    d = render_shot(root, "demo", "draft", engine="blender", length=1.0)
+    im = Image.open(d.path / f"{d.frames:05d}.png").convert("L")
+    w, h = im.size
+    middle = sorted(im.getdata())[w * h // 2]
+    shown = sum(abs(v - middle) > 30 for v in im.getdata()) / (w * h)
+    assert shown > 0.002, f"the risen cube is cut away whole ({shown:.2%} of the frame shows it)"

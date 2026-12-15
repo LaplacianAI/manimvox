@@ -552,6 +552,9 @@ def _effects(raw, assets: dict[str, Path], known: list[str], number, obj, errors
             elif a.parts == b.parts and order[a.start] < order[b.end] and order[b.start] < order[a.end]:
                 errors.append(f"effects: two {a.kind} items on {a.asset}{_parts_text(a.parts)} at once ({a.start} to "
                               f"{a.end} and {b.start} to {b.end}); one ends at or before the mark where the next starts")
+            elif a.kind == "xray" and a.parts == b.parts and a.color and b.color and a.color != b.color:
+                errors.append(f"effects: an X-ray on {a.asset}{_parts_text(a.parts)} glows in one colour; give the "
+                              "same color in each item, or it in one only")
             elif a.kind == "cut" and a.parts == b.parts and (a.side, a.fill) != (b.side, b.fill):
                 errors.append(f"effects: cuts on {a.asset}{_parts_text(a.parts)} come from one side and fill or not "
                               f"alike; got {a.side}{' filled' if a.fill else ''} and {b.side}"
@@ -603,10 +606,13 @@ def _parts_of(model: Path, raw: object, at: str, errors: list[str]) -> tuple[str
     names = [n.get("name") for n in nodes if isinstance(n.get("name"), str)]
     bad = []
     for name in dict.fromkeys(raw):
+        numbered = re.fullmatch(r"(.+)\.\d{3}", name)
         if names.count(name) != 1 or len(name.encode()) > 63:
             why = ("two nodes have it" if names.count(name) > 1 else "it is over 63 bytes, so Blender renames it"
                    if name in names else "no node has it")
             bad.append(f"{name!r} ({why})")
+        elif numbered and names.count(numbered[1]) > 1:  # Blender may give that name to one of them
+            bad.append(f"{name!r} (two nodes are named {numbered[1]!r}, and Blender numbers one of them like this)")
         elif not _meshes_under(nodes, (name,)):
             bad.append(f"{name!r} (no mesh is at or under it)")
     if bad:

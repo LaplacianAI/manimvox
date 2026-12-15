@@ -85,7 +85,7 @@ def import_models(models, root, still=None, places=None, size=2.0):
     for aid, rel in models.items():
         path = Path(root) / rel
         before, actions = set(bpy.data.objects), set(bpy.data.actions)
-        bpy.ops.import_scene.gltf(filepath=str(path))
+        imported(path, aid)
         # only what renders: the importer also makes shapes to draw bones with, in a collection it hides
         objs = [o for o in bpy.data.objects if o not in before and rendered(o)]
         meshes = [o for o in objs if o.type == "MESH"]
@@ -120,6 +120,32 @@ def import_models(models, root, still=None, places=None, size=2.0):
     holder.scale = (size / radius,) * 3
     lo, hi = bounds(meshes)
     return (lo + hi) / 2, (hi - lo).length / 2, lo.z, parts
+
+
+NODE = "manimvox_node"  # the glTF node an imported object was made from, by name
+
+
+def imported(path, aid):
+    """Import a glTF so each object is named after its node exactly (Blender adds .001 to a name another object
+    has, and the importer keeps no other record): every object already here steps aside under a stand-in name,
+    the new ones note their node's name in NODE and take `asset:node` names, which no other import or empty of
+    this scene has, and the others take their names back."""
+    aside = {}
+    for k, o in enumerate(list(bpy.data.objects)):
+        aside[o] = o.name
+        o.name = f"~{k}"
+    before = set(bpy.data.objects)
+    try:
+        bpy.ops.import_scene.gltf(filepath=str(path))
+    finally:
+        new = [o for o in bpy.data.objects if o not in before]
+        for k, o in enumerate(new):
+            o[NODE] = o.name
+            o.name = f"~new{k}"
+        for o, name in aside.items():
+            o.name = name
+        for o in new:
+            o.name = f"{aid}:{o[NODE]}"
 
 
 def place(spot, meshes, where, rel):
@@ -586,18 +612,21 @@ def effects(job, parts):
     """Key each effect track on the frames: an X-ray fade or a cut, on an asset or the parts of it named."""
     for fx in job.get("effects") or []:
         meshes = chosen(fx["asset"], fx["parts"], parts)
-        (fade if fx["kind"] == "xray" else cut)(fx, meshes)
+        if fx["kind"] == "xray":
+            fade(fx, meshes)
+        else:
+            cut(fx, meshes, fx["asset"] in (job.get("motion") or {}))
 
 
 def chosen(aid, names, parts):
-    """The asset's meshes at or under the nodes named (each object is named after its glTF node, with .001 when
-    another object had the name first); all of them when none are named."""
+    """The asset's meshes at or under the glTF nodes named (by the name each object noted when imported); all of
+    them when none are named."""
     if not names:
         return parts[aid]
     mine = set(parts[aid])
     out = []
     for o in [o for o in bpy.data.objects if o in NODES[aid]]:
-        if o.name in names or re.sub(r"\.\d{3}$", "", o.name) in names:
+        if o.get(NODE) in names:
             out += [m for m in [o, *o.children_recursive] if m in mine and m not in out]
     if not out:
         raise SystemExit(f"{aid}: no mesh of the parts {', '.join(names)} is drawn")
@@ -651,20 +680,22 @@ def mixed(mat, other):
     return m
 
 
-def cut(fx, meshes):
+def cut(fx, meshes, moving=False):
     """Cut the meshes at a plane that moves in from the side named, on the asset so the cut moves with it: at 0 it
-    stands just outside the meshes, at 1 it has passed them all. An open cut hides what is past the plane in the
+    stands just outside the meshes, at 1 it has passed them all, and it rides along with what a clip carries. An open cut hides what is past the plane in the
     materials, so what is inside shows; a filled one cuts with Blender's exact boolean, which closes the cut face of
     a closed mesh (a solid section)."""
     asset = bpy.data.objects[fx["asset"]]
     bpy.context.scene.frame_set(1)
-    m = numpy.array(asset.matrix_world.inverted())
-    local = points(meshes) @ m[:3, :3].T + m[:3, 3]
+    local = in_asset(asset, meshes)
     lo, hi = local.min(axis=0), local.max(axis=0)
     axis, sign = SIDES[fx["side"]]
     size = float(max(hi - lo)) or 1.0
     eps, span = size * 1e-3, float(hi[axis] - lo[axis]) + size * 2e-3
-    edge = [float(lo[axis]) - eps + v * span if sign < 0 else float(hi[axis]) + eps - v * span for v in fx["track"]]
+    # a model a clip carries (a walk) takes its cut along: the plane rides with its middle
+    ride = riding(asset, meshes, axis, len(fx["track"])) if moving else [0.0] * len(fx["track"])
+    edge = [(float(lo[axis]) - eps + v * span if sign < 0 else float(hi[axis]) + eps - v * span) + r
+            for v, r in zip(fx["track"], ride)]
     if fx.get("fill"):
         filled(fx, meshes, asset, (lo + hi) / 2, size * 4, axis, sign, edge)
         return
@@ -688,6 +719,26 @@ def cut(fx, meshes):
         return nodes.new("ShaderNodeBsdfTransparent").outputs["BSDF"]
     wrap(meshes, clear)
     bpy.context.scene.frame_set(1)
+
+
+def in_asset(asset, meshes):
+    """The meshes' vertices as they are drawn now, in the asset's own space."""
+    bpy.context.view_layer.update()
+    m = numpy.array(asset.matrix_world.inverted())
+    return points(meshes) @ m[:3, :3].T + m[:3, 3]
+
+
+def riding(asset, meshes, axis, frames):
+    """How far the meshes' middle (the mean of their vertices, which a swinging arm hardly moves) has gone along
+    `axis` on each frame since the first, in the asset's space: what a clip's own travel, a walk say, adds."""
+    bpy.context.scene.frame_set(1)
+    first = in_asset(asset, meshes)[:, axis].mean()
+    out = []
+    for n in range(1, frames + 1):
+        bpy.context.scene.frame_set(n)
+        out.append(float(in_asset(asset, meshes)[:, axis].mean() - first))
+    bpy.context.scene.frame_set(1)
+    return out
 
 
 def filled(fx, meshes, asset, middle, big, axis, sign, edge):
