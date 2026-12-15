@@ -625,11 +625,12 @@ def chosen(aid, names, parts):
         return parts[aid]
     mine = set(parts[aid])
     out = []
-    for o in [o for o in bpy.data.objects if o in NODES[aid]]:
-        if o.get(NODE) in names:
-            out += [m for m in [o, *o.children_recursive] if m in mine and m not in out]
-    if not out:
-        raise SystemExit(f"{aid}: no mesh of the parts {', '.join(names)} is drawn")
+    for name in names:
+        found = [m for o in bpy.data.objects if o in NODES[aid] and o.get(NODE) == name
+                 for m in [o, *o.children_recursive] if m in mine]
+        if not found:
+            raise SystemExit(f"{aid}: no drawn mesh is at or under the part {name}")
+        out += [m for m in found if m not in out]
     return out
 
 

@@ -610,6 +610,26 @@ def _parts_of(model: Path, raw: object, at: str, errors: list[str]) -> tuple[str
         doc = {}
     animated = {c.get("target", {}).get("node") for a in doc.get("animations") or [] if isinstance(a, dict)
                 for c in a.get("channels") or [] if isinstance(c, dict) and isinstance(c.get("target"), dict)}
+    joints = {j for sk in doc.get("skins") or [] if isinstance(sk, dict) for j in sk.get("joints") or []
+              if isinstance(j, int)}
+    parent = {c: k for k, n in enumerate(nodes) for c in n.get("children") or [] if isinstance(c, int)}
+    boned = set(joints)  # bones, and the nodes above them: Blender makes them the skeleton, not objects
+    for j in joints:
+        while j in parent and parent[j] not in boned:
+            j = parent[j]
+            boned.add(j)
+    scenes = doc.get("scenes") or []
+    first = doc.get("scene", 0)
+    roots = scenes[first].get("nodes") if isinstance(first, int) and 0 <= first < len(scenes) and \
+        isinstance(scenes[first], dict) else None
+    shown = _meshes_under(nodes, ()) if roots is None else set()  # the scene's nodes: the importer brings no other
+    todo = [r for r in roots or [] if isinstance(r, int)]
+    while todo:
+        k = todo.pop()
+        if k not in shown and 0 <= k < len(nodes):
+            shown.add(k)
+            todo += [c for c in nodes[k].get("children") or [] if isinstance(c, int)]
+    index = {n.get("name"): k for k, n in enumerate(nodes) if isinstance(n.get("name"), str)}
     bad = []
     for name in dict.fromkeys(raw):
         numbered = re.fullmatch(r"(.+)\.\d{3}", name)
@@ -624,10 +644,18 @@ def _parts_of(model: Path, raw: object, at: str, errors: list[str]) -> tuple[str
         else:
             # Blender's glTF importer moves a skinned mesh under its skeleton, and splits one with nodes under it or
             # an animation of its own from its node: such a mesh is found only by naming its own, unsplit node
-            k = names.index(name)
+            k = index[name]
+            on_bones = sorted(nodes[m].get("name") or f"#{m}" for m in _meshes_under(nodes, (name,)) if m in boned)
             under = sorted(nodes[m].get("name") or f"#{m}" for m in _meshes_under(nodes, (name,))
                            if "skin" in nodes[m] and m != k)
-            if under:
+            if k in boned and "mesh" not in nodes[k]:
+                bad.append(f"{name!r} (a bone, or the skeleton, of which Blender makes no object)")
+            elif on_bones:
+                bad.append(f"{name!r} (meshes on bones, which Blender moves off their node: "
+                           f"{', '.join(on_bones[:6])}{' ...' if len(on_bones) > 6 else ''})")
+            elif shown and k not in shown:
+                bad.append(f"{name!r} (not in the model's scene, so Blender does not bring it in)")
+            elif under:
                 bad.append(f"{name!r} (skinned meshes under it, which Blender moves to their skeleton: name each "
                            f"itself: {', '.join(under[:6])}{' ...' if len(under) > 6 else ''})")
             elif "skin" in nodes[k] and (nodes[k].get("children") or k in animated):

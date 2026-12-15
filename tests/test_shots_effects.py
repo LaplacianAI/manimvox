@@ -143,8 +143,10 @@ def test_a_skinned_mesh_is_named_itself_as_blender_moves_it_to_its_skeleton(tmp_
     path = _boxes(root / "research" / "assets" / "m.gltf")
     doc = json.loads(path.read_text())
     doc["nodes"] += [{"name": "outfit", "children": [6, 7]}, {"name": "Hips"},
-                     {"name": "suit", "mesh": 0, "skin": 0}, {"name": "hat", "mesh": 1, "skin": 0, "children": [5]}]
+                     {"name": "suit", "mesh": 0, "skin": 0}, {"name": "hat", "mesh": 1, "skin": 0, "children": [8]},
+                     {"name": "brim"}]
     doc["skins"] = [{"joints": [5]}]
+    doc["scenes"][0]["nodes"] += [4, 5]
     path.write_text(json.dumps(doc))
 
     def errors(parts):
@@ -160,6 +162,31 @@ def test_a_skinned_mesh_is_named_itself_as_blender_moves_it_to_its_skeleton(tmp_
     assert "'outfit' (skinned meshes under it, which Blender moves to their skeleton: name each itself: hat, suit)" \
         in errors(["outfit"])
     assert "'hat' (a skinned mesh with nodes under it, which Blender splits from its node)" in errors(["hat"])
+
+
+def test_a_part_is_found_by_its_node_whatever_is_unnamed_and_bones_have_no_object(tmp_path):
+    root = _project(tmp_path, {"assets": MODEL, "marks": ["open"]}, m={"clips": {}})
+    path = _boxes(root / "research" / "assets" / "m.gltf")
+    doc = json.loads(path.read_text())
+    doc["nodes"] = [{"mesh": 1}, {"name": "skel", "children": [3]}, {"name": "sk", "mesh": 0, "skin": 0},
+                    {"name": "hand", "mesh": 1}, {"name": "spare", "mesh": 1}]  # an unnamed node first
+    doc["scenes"] = [{"nodes": [0, 1, 2]}]
+    doc["skins"] = [{"joints": [1, 3]}]
+    path.write_text(json.dumps(doc))
+
+    def errors(parts):
+        (root / "shots" / "demo.json").write_text(json.dumps({"assets": MODEL, "marks": ["open"], "effects": [
+            {"asset": "box", "xray": 1, "parts": parts, "from": "start", "to": "open"}]}))
+        try:
+            load_shot(root, "demo")
+        except ShotError as e:
+            return str(e)
+        return ""
+
+    assert errors(["sk"]) == ""  # the skinned mesh named itself, after a node with no name
+    assert "'hand' (meshes on bones, which Blender moves off their node: hand)" in errors(["hand"])
+    assert "'skel' (a bone, or the skeleton, of which Blender makes no object)" in errors(["skel"])
+    assert "'spare' (not in the model's scene, so Blender does not bring it in)" in errors(["spare"])
 
 
 def test_shots_check_and_the_agent_tool_say_what_each_effect_does(tmp_path, capsys, monkeypatch):
