@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .shot import BUILTIN_HDRIS, Shot, Timing, clip_at, first_clip, focus_at, placed_at, view
+from .shot import BUILTIN_HDRIS, Shot, Timing, clip_at, clips_of, first_clip, focus_at, placed_at, view
 
 
 class UnknownEngine(ValueError):
@@ -117,7 +117,7 @@ def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, di
         first = first_clip(shot.assets[aid])
         if first is not None:
             still[aid] = _play(first)
-        mine = sorted((m for m in shot.motion if m.asset == aid and m.clip), key=lambda m: when.times[m.start])
+        mine = clips_of(shot, when, aid)
         if mine:
             clips[aid] = {
                 "clips": [_play(c) if c.bvh is None else

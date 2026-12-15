@@ -93,8 +93,11 @@ def import_models(models, root, still=None, size=2.0):
             if o.parent is None:
                 o.parent = asset
         ANIMS[aid] = take_animations(objs, [a for a in bpy.data.actions if a not in actions])
-        if (still or {}).get(aid) and bpy.app.version[:2] >= MOTION_BLENDER:  # else the importer's own pose
-            pose_from(aid, still[aid], still[aid]["start"])
+        # the still pose is a nicety: with no one action Blender made for that animation (one that only morphs,
+        # say, or an older Blender), the model keeps the importer's own pose
+        mine = (still or {}).get(aid)
+        if mine and bpy.app.version[:2] >= MOTION_BLENDER and len(find_actions(aid, mine)) == 1:
+            pose_from(aid, mine, mine["start"])
         parts[aid] = meshes
     meshes = [m for ms in parts.values() for m in ms]
     lo, hi = bounds(meshes)
@@ -165,6 +168,14 @@ def pose_from(aid, clip, seconds):
 MOTION_BLENDER = (4, 4)  # its glTF importer makes one action per animation, named after it, with a slot per object
 
 
+def find_actions(aid, clip):
+    """Every action of the asset that could be the one the importer made for `clip` (see clip_action)."""
+    want = clip["name"] or f"Anim_{clip['play']}"
+    actions = ANIMS[aid]["actions"]
+    base = re.escape(re.sub(r"\.\d+$", "", want))
+    return [a for a in actions if a.name == want] or [a for a in actions if re.fullmatch(base + r"\.\d{3,}", a.name)]
+
+
 def clip_action(aid, clip):
     """The action the importer made for the glTF animation `clip` names: by its name (Blender calls an unnamed one
     Anim_N, N its place in the file). A name another model's action already took gets a number (Walk.001; a name
@@ -173,11 +184,7 @@ def clip_action(aid, clip):
     if bpy.app.version[:2] < MOTION_BLENDER:
         raise SystemExit(f"playing a model's animations needs Blender {'.'.join(map(str, MOTION_BLENDER))} or "
                          f"later; this is {bpy.app.version_string}")
-    want = clip["name"] or f"Anim_{clip['play']}"
-    actions = ANIMS[aid]["actions"]
-    exact = [a for a in actions if a.name == want]
-    base = re.escape(re.sub(r"\.\d+$", "", want))
-    found = exact or [a for a in actions if re.fullmatch(base + r"\.\d{3,}", a.name)]
+    want, actions, found = clip["name"] or f"Anim_{clip['play']}", ANIMS[aid]["actions"], find_actions(aid, clip)
     if len(found) != 1:
         raise SystemExit(f"{aid}: Blender made {'no' if not found else 'more than one'} action for the model's "
                          f"animation {want} ({', '.join(a.name for a in actions) or 'none'})")
@@ -362,9 +369,10 @@ def place_assets(job, parts, radius):
 def framed(center, radius, parts, poses):
     """The middle and radius the camera frames: the models' bounding sphere as the shot starts, or, when a pose of
     `poses` (the framing times over the whole shot, from bake_motion and place_assets) takes a vertex out of it, the
-    sphere around every place the models go, so nothing walks, moves or grows out of the frame."""
+    sphere around every place the models go, so nothing walks, moves or grows out of the frame; and the lowest any
+    model goes (None with no poses)."""
     if not poses:
-        return center, radius
+        return center, radius, None
     meshes = [m for ms in parts.values() for m in ms]
     seen = [points(meshes)]
     for pose in poses:
@@ -374,10 +382,11 @@ def framed(center, radius, parts, poses):
         seen.append(points(meshes))
     bpy.context.scene.frame_set(1)  # the keyed poses again
     every = numpy.concatenate(seen)
+    low = float(every[:, 2].min())  # the lowest any model goes, for the ground
     if numpy.linalg.norm(every - numpy.array(center), axis=1).max() <= radius * 1.001:
-        return center, radius
+        return center, radius, low
     middle = (every.min(axis=0) + every.max(axis=0)) / 2
-    return Vector(middle), float(numpy.linalg.norm(every - middle, axis=1).max())
+    return Vector(middle), float(numpy.linalg.norm(every - middle, axis=1).max()), low
 
 
 def points(meshes):
@@ -637,10 +646,10 @@ def main():
     placed = place_assets(job, parts, radius)
     poses = [{**a, **b} for a, b in zip(poses, placed)] if poses and placed else poses or placed
     # the camera, the lamps and the ground all hold every place the models go
-    view, reach = framed(center, radius, parts, poses)
+    view, reach, low = framed(center, radius, parts, poses)
     lamps(view, reach, job.get("lamps") or [])
-    if job.get("ground", True):
-        ground(floor, view, reach)
+    if job.get("ground", True):  # under the models wherever they go: a model that moves down is not buried
+        ground(floor if low is None else min(floor, low), view, reach)
     camera(view, reach, parts, job)
     device = use_engine(job)
     say(event="ready", ms=round((time.perf_counter() - t_start) * 1000), device=device,

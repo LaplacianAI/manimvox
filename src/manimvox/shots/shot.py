@@ -391,8 +391,9 @@ def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number,
         plays = [k for k in CLIPS if k in item]
         moves = [k for k in MOVES_OF_ASSET if k in item]
         if len(plays) + bool(moves) != 1:
+            both = " (to play a clip and move the model too, give each its own item)" if plays and moves else ""
             errors.append(f"{at} must do one thing: play (one of the model's animations), bvh (a motion-capture "
-                          "file), or turn, move and scale (the whole model)")
+                          f"file), or turn, move and scale (the whole model){both}")
             continue
         loose = [k for k in ("speed", "loop") if k in item and not plays] + \
             [k for k in ("bones", "face") if k in item and plays != ["bvh"]]
@@ -781,11 +782,18 @@ def focus_at(shot: Shot, when: Timing, t: float) -> tuple[str, str, float] | Non
     return (here, here, 0.0)
 
 
+def clips_of(shot: Shot, when: Timing, asset: str) -> list[Motion]:
+    """The asset's clips in the order they start: by time, and by mark order between marks at one time."""
+    order = {m: k for k, m in enumerate(["start", *shot.marks, "end"])}
+    return sorted((m for m in shot.motion if m.asset == asset and m.clip),
+                  key=lambda m: (when.times[m.start], order[m.start]))
+
+
 def clip_at(shot: Shot, when: Timing, asset: str, t: float) -> tuple[int, float] | None:
     """Which of the asset's clips poses it at `t`, as its place among them (in the order they start), and the
     clip's own time in seconds; None when no clip plays on it. Before its first clip it stands in that clip's first
     pose, after one ends it holds the pose that clip ended in, until the next."""
-    clips = sorted((m for m in shot.motion if m.asset == asset and m.clip), key=lambda m: when.times[m.start])
+    clips = clips_of(shot, when, asset)
     if not clips:
         return None
     k = max([n for n, m in enumerate(clips) if when.times[m.start] <= t], default=0)

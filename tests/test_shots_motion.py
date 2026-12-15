@@ -140,6 +140,15 @@ def test_two_animations_of_one_name_cannot_be_played(tmp_path):
         load_shot(root, "demo")
 
 
+def test_clips_at_one_time_go_in_the_order_of_their_marks(tmp_path):
+    shot = _shot(tmp_path, [{"asset": "thing", "play": "Walk", "from": "close", "to": "end"},
+                            {"asset": "thing", "play": "Wave", "from": "open", "to": "close"}])
+    when = timing(shot, {"open": 1.0, "close": 1.0}, 3.0)  # Wave lasts no time: Walk plays after it, from 1 s
+    assert clip_at(shot, when, "thing", 1.5) == (1, 0.5)
+    job = get_engine("blender").compile(shot, when, QUALITIES["draft"], [1.5], tmp_path / "proj")
+    assert [c["name"] for c in job.input["motion"]["thing"]["clips"]] == ["Wave", "Walk"]
+
+
 def test_clips_follow_each_other_but_never_overlap_on_one_model(tmp_path):
     two = [{"asset": "thing", "play": "Walk", "from": "start", "to": "open"},
            {"asset": "thing", "play": "Wave", "from": "open", "to": "end"}]
@@ -169,6 +178,7 @@ def test_any_model_turns_moves_and_scales_eased_between_marks(tmp_path):
     ({"asset": "thing", "turn": 9, "to": "later"}, "motion\\[0\\].to must be a mark \\(start, open, close, end\\)"),
     ({"asset": "thing", "play": "Walk", "turn": 9}, "must do one thing: play"),
     ({"asset": "thing"}, "must do one thing: play"),
+    ({"asset": "thing", "play": "Walk", "move": [1, 0, 0]}, "to play a clip and move the model too, give each its own"),
     ({"asset": "thing", "turn": 9, "speed": 2}, "speed is only for play or bvh"),
     ({"asset": "thing", "play": "Walk", "bones": {}}, "bones is only for bvh"),
     ({"asset": "thing", "move": [1, 2]}, "move must be \\[right, up, toward the camera\\]"),
@@ -491,3 +501,19 @@ def test_blender_takes_morph_animation_off_so_a_morphing_model_stands_still(tmp_
     d = render_shot(root, "demo", "draft", engine="blender", length=1.0)
     first, last = (Image.open(d.path / f"{n:05d}.png").convert("L") for n in (1, d.frames))
     assert ImageStat.Stat(ImageChops.difference(first, last)).mean[0] < 0.5  # no play: it does not grow
+
+
+@pytest.mark.blender
+def test_blender_renders_a_model_whose_animation_it_cannot_find(tmp_path):
+    from manimvox.shots.render import render_shot
+
+    from .test_shots import _blender
+
+    _blender()
+    root = _project(tmp_path, {"assets": MODEL, "world": {"ground": False}}, m={"clips": {}})
+    model = _animated_cube(root / "research" / "assets" / "m.gltf")
+    doc = json.loads(model.read_text())
+    doc["animations"][0]["channels"] = []  # an animation of nothing: Blender makes no action for it
+    model.write_text(json.dumps(doc))
+    d = render_shot(root, "demo", "draft", engine="blender", length=0.1)  # the still pose is skipped, not fatal
+    assert (d.path / "00001.png").is_file()
