@@ -115,8 +115,9 @@ Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issu
 
 - [x] **Phases 0 to 4b, merged:** the spike and the Blender bridge; the shot format, previews, drafts, finals and the cache; shots in episodes on the narration clock; assets (Poly Haven, Smithsonian 3D, BodyParts3D, your own files) and material, light and camera presets; render targets with upload consent and cost estimates: a Flamenco farm (4a) and Modal's cloud GPUs (4b).
 - [ ] **4c, more cloud targets, help wanted:** RunPod ([#99](https://github.com/LaplacianAI/manimvox/issues/99)) and Vast.ai ([#100](https://github.com/LaplacianAI/manimvox/issues/100)). Neither is built yet.
-- [ ] **5a, motion, in progress:** a shot's `motion` plays a model's own animation, puts a BVH motion capture on its skeleton, or turns, moves and scales any model.
-- [ ] **5b, MPFB humans, next:** characters made with MPFB.
+- [x] **5a, motion:** a shot's `motion` plays a model's own animation, puts a BVH motion capture on its skeleton, or turns, moves and scales any model.
+- [x] **5b, models made in Blender:** `assets add make:NAME` builds a model from a recipe: a Blender script, a `.blend` collection, or a human made with MPFB.
+- [ ] **Placing assets, in progress:** each asset says where it stands, which way it faces and how big it is, so models made apart stand side by side.
 - [ ] **Then:** effects (X-ray and cutaway, particles, smoke and fire, rigid-body physics), skills, docs and a gallery video of a realistic shot, and a second engine (Unreal) to prove the plug point.
 
 ## Next

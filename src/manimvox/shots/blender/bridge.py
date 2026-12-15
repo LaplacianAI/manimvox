@@ -13,7 +13,9 @@
 # General Public License for more details.
 """Render a job: {"root", "models", "hdri", "track", "engine", "size", "samples", "frames", "out", ...}.
 
-`models` maps an asset id to a glTF file relative to `root`; they are framed together. `track` holds, for every
+`models` maps an asset id to a glTF file relative to `root`; they are framed together. `places` maps an asset id
+to where it stands: {"size": metres along its longest side or null, "turn": degrees about the vertical, "at": [right,
+up, toward the camera] in metres for the middle of its underside, or null for where its file puts it}. `track` holds, for every
 frame of the shot (from 1), the camera's [azimuth in degrees, distance as a multiple of the distance that frames the
 models whole, elevation in degrees, slide to its right in model radii]. `materials` maps an asset id to the
 Principled BSDF inputs that replace its materials (or {"kind": "xray", ...}); `background` is what the camera sees
@@ -70,10 +72,11 @@ def clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def import_models(models, root, still=None, size=2.0):
-    """Import each glTF under an empty named after its asset id, all under one holder scaled so that together
-    their bounding sphere has radius `size`, resting on the ground: one scale whatever their units (mm, m, km), so
-    lights, shadows and clipping behave. Returns the middle, the radius, the floor and each asset's meshes."""
+def import_models(models, root, still=None, places=None, size=2.0):
+    """Import each glTF under an empty named after its asset id (which its motion moves), through a second empty
+    that stands it where `places` says, all under one holder scaled so that together their bounding sphere has radius
+    `size`, resting on the ground: one scale whatever their units (mm, m, km), so lights, shadows and clipping
+    behave. Returns the middle, the radius, the floor and each asset's meshes."""
     holder = bpy.data.objects.new("subject", None)
     bpy.context.scene.collection.objects.link(holder)
     parts = {}
@@ -89,9 +92,12 @@ def import_models(models, root, still=None, size=2.0):
         asset = bpy.data.objects.new(aid, None)
         bpy.context.scene.collection.objects.link(asset)
         asset.parent = holder
+        spot = bpy.data.objects.new(f"{aid} place", None)  # where the asset stands; its motion moves `asset`
+        bpy.context.scene.collection.objects.link(spot)
+        spot.parent = asset
         for o in objs:
             if o.parent is None:
-                o.parent = asset
+                o.parent = spot
         ANIMS[aid] = take_animations(objs, [a for a in bpy.data.actions if a not in actions])
         # the still pose is a nicety: with no one action Blender made for that animation (one that only morphs,
         # say, or an older Blender), the model keeps the importer's own pose
@@ -99,6 +105,7 @@ def import_models(models, root, still=None, size=2.0):
         if mine and bpy.app.version[:2] >= MOTION_BLENDER and len(find_actions(aid, mine)) == 1:
             pose_from(aid, mine, mine["start"])
         parts[aid] = meshes
+        place(spot, meshes, (places or {}).get(aid), rel)
     meshes = [m for ms in parts.values() for m in ms]
     lo, hi = bounds(meshes)
     radius = (hi - lo).length / 2
@@ -109,6 +116,28 @@ def import_models(models, root, still=None, size=2.0):
     holder.scale = (size / radius,) * 3
     lo, hi = bounds(meshes)
     return (lo + hi) / 2, (hi - lo).length / 2, lo.z, parts
+
+
+def place(spot, meshes, where, rel):
+    """Scale the model so its longest side is `size` metres and turn it about the vertical, then move it so the
+    middle of its underside is `at` (right is +X, up +Z, toward the camera -Y), or, with no `at`, where it was in
+    its file."""
+    if not where:
+        return
+    lo, hi = bounds(meshes)
+    if where.get("at"):
+        right, up, toward = where["at"]
+        goal = Vector((right, -toward, up))
+    else:
+        goal = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
+    if where.get("size"):
+        longest = max(hi - lo)
+        if longest <= 0:
+            raise SystemExit(f"{rel}: the model has no size")
+        spot.scale = (where["size"] / longest,) * 3
+    spot.rotation_euler = (0, 0, math.radians(where.get("turn") or 0))
+    lo, hi = bounds(meshes)
+    spot.location += goal - Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
 
 
 def rendered(o):
@@ -638,7 +667,7 @@ def main():
     clear_scene()
     # every track keyed here is already eased, or keyed on every frame: straight lines between keys
     bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"
-    center, radius, floor, parts = import_models(job["models"], job["root"], job.get("still"))
+    center, radius, floor, parts = import_models(job["models"], job["root"], job.get("still"), job.get("places"))
     world_hdri(hdri_file(job["hdri"], job["root"]), job.get("hdri_strength", 1.0), job.get("hdri_rotation", 0),
                job.get("background"))
     materials(parts, job.get("materials") or {})

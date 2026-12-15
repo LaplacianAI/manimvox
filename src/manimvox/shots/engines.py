@@ -238,6 +238,7 @@ class BlenderEngine(RenderEngine):
         racks = dof and any(m.kind == "rack_focus" for m in shot.moves)
         data = {
             "models": {aid: rel(p) for aid, p in sorted(shot.assets.items())},
+            "places": {aid: p.data() for aid, p in sorted(shot.places.items())},
             "hdri": shot.hdri if shot.hdri in BUILTIN_HDRIS else rel(shot.hdri),
             "hdri_strength": shot.strength, "hdri_rotation": shot.rotation, "ground": shot.ground,
             "lens": shot.lens, "dof": {"focus": shot.focus, "fstop": shot.fstop} if dof else None,

@@ -3,7 +3,8 @@
 A shot is `shots/<name>.json` in a project:
 
     {
-      "assets": {"heart": {"file": "research/assets/heart.glb", "material": "muscle"}},
+      "assets": {"heart": {"file": "research/assets/heart.glb", "material": "muscle"},
+                 "hand": {"file": "research/assets/hand.glb", "at": [0.4, 0, 0], "turn": -30, "size": 0.2}},
       "world": {"light": "clinical", "ground": true},
       "camera": {"lens": 50, "elevation": 18, "dof": {"focus": "heart", "fstop": 2.8},
                  "moves": [{"from": "open", "to": "close", "move": "orbit", "amount": 90}]},
@@ -16,7 +17,9 @@ Times are marks, never seconds: the episode places them on the narration (phase 
 their times from `Timing`, which spaces them evenly unless told otherwise. `start` and `end` are marks every shot
 has. The assets are framed together: the camera looks at the middle of all of them, from far enough away to see
 them whole, and each move changes that view between two marks. Each model stands where its own file places it, so
-parts exported from one scene line up; models made apart overlap at their origins (placing them is phase 3).
+parts exported from one scene line up, unless the asset places it: `size` scales it so its longest side is that many
+metres, `turn` turns it about the vertical, and `at` stands it with the middle of its underside at [right, up,
+toward the camera] in metres. Models made apart are placed side by side this way.
 
 `motion` moves any asset between two marks (phase 5a): `play` runs one of its model's own animations (a gear, a
 beating heart, a walking figure), `bvh` puts a motion-capture file on its skeleton, and `turn`, `move` and `scale`
@@ -46,7 +49,7 @@ MAX_LENGTH = 600.0  # seconds: a longer shot is a typo, not a shot (18,000 frame
 
 KEYS = {
     "shot": {"assets", "world", "camera", "marks", "motion"},
-    "asset": {"file", "material", "color"},
+    "asset": {"file", "material", "color", "at", "turn", "size"},
     "world": {"light", "hdri", "strength", "rotation", "ground"},
     "camera": {"lens", "elevation", "dof", "moves"},
     "dof": {"focus", "fstop"},
@@ -55,6 +58,25 @@ KEYS = {
 }
 CLIPS = ("play", "bvh")  # what a motion plays on the model; one at a time on each asset
 MOVES_OF_ASSET = ("turn", "move", "scale")  # what moves the whole model; any number at once, added together
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where an asset stands, set once for the whole shot: `size` metres along its longest side (None keeps its
+    file's), `turn` degrees about the vertical, and `at` [right, up, toward the camera] metres for the middle of its
+    underside (None keeps that point where its file puts it)."""
+    at: tuple[float, float, float] | None = None
+    turn: float = 0.0
+    size: float | None = None
+
+    def data(self) -> dict:
+        return {"at": list(self.at) if self.at else None, "turn": self.turn, "size": self.size}
+
+    def text(self, asset: str) -> str:
+        """The place in a few words, such as "gear at [1.5, 0, 0] turn 30 size 0.4"."""
+        words = [f"at [{', '.join(f'{v:g}' for v in self.at)}]" if self.at else "",
+                 f"turn {self.turn:g}" if self.turn else "", f"size {self.size:g}" if self.size else ""]
+        return " ".join([asset, *(w for w in words if w)] if any(words) else [asset, "as its file places it"])
 
 
 class ShotError(ValueError):
@@ -130,6 +152,7 @@ class Shot:
     light: dict | None = None  # the light preset's background and lamps, or None for the HDRI alone
     light_name: str | None = None
     motion: tuple[Motion, ...] = ()
+    places: dict[str, Place] = field(default_factory=dict)  # asset id -> where it stands, for an asset that says
 
     def files(self) -> list[Path]:
         """Every file the shot reads: what its picture depends on, besides the shot itself."""
@@ -150,7 +173,9 @@ class Shot:
                 "focus": self.focus, "fstop": self.fstop, "marks": list(self.marks),
                 "moves": [[m.start, m.end, m.kind, m.amount, m.focus] for m in self.moves],
                 "materials": dict(sorted(self.materials.items())), "light": self.light,
-                "motion": [_motion_data(m, rel) for m in self.motion]}
+                "motion": [_motion_data(m, rel) for m in self.motion],
+                # only when some asset is placed: a shot that places none keeps the cache key it had before places
+                **({"places": {k: v.data() for k, v in sorted(self.places.items())}} if self.places else {})}
 
 
 def _motion_data(m: Motion, rel) -> list:
@@ -221,6 +246,7 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     assets: dict[str, Path] = {}
     parts: list[Path] = []
     materials: dict[str, dict] = {}
+    places: dict[str, Place] = {}
 
     def hdri_of(value: object, at: str) -> str:
         return hdri_in(root, value, at, errors)
@@ -253,6 +279,9 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
             if path is not None:
                 assets[aid] = path
                 parts += gltf_parts(path, root, f"assets.{aid}.file", errors)
+            place = _place(spec, f"assets.{aid}", number, errors)
+            if place is not None:
+                places[aid] = place
             preset, color = spec.get("material"), spec.get("color")
             if preset is not None and (not isinstance(preset, str) or preset not in all_materials):
                 if not named_fault("materials", preset):
@@ -360,8 +389,24 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     return Shot(name=name, assets=assets, hdri=hdri_value, strength=strength, rotation=rotation, ground=ground,
                 lens=lens, elevation=elevation, focus=focus, fstop=fstop, moves=tuple(moves), marks=tuple(marks),
                 parts=tuple(dict.fromkeys(parts)), materials=materials, light_name=light, motion=tuple(motion),
+                places=places,
                 light={"background": preset["background"], "lamps": [dict(x) for x in preset["lamps"]]} if light
                 else None)
+
+
+def _place(spec: dict, at: str, number, errors: list[str]) -> Place | None:
+    """The asset's place, None when it gives none of at, turn and size."""
+    if not any(k in spec for k in ("at", "turn", "size")):
+        return None
+    where = spec.get("at")
+    if where is not None and not (isinstance(where, list) and len(where) == 3):
+        errors.append(f"{at}.at must be [right, up, toward the camera] in metres, such as [1.5, 0, 0], got {where!r}")
+        where = None
+    elif where is not None:
+        where = tuple(number(v, f"{at}.at[{k}]", -10000, 10000, 0.0) for k, v in enumerate(where))
+    size = spec.get("size")
+    size = None if size is None else number(size, f"{at}.size", 0.0001, 100000, 1.0)
+    return Place(where, number(spec.get("turn"), f"{at}.turn", -360, 360, 0.0), size)
 
 
 def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number, inside, obj,

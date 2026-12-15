@@ -900,6 +900,7 @@ class ShotCheckResult:
     moves: list[str]  # each camera move as "kind from->to amount"
     warnings: list[str]  # files with no source or licence on record
     motion: list[str] = field(default_factory=list)  # what moves each asset, as "asset play Walk from->to"
+    places: list[str] = field(default_factory=list)  # where each placed asset stands, as "gear at [1.5, 0, 0] size 0.4"
 
 
 @_tool
@@ -920,7 +921,8 @@ def check_shot(project: str, name: str) -> ShotCheckResult:
     shot, warnings = check(root, name)
     return ShotCheckResult(shot.name, {k: v.relative_to(root).as_posix() for k, v in shot.assets.items()},
                            list(shot.marks), [f"{m.kind} {m.start}->{m.end} {m.amount:g}" for m in shot.moves],
-                           warnings, [m.text() for m in shot.motion])
+                           warnings, [m.text() for m in shot.motion],
+                           [p.text(aid) for aid, p in sorted(shot.places.items())])
 
 
 @dataclass
