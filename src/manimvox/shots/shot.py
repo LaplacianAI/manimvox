@@ -7,6 +7,8 @@ A shot is `shots/<name>.json` in a project:
       "world": {"light": "clinical", "ground": true},
       "camera": {"lens": 50, "elevation": 18, "dof": {"focus": "heart", "fstop": 2.8},
                  "moves": [{"from": "open", "to": "close", "move": "orbit", "amount": 90}]},
+      "motion": [{"asset": "heart", "play": "Beat", "from": "start", "to": "end", "loop": true},
+                 {"asset": "heart", "turn": 180, "from": "open", "to": "close"}],
       "marks": ["open", "close"]
     }
 
@@ -14,9 +16,14 @@ Times are marks, never seconds: the episode places them on the narration (phase 
 their times from `Timing`, which spaces them evenly unless told otherwise. `start` and `end` are marks every shot
 has. The assets are framed together: the camera looks at the middle of all of them, from far enough away to see
 them whole, and each move changes that view between two marks. Each model stands where its own file places it, so
-parts exported from one scene line up; models made apart overlap at their origins (placing them is phase 3)."""
+parts exported from one scene line up; models made apart overlap at their origins (placing them is phase 3).
+
+`motion` moves any asset between two marks (phase 5a): `play` runs one of its model's own animations (a gear, a
+beating heart, a walking figure), `bvh` puts a motion-capture file on its skeleton, and `turn`, `move` and `scale`
+move the whole model, animated or not. An asset with animations that no `play` runs stands still."""
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -30,6 +37,7 @@ VERSION = 1
 FOLDER = "shots"  # in the project: shots/<name>.json
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MODEL_TYPES = (".glb", ".gltf")
+MOTION_TYPES = (".bvh",)
 HDRI_TYPES = (".exr", ".hdr")
 BUILTIN_HDRIS = ("studio", "city", "courtyard", "forest", "interior", "night", "sunrise", "sunset")  # Blender's
 EDGES = ("start", "end")  # marks every shot has: its first and its last moment
@@ -37,13 +45,16 @@ SPACING = 2.0  # seconds between marks when nothing places them (phase 2 takes t
 MAX_LENGTH = 600.0  # seconds: a longer shot is a typo, not a shot (18,000 frames at 30 fps)
 
 KEYS = {
-    "shot": {"assets", "world", "camera", "marks"},
+    "shot": {"assets", "world", "camera", "marks", "motion"},
     "asset": {"file", "material", "color"},
     "world": {"light", "hdri", "strength", "rotation", "ground"},
     "camera": {"lens", "elevation", "dof", "moves"},
     "dof": {"focus", "fstop"},
     "move": {"from", "to", "move", "amount", "focus"},
+    "motion": {"asset", "from", "to", "play", "speed", "loop", "bvh", "bones", "face", "turn", "move", "scale"},
 }
+CLIPS = ("play", "bvh")  # what a motion plays on the model; one at a time on each asset
+MOVES_OF_ASSET = ("turn", "move", "scale")  # what moves the whole model; any number at once, added together
 
 
 class ShotError(ValueError):
@@ -57,6 +68,47 @@ class Move:
     kind: str  # a key of MOVES
     amount: float
     focus: str | None = None  # rack_focus: the asset the focus moves to
+
+
+@dataclass(frozen=True)
+class Clip:
+    """What one motion plays: an animation of the model (`index` in its glTF, `name` as the file gives it, None if
+    it has none) or a BVH file put on its skeleton (`bones` pairs each BVH joint with a bone of the model). `start`
+    and `length` are seconds of the clip's own time."""
+    start: float
+    length: float
+    index: int | None = None
+    name: str | None = None
+    bvh: Path | None = None
+    bones: tuple[tuple[str, str], ...] = ()
+    face: float = 0.0  # degrees the BVH figure turns about the vertical, to face as the model does
+    frame_time: float = 0.0  # seconds between a BVH file's frames
+    unpaired: tuple[str, ...] = ()  # BVH joints paired by name with no bone of the model, so left still
+
+
+@dataclass(frozen=True)
+class Motion:
+    asset: str
+    start: str  # the mark it starts at
+    end: str  # the mark it ends at
+    clip: Clip | None = None  # a clip played from `start`; None for a move of the whole model
+    speed: float = 1.0
+    loop: bool = False  # the clip starts over until `end`; else it plays once and holds its last pose
+    turn: float = 0.0  # degrees about the vertical, through the model's middle
+    move: tuple[float, float, float] = (0.0, 0.0, 0.0)  # right, up, toward the camera, in subject radii
+    scale: float = 1.0
+
+    def text(self) -> str:
+        """The motion in a few words, such as "heart play Beat open->close" or "lid turn 30 move [0, 0.5, 0]"."""
+        if self.clip is None:
+            what = " ".join(w for w in (f"turn {self.turn:g}" if self.turn else "",
+                                        f"move [{', '.join(f'{v:g}' for v in self.move)}]" if any(self.move) else "",
+                                        f"scale {self.scale:g}" if self.scale != 1 else "") if w) or "still"
+        elif self.clip.bvh is not None:
+            what = f"bvh {self.clip.bvh.name}"
+        else:
+            what = f"play {self.clip.name or f'#{self.clip.index}'}"
+        return f"{self.asset} {what} {self.start}->{self.end}"
 
 
 @dataclass(frozen=True)
@@ -77,11 +129,13 @@ class Shot:
     materials: dict[str, dict] = field(default_factory=dict)  # asset id -> its material's settings (presets)
     light: dict | None = None  # the light preset's background and lamps, or None for the HDRI alone
     light_name: str | None = None
+    motion: tuple[Motion, ...] = ()
 
     def files(self) -> list[Path]:
         """Every file the shot reads: what its picture depends on, besides the shot itself."""
         hdri = [Path(self.hdri)] if self.hdri not in BUILTIN_HDRIS else []
-        return [*self.assets.values(), *hdri]
+        bvh = [m.clip.bvh for m in self.motion if m.clip and m.clip.bvh]
+        return [*self.assets.values(), *hdri, *dict.fromkeys(bvh)]
 
     def depends(self) -> list[Path]:
         """Every file the picture depends on: the shot's own files and the ones its models read."""
@@ -95,7 +149,15 @@ class Shot:
                 "rotation": self.rotation, "ground": self.ground, "lens": self.lens, "elevation": self.elevation,
                 "focus": self.focus, "fstop": self.fstop, "marks": list(self.marks),
                 "moves": [[m.start, m.end, m.kind, m.amount, m.focus] for m in self.moves],
-                "materials": dict(sorted(self.materials.items())), "light": self.light}
+                "materials": dict(sorted(self.materials.items())), "light": self.light,
+                "motion": [_motion_data(m, rel) for m in self.motion]}
+
+
+def _motion_data(m: Motion, rel) -> list:
+    c = m.clip
+    clip = None if c is None else [c.index, c.name, c.start, c.length, rel(c.bvh) if c.bvh else None,
+                                   [list(b) for b in c.bones], c.face, c.frame_time]
+    return [m.asset, m.start, m.end, clip, m.speed, m.loop, m.turn, list(m.move), m.scale]
 
 
 def shot_path(root: Path, name: str) -> Path:
@@ -290,15 +352,270 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
             errors.append(f"{at}: only rack_focus takes focus")
         _, default, (lo, hi) = MOVES[kind]
         moves.append(Move(ends[0], ends[1], kind, number(mv.get("amount"), f"{at}.amount", lo, hi, default)))
+    motion = _motions(top.get("motion", []), assets, known, root, number, inside, obj, errors)
     strength = number(world.get("strength"), "world.strength", 0, 100, preset["strength"])
     rotation = number(world.get("rotation"), "world.rotation", -360, 360, 0.0)
     if errors:
         raise ShotError(f"{where}:\n  " + "\n  ".join(errors))
     return Shot(name=name, assets=assets, hdri=hdri_value, strength=strength, rotation=rotation, ground=ground,
                 lens=lens, elevation=elevation, focus=focus, fstop=fstop, moves=tuple(moves), marks=tuple(marks),
-                parts=tuple(dict.fromkeys(parts)), materials=materials, light_name=light,
+                parts=tuple(dict.fromkeys(parts)), materials=materials, light_name=light, motion=tuple(motion),
                 light={"background": preset["background"], "lamps": [dict(x) for x in preset["lamps"]]} if light
                 else None)
+
+
+def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number, inside, obj,
+             errors: list[str]) -> list[Motion]:
+    """The shot's `motion` list, checked against its assets, marks and each model's own animations."""
+    if not isinstance(raw, list):
+        errors.append(f"motion must be a list, got {raw!r}")
+        return []
+    out: list[Motion] = []
+    for i, item in enumerate(raw):
+        at = f"motion[{i}]"
+        item = obj(item, "motion", at)
+        if item is None:
+            continue
+        aid = item.get("asset")
+        if not isinstance(aid, str) or aid not in assets:
+            errors.append(f"{at}.asset must name an asset ({', '.join(assets) or 'none yet'}), got {aid!r}")
+            continue
+        ends = [item.get(k) for k in ("from", "to")]
+        bad = [f"{at}.{k} must be a mark ({', '.join(known)}), got {m!r}" for k, m in zip(("from", "to"), ends)
+               if m not in known]
+        errors += bad
+        if bad:
+            continue
+        if known.index(ends[1]) <= known.index(ends[0]):
+            errors.append(f"{at}: 'to' ({ends[1]}) must come after 'from' ({ends[0]}) in the marks")
+            continue
+        plays = [k for k in CLIPS if k in item]
+        moves = [k for k in MOVES_OF_ASSET if k in item]
+        if len(plays) + bool(moves) != 1:
+            both = " (to play a clip and move the model too, give each its own item)" if plays and moves else ""
+            errors.append(f"{at} must do one thing: play (one of the model's animations), bvh (a motion-capture "
+                          f"file), or turn, move and scale (the whole model){both}")
+            continue
+        loose = [k for k in ("speed", "loop") if k in item and not plays] + \
+            [k for k in ("bones", "face") if k in item and plays != ["bvh"]]
+        if loose:
+            errors.append(f"{at}: {', '.join(loose)} {'is' if len(loose) == 1 else 'are'} only for "
+                          f"{'bvh' if set(loose) <= {'bones', 'face'} else 'play or bvh'}")
+            continue
+        model = assets[aid]
+        if plays == ["play"]:
+            clip = _gltf_clip(model, item["play"], f"{at}.play", errors)
+        elif plays == ["bvh"]:
+            clip = _bvh_clip(model, item, at, root, number, inside, errors)
+        else:
+            raw_move = item.get("move", [0, 0, 0])
+            if not (isinstance(raw_move, list) and len(raw_move) == 3):
+                errors.append(f"{at}.move must be [right, up, toward the camera] in subject radii, such as "
+                              f"[0.5, 0, 0], got {raw_move!r}")
+                raw_move = [0, 0, 0]
+            move = tuple(number(v, f"{at}.move[{k}]", -20, 20, 0.0) for k, v in enumerate(raw_move))
+            out.append(Motion(aid, ends[0], ends[1], turn=number(item.get("turn"), f"{at}.turn", -3600, 3600, 0.0),
+                              move=move, scale=number(item.get("scale"), f"{at}.scale", 0.01, 100, 1.0)))
+            continue
+        loop = item.get("loop", False)
+        if not isinstance(loop, bool):
+            errors.append(f"{at}.loop must be true or false, got {loop!r}")
+        if clip is not None:
+            out.append(Motion(aid, ends[0], ends[1], clip, number(item.get("speed"), f"{at}.speed", 0.05, 20, 1.0),
+                              loop is True))
+    # one clip at a time on a model: two that overlap would fight over its pose
+    order = {m: k for k, m in enumerate(known)}
+    clips = [m for m in out if m.clip]
+    for k, a in enumerate(clips):
+        for b in clips[k + 1:]:
+            if a.asset == b.asset and order[a.start] < order[b.end] and order[b.start] < order[a.end]:
+                errors.append(f"motion: two clips play on {a.asset} at once ({a.start} to {a.end} and {b.start} to "
+                              f"{b.end}); one ends at or before the mark where the next starts")
+    return out
+
+
+def gltf_json(path: Path) -> dict:
+    """A glTF's JSON: the whole .gltf file, or the first chunk of a .glb (read alone, not the model's data).
+    Raises ValueError for neither. Read once while the file is unchanged, as a check or a compile asks often: the
+    result is shared, so read it, never change it."""
+    st = Path(path).stat()
+    return _gltf_json(str(path), st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+@functools.lru_cache(maxsize=16)
+def _gltf_json(path: str, _mtime: int, _size: int, _inode: int) -> dict:
+    with open(path, "rb") as f:
+        head = f.read(20)
+        if head[:4] == b"glTF":
+            length, kind = int.from_bytes(head[12:16], "little"), head[16:20]
+            if kind != b"JSON":
+                raise ValueError("its first chunk is not JSON")
+            data = f.read(length)
+        else:
+            data = head + f.read()
+    out = json.loads(data.decode("utf-8-sig"))  # a byte-order mark, as some editors write, is not an error
+    if not isinstance(out, dict):
+        raise ValueError("not a glTF object")  # noqa: TRY004 - callers catch ValueError for every bad file
+    return out
+
+
+def first_clip(model: Path) -> Clip | None:
+    """The first animation of a model that Blender can find (see _gltf_clip), whose first pose the model stands in
+    unless the shot plays one; None for a model with none, or one not readable (which the shot's check has said)."""
+    try:
+        names = _clip_names(gltf_json(model))
+    except (OSError, ValueError):
+        return None
+    return next((c for c in (_gltf_clip(model, n, "", []) for n in names) if c is not None), None)
+
+
+def _numberless(name: str) -> str:
+    return re.sub(r"\.\d+$", "", name)
+
+
+def _clip_names(doc: dict) -> list[str]:
+    """Each animation as manimvox names it: its own name, or #N (from 0) when the file gives none."""
+    animations = doc.get("animations")
+    return [a.get("name") if isinstance(a, dict) and isinstance(a.get("name"), str) and a.get("name") else f"#{k}"
+            for k, a in enumerate(animations if isinstance(animations, list) else [])]
+
+
+def _gltf_clip(model: Path, want: object, at: str, errors: list[str]) -> Clip | None:
+    """The animation `want` names (its name, #N, or true for a model's only one), with its span in seconds: the
+    sampler inputs' min and max, which glTF requires."""
+    try:
+        doc = gltf_json(model)
+    except (OSError, ValueError) as e:
+        errors.append(f"{at}: {model.name} is not a readable glTF: {e}")
+        return None
+    names = _clip_names(doc)
+    if not names:
+        errors.append(f"{at}: {model.name} has no animations to play; turn, move or scale move a model that has none")
+        return None
+    if want is True and len(names) == 1:
+        k = 0
+    elif isinstance(want, str) and want in names:
+        k = names.index(want)
+    else:
+        many = " (it has more than one, so name it)" if want is True else ""
+        errors.append(f"{at} must be one of {model.name}'s animations: {', '.join(names)}{many}; got {want!r}")
+        return None
+    # Blender finds the animation by its name, numbering a taken one (Walk.001, and Run.1 as Run.001), so two
+    # names alike but for such a number cannot be told apart there
+    alike = [n for n in names if _numberless(n) == _numberless(names[k])]
+    if len(alike) > 1:
+        errors.append(f"{at}: {model.name} has animations {', '.join(alike)}, which Blender cannot tell apart; give "
+                      "each a name of its own (not one ending in .NUMBER) in the model")
+        return None
+    anim, accessors = doc["animations"][k], doc.get("accessors") or []
+    try:
+        inputs = [accessors[s["input"]] for s in anim["samplers"]]
+        lo, hi = min(float(a["min"][0]) for a in inputs), max(float(a["max"][0]) for a in inputs)
+    except (KeyError, IndexError, TypeError, ValueError):
+        errors.append(f"{at}: {model.name}'s animation {names[k]} gives no times (sampler inputs need min and max)")
+        return None
+    named = isinstance(anim, dict) and isinstance(anim.get("name"), str) and bool(anim["name"])
+    return Clip(start=lo, length=max(0.0, hi - lo), index=k, name=names[k] if named else None)
+
+
+def _bone_key(name: str) -> str:
+    """A bone's name compared loosely: no prefix such as mixamorig:, no case, nothing but letters and digits."""
+    return re.sub(r"[^a-z0-9]", "", name.rsplit(":", 1)[-1].lower())
+
+
+def bvh_header(path: Path) -> tuple[list[str], int, float]:
+    """A BVH file's joints (the root first), its frame count and its seconds per frame. Raises ValueError."""
+    joints, frames, step = [], None, None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            words = line.split()
+            if words[:1] in (["ROOT"], ["JOINT"]) and len(words) >= 2:
+                joints.append(" ".join(words[1:]))
+            elif words[:1] == ["Frames:"] and len(words) == 2:
+                frames = int(words[1])
+            elif words[:2] == ["Frame", "Time:"] and len(words) == 3:
+                step = float(words[2])
+                break
+    if not joints or frames is None or step is None or frames < 1 or not 0 < step < 10:
+        raise ValueError("no HIERARCHY with joints, or no MOTION with Frames and Frame Time")
+    return joints, frames, step
+
+
+def _bvh_clip(model: Path, item: dict, at: str, root: Path, number, inside, errors: list[str]) -> Clip | None:
+    """A BVH file on the model's skeleton: each BVH joint paired with a bone of the model, by `bones` or by name."""
+    path = inside(item.get("bvh"), f"{at}.bvh", MOTION_TYPES)
+    face = number(item.get("face"), f"{at}.face", -360, 360, 0.0)
+    if path is None:
+        return None
+    try:
+        joints, frames, step = bvh_header(path)
+    except (OSError, ValueError) as e:
+        errors.append(f"{at}.bvh: {path.name} is not a readable BVH file: {e}")
+        return None
+    try:
+        doc = gltf_json(model)
+        nodes = doc.get("nodes") or []
+        names = [nodes[j].get("name") or f"node{j}"
+                 for j in dict.fromkeys(j for s in doc.get("skins") or [] for j in s.get("joints") or [])]
+        bones = list(dict.fromkeys(names))
+        skins = [{nodes[j].get("name") or f"node{j}" for j in s.get("joints") or []} for s in doc.get("skins") or []]
+    except (OSError, ValueError, IndexError, TypeError, AttributeError) as e:
+        errors.append(f"{at}: {model.name} is not a readable glTF: {e}")
+        return None
+    if not bones:
+        errors.append(f"{at}: {model.name} has no skeleton (a glTF skin) to put the motion on")
+        return None
+    # Blender renames a bone whose name another bone has (Bone.001) or that is over 63 bytes, so no pair can name it
+    renamed = {n for n in names if names.count(n) > 1 or len(n.encode()) > 63}
+    given = item.get("bones")
+    if given is None:
+        keyed: dict[str, list[str]] = {}
+        for b in bones:
+            if b not in renamed:
+                keyed.setdefault(_bone_key(b), []).append(b)
+        mine = {k: bs[0] for k, bs in keyed.items() if len(bs) == 1}  # two bones of one loose name: neither, unsure
+        pairs = [(j, mine[_bone_key(j)]) for j in joints if _bone_key(j) in mine]
+        taken = [b for _, b in pairs]
+        pairs = [(j, b) for j, b in pairs if taken.count(b) == 1]  # two joints of one loose name: neither either
+        # the motion goes on one skeleton: the skin with the most bones paired (a body, not a prop's rig)
+        best = max(skins, key=lambda sk: sum(b in sk for _, b in pairs))
+        pairs = [(j, b) for j, b in pairs if b in best]
+        unpaired = tuple(j for j in joints if j not in dict(pairs))
+        if not pairs:
+            errors.append(f"{at}: no joint of {path.name} has the name of a bone of {model.name}; pair them in "
+                          f"bones, such as {{\"{joints[0]}\": \"{bones[0]}\"}} (its joints: "
+                          f"{', '.join(joints[:6])}...; the model's bones: {', '.join(bones[:6])}...)")
+            return None
+    elif not isinstance(given, dict) or not given:
+        errors.append(f"{at}.bones must pair BVH joints with the model's bones, such as "
+                      f"{{\"{joints[0]}\": \"{bones[0]}\"}}, got {given!r}")
+        return None
+    else:
+        pairs = []
+        for j, b in given.items():
+            if j not in joints:
+                errors.append(f"{at}.bones: {j!r} is not a joint of {path.name} ({', '.join(joints)})")
+            elif not isinstance(b, str) or b not in bones:
+                errors.append(f"{at}.bones.{j} must be a bone of {model.name} ({', '.join(bones)}), got {b!r}")
+            elif b in renamed:
+                errors.append(f"{at}.bones.{j}: Blender renames the bone {b} of {model.name} ("
+                              f"{'another bone has its name' if names.count(b) > 1 else 'its name is over 63 bytes'}),"
+                              " so it cannot be paired; give it a name of its own in the model")
+            else:
+                pairs.append((j, b))
+        taken = [b for _, b in pairs]
+        twice = sorted({b for b in taken if taken.count(b) > 1})
+        if twice:
+            errors.append(f"{at}.bones: {', '.join(twice)} {'is' if len(twice) == 1 else 'are'} given two joints")
+        if pairs and not any(all(b in sk for _, b in pairs) for sk in skins):
+            errors.append(f"{at}.bones: the bones are of more than one skeleton (glTF skin) of {model.name}; pair "
+                          "bones of one")
+            return None
+        if len(pairs) != len(given) or twice:
+            return None
+        unpaired = ()  # the shot chose its pairs
+    return Clip(start=0.0, length=(frames - 1) * step, bvh=path, bones=tuple(pairs), face=face, frame_time=step,
+                unpaired=unpaired)
 
 
 def _is_number(text: str) -> bool:
@@ -480,3 +797,48 @@ def focus_at(shot: Shot, when: Timing, t: float) -> tuple[str, str, float] | Non
         else:
             break
     return (here, here, 0.0)
+
+
+def clips_of(shot: Shot, when: Timing, asset: str) -> list[Motion]:
+    """The asset's clips in the order they start: by time, and by mark order between marks at one time."""
+    order = {m: k for k, m in enumerate(["start", *shot.marks, "end"])}
+    return sorted((m for m in shot.motion if m.asset == asset and m.clip),
+                  key=lambda m: (when.times[m.start], order[m.start]))
+
+
+def clip_at(shot: Shot, when: Timing, asset: str, t: float) -> tuple[int, float] | None:
+    """Which of the asset's clips poses it at `t`, as its place among them (in the order they start), and the
+    clip's own time in seconds; None when no clip plays on it. Before its first clip it stands in that clip's first
+    pose, after one ends it holds the pose that clip ended in, until the next."""
+    clips = clips_of(shot, when, asset)
+    if not clips:
+        return None
+    k = max([n for n, m in enumerate(clips) if when.times[m.start] <= t], default=0)
+    m = clips[k]
+    a, b = when.times[m.start], when.times[m.end]
+    played = (min(max(t, a), b) - a) * m.speed
+    length = m.clip.length
+    if length <= 0:
+        local = 0.0
+    elif m.loop:
+        local = played % length
+        if t >= b and played > 0 and local < 1e-6:  # it ends on a whole loop: it holds the last pose, not the first
+            local = length
+    else:
+        local = min(played, length)
+    return k, round(m.clip.start + local, 6)
+
+
+def placed_at(shot: Shot, when: Timing, asset: str, t: float) -> list[float]:
+    """How the whole asset has moved at `t`: [turn in degrees, right, up, toward the camera (in subject radii),
+    scale]. Every turn, move and scale adds its change, eased, between its two marks; scales multiply."""
+    turn, x, y, z, scale = 0.0, 0.0, 0.0, 0.0, 1.0
+    for m in shot.motion:
+        if m.asset != asset or m.clip:
+            continue
+        a, b = when.times[m.start], when.times[m.end]
+        k = (1.0 if t >= a else 0.0) if b <= a else ease((t - a) / (b - a))  # two marks at one time: a cut
+        turn += m.turn * k
+        x, y, z = x + m.move[0] * k, y + m.move[1] * k, z + m.move[2] * k
+        scale *= m.scale ** k  # at an even rate: each step grows it by the same factor
+    return [round(v, 6) for v in (turn, x, y, z, scale)]

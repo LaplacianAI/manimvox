@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .shot import BUILTIN_HDRIS, Shot, Timing, focus_at, view
+from .shot import BUILTIN_HDRIS, Shot, Timing, clip_at, clips_of, first_clip, focus_at, placed_at, view
 
 
 class UnknownEngine(ValueError):
@@ -100,6 +100,36 @@ def _track(shot: Shot, when: Timing, times: list[float]) -> list[list[float]]:
     return [[v.azimuth, v.distance, v.elevation, v.slide] for v in (view(shot, when, t) for t in times)]
 
 
+def _play(c) -> dict:
+    return {"play": c.index, "name": c.name, "start": c.start, "end": c.start + c.length}
+
+
+PLAY_BLENDER = (4, 4)  # its glTF importer makes one action per animation (the bridge's MOTION_BLENDER)
+FRAMING = 24  # times over a shot with motion where the camera checks that every model is in the frame
+
+
+def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, dict, dict]:
+    """What moves each asset on every frame: its clips and, per frame, [which clip, the clip's time in seconds];
+    for an asset that turns, moves or scales, [turn, right, up, toward, scale] per frame (see shot.placed_at); and
+    for a model with animations, its first one, whose first pose it stands in when no clip plays."""
+    clips, placed, still = {}, {}, {}
+    for aid in sorted(shot.assets):
+        first = first_clip(shot.assets[aid])
+        if first is not None:
+            still[aid] = _play(first)
+        mine = clips_of(shot, when, aid)
+        if mine:
+            clips[aid] = {
+                "clips": [_play(c) if c.bvh is None else
+                          {"bvh": rel(c.bvh), "bones": [list(b) for b in c.bones], "face": c.face,
+                           "frame_time": c.frame_time} for c in (m.clip for m in mine)],
+                "track": [list(clip_at(shot, when, aid, t)) for t in times],
+            }
+        if any(m.asset == aid and not m.clip for m in shot.motion):
+            placed[aid] = [placed_at(shot, when, aid, t) for t in times]
+    return clips, placed, still
+
+
 class FakeEngine(RenderEngine):
     """Flat colours: the background from the shot, a bar that moves with the camera. For tests and for trying the
     pipeline without Blender; it never says anything true about the picture."""
@@ -176,6 +206,22 @@ class BlenderEngine(RenderEngine):
     def _app(self) -> Path:
         return self._lookup()[0]
 
+    def check(self, shot) -> list[str]:
+        played = [m.text() for m in shot.motion if m.clip and m.clip.bvh is None]
+        if not played:
+            return []
+        from .blender_app import BlenderError
+
+        try:
+            version = self._lookup()[1]
+        except BlenderError:  # not on this machine: the target says what it needs, and the bridge checks again
+            return []
+        if tuple(int(v) for v in version.split(".")[:2]) >= PLAY_BLENDER:
+            return []
+        need = ".".join(map(str, PLAY_BLENDER))
+        return [f"motion {t}: playing a model's own animations needs Blender {need} or later (this is {version})"
+                for t in played]
+
     def fingerprint(self) -> str:
         from .blender_app import BRIDGE
 
@@ -184,6 +230,10 @@ class BlenderEngine(RenderEngine):
     def compile(self, shot, when, quality, times, root) -> Job:
         rel = lambda p: Path(p).relative_to(root).as_posix()
         settings = BLENDER[quality.name]
+        # a shot with motion is framed around every place its models go: FRAMING times over the whole shot follow
+        # the frames' own in each track, whatever frames this job draws, so a preview frames as the render does
+        framing = [when.length * k / (FRAMING - 1) for k in range(FRAMING)] if shot.motion else []
+        motion, placed, still = _motion(shot, when, list(times) + framing, rel)
         dof = shot.focus is not None and quality.name == "final"
         racks = dof and any(m.kind == "rack_focus" for m in shot.moves)
         data = {
@@ -195,6 +245,7 @@ class BlenderEngine(RenderEngine):
             # where the focus is on each frame, [from asset, to asset, 0..1], when a rack_focus moves it
             "focus_track": [list(focus_at(shot, when, t)) for t in times] if racks else None,
             "materials": dict(sorted(shot.materials.items())),
+            "motion": motion, "placed": placed, "still": still, "framing_from": len(times),
             "background": shot.light["background"] if shot.light else None,
             "lamps": shot.light["lamps"] if shot.light else [],
             "engine": settings["engine"], "samples": settings["samples"],

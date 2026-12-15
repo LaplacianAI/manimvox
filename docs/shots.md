@@ -72,11 +72,11 @@ A shot's `motion` list moves any model between two marks. It is generic: a gear 
            {"asset": "walker", "bvh": "research/assets/walk.bvh", "from": "open", "to": "end"}]
 ```
 
-- **`play`** runs one of the model's own glTF animations, by name, by `#N` (from 0) for an unnamed one, or `true` when it has only one. `speed` (1) plays it faster or slower. `loop` (false) starts it over until `to`; otherwise it plays once and holds its last pose. `shots check` names the animations a model has when you name one it lacks. A model with animations that no `play` runs stands still in its first animation's first pose.
-- **`bvh`** puts a BVH motion capture on the model's skeleton. Its joints pair with the model's bones by name, ignoring case, `_` and a prefix such as `mixamorig:`; when the names differ, pair them in `"bones": {"Hips": "torso_joint_1"}`. `face` (degrees) turns the figure about the vertical when it faces another way than the model. Record a `.bvh` like any asset: `manimvox assets add FILE --licence ... --credit ...`.
-- **`turn`** (degrees about the vertical), **`move`** (`[right, up, toward the camera]`, in subject radii) and **`scale`** (a factor) move the whole model, eased between the two marks. They work on any model, animated or not, and several may overlap.
+- **`play`** runs one of the model's own glTF animations, by name, by `#N` (from 0) for an unnamed one, or `true` when it has only one. `speed` (1) plays it faster or slower. `loop` (false) starts it over until `to`; otherwise it plays once and holds its last pose. `shots check` names the animations a model has when you name one it lacks. A model with animations that no `play` runs stands still in its first animation's first pose. Playing a model's own animations needs Blender 4.4 or later. A model whose animations differ only by a number (`Walk`, `Walk.001`) cannot play them, as Blender numbers names so; morph (shape-key) animation is not played.
+- **`bvh`** puts a BVH motion capture on the model's skeleton. Its joints pair with the model's bones by name, ignoring case, `_` and a prefix such as `mixamorig:`; when the names differ, pair them in `"bones": {"Hips": "torso_joint_1"}`. `shots check` warns about joints left without a bone; those stay still. `face` (degrees) turns the figure about the vertical when it faces another way than the model. Record a `.bvh` like any asset: `manimvox assets add FILE --licence ... --credit ...`.
+- **`turn`** (degrees about the vertical), **`move`** (`[right, up, toward the camera]`, in subject radii) and **`scale`** (a factor) move the whole model, eased between the two marks. They work on any model, animated or not, and several may overlap. To play a clip and move the model too, give each its own item.
 
-The camera frames the models as the shot starts, so a model that moves far leaves the frame: move the camera with it (`dolly`, `pull_out`) or keep the motion small. Preview a few marks to check.
+The camera, the lamps and the ground cover every place the models go during the shot, so nothing walks, moves or grows out of the picture; a model that travels far is framed smaller all through the shot. To follow it close instead, move the camera with it (`dolly`, `pull_out`). Preview a few marks to check.
 
 ## Models and credits
 
@@ -129,7 +129,8 @@ A farm or a cloud GPU receives the shot's scene and the project files it reads, 
 | `Realistic 3D shots are experimental and off` | `manimvox experimental on shots`, or set `MANIMVOX_EXPERIMENTAL=shots` |
 | Blender is not found | install Blender 4.2 or later, or set `MANIMVOX_BLENDER` to its path; `manimvox doctor` lists what it found |
 | a model is flagged with no licence | `manimvox assets add` it, or record its source and credit |
-| the model leaves the frame | move the camera with it (`dolly`, `pull_out`) or shrink the motion |
+| a model that travels looks small | the camera frames its whole path: move the camera with it (`dolly`, `pull_out`) or shrink the motion |
+| `playing a model's own animations needs Blender 4.4` | install Blender 4.4 or later |
 | a render on a farm or Modal stops with a question | agree with `--yes` or `MANIMVOX_ALLOW_UPLOAD=1`, after checking the estimate |
 
 ## Licence
