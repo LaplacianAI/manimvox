@@ -2,7 +2,7 @@
 
 manimvox lets an AI agent make high-quality educational videos at low cost, with a person directing. Each release below moves one step closer to that goal. Items are planned, not promised; order and scope may change. Discuss any of them in [GitHub issues](https://github.com/LaplacianAI/manimvox/issues).
 
-**Released:** 0.8.5 (alpha), on [PyPI](https://pypi.org/project/manimvox/), tested on Linux, macOS and Windows. Every change is in the [changelog](https://github.com/LaplacianAI/manimvox/blob/main/CHANGELOG.md).
+**Released:** 0.11.0 (alpha), on [PyPI](https://pypi.org/project/manimvox/), tested on Linux, macOS and Windows. Every change is in the [changelog](https://github.com/LaplacianAI/manimvox/blob/main/CHANGELOG.md).
 
 ## Released
 
@@ -101,6 +101,23 @@ Bring your own recordings, edit them into a finished video, and mix them with ex
   - Frames are read past damaged packets.
   - `key: "auto"` finds the screen on a low-angle shot.
   - Commons credits drop the uploader's talk link.
+
+### 0.9 to 0.11: blocks, security, GPU layers
+
+- [x] **Blocks you can check and extend** (0.9): `manimvox blocks check`, your own block registry (`--root`, `MANIMVOX_BLOCKS`), a `donut` block, and a pace check on the narration.
+- [x] **Security fixes from an audit** (0.10): assets only from public https hosts, consent before narration leaves the machine, media files that cannot point at other files.
+- [x] **Experimental features gate** (0.10): `manimvox experimental`; nothing experimental runs until a person turns it on.
+- [x] **GPU layers, experimental** (0.10 and 0.11, [#77](https://github.com/LaplacianAI/manimvox/issues/77)): a renderer probe, GPU blocks, layers in episodes, effects, resumable renders and `gpu preview`. See [GPU layers](gpu.md).
+
+## In progress: realistic 3D shots
+
+Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issues/91); see [Realistic 3D shots](shots.md)). Blender first, with engines and render targets that can be added. They are in the [changelog](https://github.com/LaplacianAI/manimvox/blob/main/CHANGELOG.md) under Unreleased.
+
+- [x] **Phases 0 to 4b, merged:** the spike and the Blender bridge; the shot format, previews, drafts, finals and the cache; shots in episodes on the narration clock; assets (Poly Haven, Smithsonian 3D, BodyParts3D, your own files) and material, light and camera presets; render targets with upload consent and cost estimates: a Flamenco farm (4a) and Modal's cloud GPUs (4b).
+- [ ] **4c, more cloud targets, help wanted:** RunPod ([#99](https://github.com/LaplacianAI/manimvox/issues/99)) and Vast.ai ([#100](https://github.com/LaplacianAI/manimvox/issues/100)). Neither is built yet.
+- [ ] **5a, motion, in progress:** a shot's `motion` plays a model's own animation, puts a BVH motion capture on its skeleton, or turns, moves and scales any model.
+- [ ] **5b, MPFB humans, next:** characters made with MPFB.
+- [ ] **Then:** effects (X-ray and cutaway, particles, smoke and fire, rigid-body physics), skills, docs and a gallery video of a realistic shot, and a second engine (Unreal) to prove the plug point.
 
 ## Next
 
