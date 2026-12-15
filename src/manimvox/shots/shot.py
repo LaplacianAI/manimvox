@@ -174,7 +174,7 @@ class Shot:
                 "moves": [[m.start, m.end, m.kind, m.amount, m.focus] for m in self.moves],
                 "materials": dict(sorted(self.materials.items())), "light": self.light,
                 "motion": [_motion_data(m, rel) for m in self.motion],
-                # only when some asset is placed: a shot that places none keeps the cache key it had before places
+                # only when some asset is placed: a shot that places none has the data it had before places
                 **({"places": {k: v.data() for k, v in sorted(self.places.items())}} if self.places else {})}
 
 
@@ -395,7 +395,7 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
 
 
 def _place(spec: dict, at: str, number, errors: list[str]) -> Place | None:
-    """The asset's place, None when it gives none of at, turn and size."""
+    """The asset's place, None when it gives none of at, turn and size, or only ones that change nothing."""
     if not any(k in spec for k in ("at", "turn", "size")):
         return None
     where = spec.get("at")
@@ -406,7 +406,33 @@ def _place(spec: dict, at: str, number, errors: list[str]) -> Place | None:
         where = tuple(number(v, f"{at}.at[{k}]", -10000, 10000, 0.0) for k, v in enumerate(where))
     size = spec.get("size")
     size = None if size is None else number(size, f"{at}.size", 0.0001, 100000, 1.0)
-    return Place(where, number(spec.get("turn"), f"{at}.turn", -360, 360, 0.0), size)
+    place = Place(where, number(spec.get("turn"), f"{at}.turn", -360, 360, 0.0), size)
+    return None if place == Place() else place
+
+
+def model_size(path: Path) -> float | None:
+    """About how long the model's longest side is in its file's units (metres, in glTF), from its meshes' bounds
+    as the file records them, with node transforms left out; None when the file records none. A hint, not a
+    measure: enough to tell a model in millimetres from one in metres."""
+    try:
+        doc = gltf_json(path)
+    except (OSError, ValueError):
+        return None
+    acc = doc.get("accessors") or []
+    lo, hi = [math.inf] * 3, [-math.inf] * 3
+    for mesh in doc.get("meshes") or []:
+        for prim in mesh.get("primitives") or []:
+            k = (prim.get("attributes") or {}).get("POSITION")
+            a = acc[k] if isinstance(k, int) and 0 <= k < len(acc) else {}
+            mn, mx = a.get("min"), a.get("max")
+            if isinstance(mn, list) and isinstance(mx, list) and len(mn) == len(mx) == 3:
+                try:
+                    lo = [min(x, float(v)) for x, v in zip(lo, mn)]
+                    hi = [max(x, float(v)) for x, v in zip(hi, mx)]
+                except (TypeError, ValueError):
+                    continue
+    side = max((b - a for a, b in zip(lo, hi)), default=0.0)
+    return side if math.isfinite(side) and side > 0 else None
 
 
 def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number, inside, obj,

@@ -26,6 +26,44 @@ def test_an_asset_stands_where_it_says_facing_its_way_at_its_size(tmp_path):
                                    "lid": {"at": None, "turn": 90.0, "size": None}}
 
 
+def test_a_place_that_changes_nothing_is_no_place_and_leaves_the_job_as_it_was(tmp_path):
+    shot = _shot(tmp_path, {"gear": {"file": "research/assets/m.gltf", "at": None, "turn": 0},
+                            "lid": {"file": "research/assets/m.gltf", "size": None}})
+    assert shot.places == {}
+    job = get_engine("blender").compile(shot, timing(shot, length=1.0), QUALITIES["draft"], [0.0], tmp_path / "proj")
+    assert "places" not in job.input and "places" not in shot.data(tmp_path / "proj")
+
+
+def _mesh(path, side):
+    """A glTF whose one mesh's bounds, as the file records them, are a cube `side` units across."""
+    doc = {"asset": {"version": "2.0"}, "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+           "accessors": [{"count": 8, "type": "VEC3", "componentType": 5126, "min": [0, 0, 0],
+                          "max": [side, side / 2, side]}]}
+    path.write_text(json.dumps(doc))
+
+
+def test_shots_check_warns_when_two_models_are_likely_in_different_units(tmp_path):
+    from manimvox.shots.render import check_shot
+    from manimvox.shots.shot import model_size
+
+    root = _project(tmp_path, {"assets": {"gear": {"file": "research/assets/gear.gltf", "at": [1, 0, 0]},
+                                          "ana": {"file": "research/assets/ana.gltf"}}}, m={"clips": {}})
+    _mesh(root / "research" / "assets" / "gear.gltf", 120)  # millimetres
+    _mesh(root / "research" / "assets" / "ana.gltf", 1.7)  # metres
+    assert model_size(root / "research" / "assets" / "gear.gltf") == 120
+    assert model_size(root / "research" / "assets" / "m.gltf") is None  # no meshes: nothing to tell
+    assert not [w for w in check_shot(root, "demo")[1] if "different units" in w]  # 71 times: under the line
+    _mesh(root / "research" / "assets" / "gear.gltf", 1700)
+    assert [w for w in check_shot(root, "demo")[1] if "different units" in w] == [
+        ("assets ana and gear differ about 1,000 times in size in their files (1.7 and 1700 along the longest "
+         "side), likely different units; give each a size in metres (assets.ID.size) unless that is meant")]
+    shot_file = root / "shots" / "demo.json"
+    data = json.loads(shot_file.read_text())
+    data["assets"]["gear"]["size"] = 0.12  # scaled: its file's units no longer matter
+    shot_file.write_text(json.dumps(data))
+    assert not [w for w in check_shot(root, "demo")[1] if "different units" in w]
+
+
 @pytest.mark.parametrize(("spec", "match"), [
     ({"at": [1, 0]}, r"assets.gear.at must be \[right, up, toward the camera\] in metres"),
     ({"at": "left"}, r"assets.gear.at must be \[right, up, toward the camera\]"),

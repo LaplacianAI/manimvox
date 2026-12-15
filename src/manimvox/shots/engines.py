@@ -238,7 +238,6 @@ class BlenderEngine(RenderEngine):
         racks = dof and any(m.kind == "rack_focus" for m in shot.moves)
         data = {
             "models": {aid: rel(p) for aid, p in sorted(shot.assets.items())},
-            "places": {aid: p.data() for aid, p in sorted(shot.places.items())},
             "hdri": shot.hdri if shot.hdri in BUILTIN_HDRIS else rel(shot.hdri),
             "hdri_strength": shot.strength, "hdri_rotation": shot.rotation, "ground": shot.ground,
             "lens": shot.lens, "dof": {"focus": shot.focus, "fstop": shot.fstop} if dof else None,
@@ -253,6 +252,8 @@ class BlenderEngine(RenderEngine):
             "motion_blur": settings.get("motion_blur", False) and len(times) > 1,
             "size": list(quality.size), "fps": quality.fps, "seed": 0,
         }
+        if shot.places:  # only when some asset is placed: a shot that places none has the job it had before
+            data["places"] = {aid: p.data() for aid, p in sorted(shot.places.items())}
         return Job(self.name, quality, list(times), data, shot.depends())
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:
