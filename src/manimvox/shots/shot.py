@@ -23,7 +23,13 @@ toward the camera] in metres. Models made apart are placed side by side this way
 
 `motion` moves any asset between two marks (phase 5a): `play` runs one of its model's own animations (a gear, a
 beating heart, a walking figure), `bvh` puts a motion-capture file on its skeleton, and `turn`, `move` and `scale`
-move the whole model, animated or not. An asset with animations that no `play` runs stands still."""
+move the whole model, animated or not. An asset with animations that no `play` runs stands still.
+
+`effects` show the inside of an asset between two marks (phase 6a): `xray` fades it, or the `parts` named, to a
+see-through glow (0 solid, 1 all glow), and `cut` cuts away `amount` of it (0 to 1) from one side (`front` faces the
+camera as the shot starts), the cut moving with the asset: open, so what is inside shows, or with `fill` closed
+like a solid section. Each item takes its effect from where it was to its own
+value, eased between its marks."""
 from __future__ import annotations
 
 import functools
@@ -48,14 +54,17 @@ SPACING = 2.0  # seconds between marks when nothing places them (phase 2 takes t
 MAX_LENGTH = 600.0  # seconds: a longer shot is a typo, not a shot (18,000 frames at 30 fps)
 
 KEYS = {
-    "shot": {"assets", "world", "camera", "marks", "motion"},
+    "shot": {"assets", "world", "camera", "marks", "motion", "effects"},
     "asset": {"file", "material", "color", "at", "turn", "size"},
     "world": {"light", "hdri", "strength", "rotation", "ground"},
     "camera": {"lens", "elevation", "dof", "moves"},
     "dof": {"focus", "fstop"},
     "move": {"from", "to", "move", "amount", "focus"},
     "motion": {"asset", "from", "to", "play", "speed", "loop", "bvh", "bones", "face", "turn", "move", "scale"},
+    "effect": {"asset", "parts", "from", "to", "xray", "color", "cut", "amount", "fill"},
 }
+EFFECTS = ("xray", "cut")
+SIDES = ("front", "back", "left", "right", "top", "bottom")  # as the camera sees the asset when the shot starts
 CLIPS = ("play", "bvh")  # what a motion plays on the model; one at a time on each asset
 MOVES_OF_ASSET = ("turn", "move", "scale")  # what moves the whole model; any number at once, added together
 
@@ -135,6 +144,31 @@ class Motion:
 
 
 @dataclass(frozen=True)
+class Effect:
+    """One effect on an asset (or the `parts` of its model named, by glTF node name, each with what is under it)
+    between two marks: its value goes from where the last item of its kind left it to `amount`."""
+    asset: str
+    start: str
+    end: str
+    kind: str  # one of EFFECTS
+    amount: float  # xray: 0 solid to 1 all glow; cut: the share of the asset cut away, 0 to 1
+    parts: tuple[str, ...] = ()  # () for the whole asset
+    side: str | None = None  # cut: the side cut from, one of SIDES
+    color: tuple[float, ...] | None = None  # xray: the glow's colour, linear RGB; None for the preset's
+    fill: bool = False  # cut: close the cut face of a closed mesh (a solid section), rather than show inside it
+
+    def group(self) -> tuple:
+        """What one track of values drives: an asset's kind of effect on one set of parts."""
+        return self.asset, self.kind, self.parts
+
+    def text(self) -> str:
+        """The effect in a few words, such as "body cut front 0.5 [skin] open->close"."""
+        what = f"{self.kind}{f' {self.side}' if self.side else ''} {self.amount:g}{' filled' if self.fill else ''}"
+        parts = f" [{', '.join(self.parts)}]" if self.parts else ""
+        return f"{self.asset} {what}{parts} {self.start}->{self.end}"
+
+
+@dataclass(frozen=True)
 class Shot:
     name: str
     assets: dict[str, Path]  # asset id -> the model file, inside the project
@@ -154,6 +188,7 @@ class Shot:
     light_name: str | None = None
     motion: tuple[Motion, ...] = ()
     places: dict[str, Place] = field(default_factory=dict)  # asset id -> where it stands, for an asset that says
+    effects: tuple[Effect, ...] = ()
 
     def files(self) -> list[Path]:
         """Every file the shot reads: what its picture depends on, besides the shot itself."""
@@ -176,7 +211,10 @@ class Shot:
                 "materials": dict(sorted(self.materials.items())), "light": self.light,
                 "motion": [_motion_data(m, rel) for m in self.motion],
                 # only when some asset is placed: a shot that places none has the data it had before places
-                **({"places": {k: v.data() for k, v in sorted(self.places.items())}} if self.places else {})}
+                **({"places": {k: v.data() for k, v in sorted(self.places.items())}} if self.places else {}),
+                **({"effects": [[e.asset, e.start, e.end, e.kind, e.amount, list(e.parts), e.side,
+                                 list(e.color) if e.color else None, e.fill] for e in self.effects]}
+                   if self.effects else {})}
 
 
 def _motion_data(m: Motion, rel) -> list:
@@ -383,6 +421,7 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
         _, default, (lo, hi) = MOVES[kind]
         moves.append(Move(ends[0], ends[1], kind, number(mv.get("amount"), f"{at}.amount", lo, hi, default)))
     motion = _motions(top.get("motion", []), assets, known, root, number, inside, obj, errors)
+    effects = _effects(top.get("effects", []), assets, known, number, obj, errors)
     strength = number(world.get("strength"), "world.strength", 0, 100, preset["strength"])
     rotation = number(world.get("rotation"), "world.rotation", -360, 360, 0.0)
     if errors:
@@ -390,7 +429,7 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
     return Shot(name=name, assets=assets, hdri=hdri_value, strength=strength, rotation=rotation, ground=ground,
                 lens=lens, elevation=elevation, focus=focus, fstop=fstop, moves=tuple(moves), marks=tuple(marks),
                 parts=tuple(dict.fromkeys(parts)), materials=materials, light_name=light, motion=tuple(motion),
-                places=places,
+                places=places, effects=tuple(effects),
                 light={"background": preset["background"], "lamps": [dict(x) for x in preset["lamps"]]} if light
                 else None)
 
@@ -440,6 +479,156 @@ def model_size(path: Path) -> float | None:
                     continue
     side = max((b - a for a, b in zip(lo, hi)), default=0.0)
     return side if math.isfinite(side) and side > 0 else None
+
+
+def _effects(raw, assets: dict[str, Path], known: list[str], number, obj, errors: list[str]) -> list[Effect]:
+    """The shot's `effects` list, checked against its assets, marks and the parts each model has."""
+    if not isinstance(raw, list):
+        errors.append(f"effects must be a list, got {raw!r}")
+        return []
+    out: list[Effect] = []
+    for i, item in enumerate(raw):
+        at = f"effects[{i}]"
+        item = obj(item, "effect", at)
+        if item is None:
+            continue
+        aid = item.get("asset")
+        if not isinstance(aid, str) or aid not in assets:
+            errors.append(f"{at}.asset must name an asset ({', '.join(assets) or 'none yet'}), got {aid!r}")
+            continue
+        ends = [item.get(k) for k in ("from", "to")]
+        bad = [f"{at}.{k} must be a mark ({', '.join(known)}), got {m!r}" for k, m in zip(("from", "to"), ends)
+               if m not in known]
+        errors += bad
+        if bad:
+            continue
+        if known.index(ends[1]) <= known.index(ends[0]):
+            errors.append(f"{at}: 'to' ({ends[1]}) must come after 'from' ({ends[0]}) in the marks")
+            continue
+        kinds = [k for k in EFFECTS if k in item]
+        if len(kinds) != 1:
+            errors.append(f"{at} must do one thing: xray (0 solid to 1 all glow) or cut (a side, with amount)")
+            continue
+        loose = [k for k in ("color",) if k in item and kinds != ["xray"]] + \
+            [k for k in ("amount", "fill") if k in item and kinds != ["cut"]]
+        if loose:
+            errors.append(f"{at}: {', '.join(loose)} {'is' if len(loose) == 1 else 'are'} only for "
+                          f"{'xray' if loose == ['color'] else 'cut'}")
+            continue
+        parts = _parts_of(assets[aid], item.get("parts"), f"{at}.parts", errors)
+        if parts is None:
+            continue
+        if kinds == ["xray"]:
+            color = item.get("color")
+            if color is not None and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+                errors.append(f"{at}.color must be #rrggbb, such as #66ccff, got {color!r}")
+                color = None
+            out.append(Effect(aid, ends[0], ends[1], "xray", number(item["xray"], f"{at}.xray", 0, 1, 1.0), parts,
+                              color=tuple(hex_linear(color)) if color else None))
+        else:
+            side = item["cut"]
+            if side not in SIDES:
+                errors.append(f"{at}.cut must be the side cut from, one of {', '.join(SIDES)}, got {side!r}")
+                continue
+            if "amount" not in item:
+                errors.append(f"{at}: cut needs amount, the share of the asset cut away (0 to 1), such as 0.5")
+                continue
+            fill = item.get("fill", False)
+            if not isinstance(fill, bool):
+                errors.append(f"{at}.fill must be true or false, got {fill!r}")
+                continue
+            out.append(Effect(aid, ends[0], ends[1], "cut", number(item["amount"], f"{at}.amount", 0, 1, 0.0), parts,
+                              side=side, fill=fill))
+    order = {m: k for k, m in enumerate(known)}
+    for k, a in enumerate(out):
+        for b in out[k + 1:]:
+            if a.asset != b.asset or a.kind != b.kind:
+                continue
+            if a.parts != b.parts and _overlap(assets[a.asset], a.parts, b.parts):
+                errors.append(f"effects: {a.kind} on {a.asset} names parts that share meshes "
+                              f"({_parts_text(a.parts).strip() or 'the whole asset'} and "
+                              f"{_parts_text(b.parts).strip() or 'the whole asset'}); give one set of parts the same "
+                              "list, or parts apart")
+            elif a.parts == b.parts and order[a.start] < order[b.end] and order[b.start] < order[a.end]:
+                errors.append(f"effects: two {a.kind} items on {a.asset}{_parts_text(a.parts)} at once ({a.start} to "
+                              f"{a.end} and {b.start} to {b.end}); one ends at or before the mark where the next starts")
+            elif a.kind == "cut" and a.parts == b.parts and (a.side, a.fill) != (b.side, b.fill):
+                errors.append(f"effects: cuts on {a.asset}{_parts_text(a.parts)} come from one side and fill or not "
+                              f"alike; got {a.side}{' filled' if a.fill else ''} and {b.side}"
+                              f"{' filled' if b.fill else ''}")
+    return out
+
+
+def _parts_text(parts: tuple[str, ...]) -> str:
+    return f" [{', '.join(parts)}]" if parts else ""
+
+
+def _nodes(model: Path) -> list[dict]:
+    try:
+        nodes = gltf_json(model).get("nodes") or []
+    except (OSError, ValueError):
+        return []
+    return [n if isinstance(n, dict) else {} for n in nodes]
+
+
+def _meshes_under(nodes: list[dict], names: tuple[str, ...]) -> set[int]:
+    """The nodes with a mesh at or under the nodes named; every node's when `names` is empty."""
+    if not names:
+        return {k for k, n in enumerate(nodes) if "mesh" in n}
+    todo = [k for k, n in enumerate(nodes) if n.get("name") in names]
+    seen: set[int] = set()
+    while todo:
+        k = todo.pop()
+        if k in seen or not 0 <= k < len(nodes):
+            continue
+        seen.add(k)
+        todo += [c for c in nodes[k].get("children") or [] if isinstance(c, int)]
+    return {k for k in seen if "mesh" in nodes[k]}
+
+
+def _overlap(model: Path, a: tuple[str, ...], b: tuple[str, ...]) -> bool:
+    nodes = _nodes(model)
+    return bool(_meshes_under(nodes, a) & _meshes_under(nodes, b))
+
+
+def _parts_of(model: Path, raw: object, at: str, errors: list[str]) -> tuple[str, ...] | None:
+    """The parts an effect names, as sorted node names of the model; () for the whole asset, None (reported) for a
+    list that names no part of it."""
+    if raw is None:
+        return ()
+    if not (isinstance(raw, list) and raw and all(isinstance(n, str) for n in raw)):
+        errors.append(f"{at} must be a list of node names in the model, such as [\"ribs\"], got {raw!r}")
+        return None
+    nodes = _nodes(model)
+    names = [n.get("name") for n in nodes if isinstance(n.get("name"), str)]
+    bad = []
+    for name in dict.fromkeys(raw):
+        if names.count(name) != 1 or len(name.encode()) > 63:
+            why = ("two nodes have it" if names.count(name) > 1 else "it is over 63 bytes, so Blender renames it"
+                   if name in names else "no node has it")
+            bad.append(f"{name!r} ({why})")
+        elif not _meshes_under(nodes, (name,)):
+            bad.append(f"{name!r} (no mesh is at or under it)")
+    if bad:
+        have = sorted(n for n in names if names.count(n) == 1 and _meshes_under(nodes, (n,)))
+        errors.append(f"{at}: {', '.join(bad)}; parts of {model.name}: {', '.join(have[:20]) or 'none named'}"
+                      f"{' ...' if len(have) > 20 else ''}")
+        return None
+    return tuple(sorted(set(raw)))
+
+
+def effect_at(shot: Shot, when: Timing, group: tuple, t: float) -> float:
+    """The value of one effect track at `t`: 0 until its first item, then each item eased from where the one before
+    left it to its own amount between its marks."""
+    items = sorted((e for e in shot.effects if e.group() == group), key=lambda e: when.times[e.start])
+    value = 0.0
+    for e in items:
+        a, b = when.times[e.start], when.times[e.end]
+        if t < a:
+            break
+        k = 1.0 if b <= a or t >= b else ease((t - a) / (b - a))
+        value += (e.amount - value) * k
+    return round(value, 6)
 
 
 def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number, inside, obj,

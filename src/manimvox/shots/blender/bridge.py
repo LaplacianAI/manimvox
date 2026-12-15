@@ -22,7 +22,9 @@ Principled BSDF inputs that replace its materials (or {"kind": "xray", ...}); `b
 behind the models (linear RGB, or null for the HDRI); `lamps` are lamps aimed at the models; `focus_track` holds,
 for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. `motion` maps an asset id to its
 clips (one of its glTF animations by index, or a BVH file with its joints paired to the model's bones) and, for every
-frame, [which clip, the clip's time in seconds]; `still` names each model's first animation, whose first pose it
+frame, [which clip, the clip's time in seconds]; `effects` lists effect tracks: {"asset", "kind" (xray or cut), "parts" (glTF node names, [] for the whole asset),
+"side" and "fill" (cut) or "color" and "strength" (xray), "track" (its value on every frame, 0 to 1)}. `still` names each
+model's first animation, whose first pose it
 stands in when no clip plays; `placed` maps an asset id to, for every frame, [turn in degrees,
 right, up, toward the camera in subject radii, scale]. Only the frames listed in
 `frames` (or given after the job as --frames 1-10,12) are rendered, each to a temporary name and then moved into
@@ -89,6 +91,7 @@ def import_models(models, root, still=None, places=None, size=2.0):
         meshes = [o for o in objs if o.type == "MESH"]
         if not meshes:
             raise SystemExit(f"{rel}: no mesh in the model")
+        NODES[aid] = set(bpy.data.objects) - before  # every object its file made, empties too, for effects' parts
         asset = bpy.data.objects.new(aid, None)
         bpy.context.scene.collection.objects.link(asset)
         asset.parent = holder
@@ -166,6 +169,7 @@ def rendered(o):
             and not any(c.hide_render for c in o.users_collection))
 
 
+NODES = {}  # asset id -> the objects its import made
 SPOTS = {}  # asset id -> the empty that stands it where the shot places it
 ANIMS = {}  # asset id -> {"objects", "actions" (the ones its import made), "slots": {object: {action name: slot}}}
 
@@ -541,17 +545,7 @@ def materials(parts, specs):
         if spec.get("kind") == "xray":
             nodes.clear()
             out = nodes.new("ShaderNodeOutputMaterial")
-            facing = nodes.new("ShaderNodeLayerWeight")
-            facing.inputs["Blend"].default_value = 0.35
-            glow = nodes.new("ShaderNodeEmission")
-            glow.inputs["Color"].default_value = (*spec["Color"], 1)
-            glow.inputs["Strength"].default_value = spec["Strength"]
-            clear = nodes.new("ShaderNodeBsdfTransparent")
-            mix = nodes.new("ShaderNodeMixShader")
-            links.new(facing.outputs["Facing"], mix.inputs["Fac"])  # see-through face on, glowing at the edges
-            links.new(clear.outputs["BSDF"], mix.inputs[1])
-            links.new(glow.outputs["Emission"], mix.inputs[2])
-            links.new(mix.outputs["Shader"], out.inputs["Surface"])
+            links.new(xray_shader(nodes, links, spec["Color"], spec["Strength"]), out.inputs["Surface"])
             if hasattr(mat, "surface_render_method"):  # EEVEE: blended, so what is behind shows through
                 mat.surface_render_method = "BLENDED"
             elif hasattr(mat, "blend_method"):
@@ -568,6 +562,154 @@ def materials(parts, specs):
                 continue
             obj.data.materials.clear()
             obj.data.materials.append(mat)
+
+
+def xray_shader(nodes, links, color, strength):
+    """The X-ray glow's nodes in a material: see-through face on, glowing at the edges. Returns its shader output."""
+    facing = nodes.new("ShaderNodeLayerWeight")
+    facing.inputs["Blend"].default_value = 0.35
+    glow = nodes.new("ShaderNodeEmission")
+    glow.inputs["Color"].default_value = (*color, 1)
+    glow.inputs["Strength"].default_value = strength
+    clear = nodes.new("ShaderNodeBsdfTransparent")
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(facing.outputs["Facing"], mix.inputs["Fac"])
+    links.new(clear.outputs["BSDF"], mix.inputs[1])
+    links.new(glow.outputs["Emission"], mix.inputs[2])
+    return mix.outputs["Shader"]
+
+
+SIDES = {"front": (1, -1), "back": (1, 1), "left": (0, -1), "right": (0, 1), "top": (2, 1), "bottom": (2, -1)}
+
+
+def effects(job, parts):
+    """Key each effect track on the frames: an X-ray fade or a cut, on an asset or the parts of it named."""
+    for fx in job.get("effects") or []:
+        meshes = chosen(fx["asset"], fx["parts"], parts)
+        (fade if fx["kind"] == "xray" else cut)(fx, meshes)
+
+
+def chosen(aid, names, parts):
+    """The asset's meshes at or under the nodes named (each object is named after its glTF node, with .001 when
+    another object had the name first); all of them when none are named."""
+    if not names:
+        return parts[aid]
+    mine = set(parts[aid])
+    out = []
+    for o in [o for o in bpy.data.objects if o in NODES[aid]]:
+        if o.name in names or re.sub(r"\.\d{3}$", "", o.name) in names:
+            out += [m for m in [o, *o.children_recursive] if m in mine and m not in out]
+    if not out:
+        raise SystemExit(f"{aid}: no mesh of the parts {', '.join(names)} is drawn")
+    return out
+
+
+def fade(fx, meshes):
+    """Mix each material of the meshes with the X-ray glow, by the track's value on each frame."""
+    def glow(nodes, links, mix):
+        fac = mix.inputs["Fac"]
+        for n, v in enumerate(fx["track"], start=1):
+            fac.default_value = v
+            fac.keyframe_insert("default_value", frame=n)
+        return xray_shader(nodes, links, fx["color"], fx["strength"])
+    wrap(meshes, glow)
+
+
+def wrap(meshes, other):
+    """Give each mesh copies of its materials whose surface is mixed with a second shader: `other(nodes, links,
+    mix)` makes it and drives the mix. The copies keep the same material elsewhere as it was."""
+    copies = {}
+    for o in meshes:
+        if o.data.users > 1:
+            o.data = o.data.copy()
+        if not o.data.materials:
+            o.data.materials.append(None)
+        for i, mat in enumerate(o.data.materials):
+            if mat not in copies:
+                copies[mat] = mixed(mat, other)
+            o.data.materials[i] = copies[mat]
+
+
+def mixed(mat, other):
+    m = mat.copy() if mat else bpy.data.materials.new("plain")
+    m.use_nodes = True
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    out = next((n for n in nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None) \
+        or nodes.new("ShaderNodeOutputMaterial")
+    surface = out.inputs["Surface"]
+    if surface.is_linked:
+        was = surface.links[0].from_socket
+    else:
+        was = nodes.new("ShaderNodeBsdfPrincipled").outputs["BSDF"]
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(was, mix.inputs[1])
+    links.new(other(nodes, links, mix), mix.inputs[2])
+    links.new(mix.outputs["Shader"], surface)
+    if hasattr(m, "use_transparent_shadow"):  # what is faded or cut away lets light through to the shadow too
+        m.use_transparent_shadow = True
+    m.use_backface_culling = False  # a cut or faded model shows its inside faces, which face away from the camera
+    return m
+
+
+def cut(fx, meshes):
+    """Cut the meshes at a plane that moves in from the side named, on the asset so the cut moves with it: at 0 it
+    stands just outside the meshes, at 1 it has passed them all. An open cut hides what is past the plane in the
+    materials, so what is inside shows; a filled one cuts with Blender's exact boolean, which closes the cut face of
+    a closed mesh (a solid section)."""
+    asset = bpy.data.objects[fx["asset"]]
+    bpy.context.scene.frame_set(1)
+    m = numpy.array(asset.matrix_world.inverted())
+    local = points(meshes) @ m[:3, :3].T + m[:3, 3]
+    lo, hi = local.min(axis=0), local.max(axis=0)
+    axis, sign = SIDES[fx["side"]]
+    size = float(max(hi - lo)) or 1.0
+    eps, span = size * 1e-3, float(hi[axis] - lo[axis]) + size * 2e-3
+    edge = [float(lo[axis]) - eps + v * span if sign < 0 else float(hi[axis]) + eps - v * span for v in fx["track"]]
+    if fx.get("fill"):
+        filled(fx, meshes, asset, (lo + hi) / 2, size * 4, axis, sign, edge)
+        return
+    plane = bpy.data.objects.new(f"{fx['asset']} cut", None)
+    bpy.context.scene.collection.objects.link(plane)
+    plane.parent = asset
+    for n, e in enumerate(edge, start=1):
+        plane.location = Vector([e if k == axis else 0.0 for k in range(3)])
+        plane.keyframe_insert("location", frame=n)
+
+    def clear(nodes, links, mix):  # past the plane: see-through, wherever the mesh is posed
+        where = nodes.new("ShaderNodeTexCoord")
+        where.object = plane
+        xyz = nodes.new("ShaderNodeSeparateXYZ")
+        past = nodes.new("ShaderNodeMath")
+        past.operation = "LESS_THAN" if sign < 0 else "GREATER_THAN"
+        past.inputs[1].default_value = 0.0
+        links.new(where.outputs["Object"], xyz.inputs[0])
+        links.new(xyz.outputs["XYZ"[axis]], past.inputs[0])
+        links.new(past.outputs["Value"], mix.inputs["Fac"])
+        return nodes.new("ShaderNodeBsdfTransparent").outputs["BSDF"]
+    wrap(meshes, clear)
+    bpy.context.scene.frame_set(1)
+
+
+def filled(fx, meshes, asset, middle, big, axis, sign, edge):
+    bpy.ops.mesh.primitive_cube_add(size=2)
+    box = bpy.context.object
+    box.name = f"{fx['asset']} cut"
+    box.hide_render, box.display_type = True, "WIRE"
+    box.parent = asset
+    box.scale = (big,) * 3
+    for n, e in enumerate(edge, start=1):
+        where = Vector(middle.tolist())
+        where[axis] = e - big if sign < 0 else e + big
+        box.location = where
+        box.keyframe_insert("location", frame=n)
+    for o in meshes:
+        mod = o.modifiers.new("cut", "BOOLEAN")
+        mod.operation, mod.object, mod.solver = "DIFFERENCE", box, "EXACT"
+        for n, v in enumerate(fx["track"], start=1):  # nothing cut: no boolean to work out on that frame
+            mod.show_render = mod.show_viewport = v > 0
+            mod.keyframe_insert("show_render", frame=n)
+            mod.keyframe_insert("show_viewport", frame=n)
+    bpy.context.scene.frame_set(1)
 
 
 def ground(z, center, radius):
@@ -703,6 +845,7 @@ def main():
     if job.get("ground", True):  # under the models wherever they go: a model that moves down is not buried
         ground(floor if low is None else min(floor, low), view, reach)
     camera(view, reach, parts, job)
+    effects(job, parts)  # after the framing and the focus, which take the whole models
     device = use_engine(job)
     say(event="ready", ms=round((time.perf_counter() - t_start) * 1000), device=device,
         engine=bpy.context.scene.render.engine, blender=bpy.app.version_string)
