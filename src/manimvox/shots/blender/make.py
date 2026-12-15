@@ -192,7 +192,8 @@ def licence_of(name, kind, packs):
             entry = json.loads(pack.read_text(encoding="utf-8")).get(name)
         except (OSError, ValueError, AttributeError):
             continue
-        if isinstance(entry, dict) and entry.get("type", kind) == kind and entry.get("license"):
+        if isinstance(entry, dict) and str(entry.get("type", kind)).rstrip("s") == kind.rstrip("s") \
+                and entry.get("license"):  # "skins" or "skin": one kind
             return str(entry["license"])
     return ""
 
@@ -275,5 +276,11 @@ except SystemExit as e:
     say(event="error", message=str(e))
     raise
 except Exception as e:  # noqa: BLE001 - any fault is reported to the caller on stdout, then Blender exits non-zero
-    say(event="error", message=f"{type(e).__name__}: {e}")
+    import traceback
+
+    # where in a recipe's script it failed, if it did: the last frame outside this file
+    frames = [f for f in traceback.extract_tb(e.__traceback__) if Path(f.filename).resolve() != Path(__file__).resolve()
+              and not f.filename.startswith("<")]
+    where = f" (at {frames[-1].filename}, line {frames[-1].lineno})" if frames else ""
+    say(event="error", message=f"{type(e).__name__}: {e}{where}")
     sys.exit(1)

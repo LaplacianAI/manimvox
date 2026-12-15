@@ -96,6 +96,20 @@ def test_the_modules_a_script_imports_count_as_what_it_is_made_from(tmp_path):
     assert "common.py" in got and "research/models/parts/common.py" not in got
 
 
+def test_a_file_that_goes_away_while_checking_is_a_one_line_refusal(tmp_path, monkeypatch):
+    root = _project(tmp_path, gear=SCRIPT)
+    real = makers.load_recipe
+
+    def vanishing(root, name):
+        r = real(root, name)
+        r.inputs[1].unlink()  # gone between the check and the digest
+        return r
+
+    monkeypatch.setattr(makers, "load_recipe", vanishing)
+    with pytest.raises(assets.AssetError, match="make:gear: cannot read .*thing.py"):
+        assets.plan(root, "make:gear")
+
+
 def test_no_recipe_and_a_bad_name_say_so(tmp_path):
     root = _project(tmp_path)
     assert "no recipe research/models/none.json; write one naming its maker" in _errors(root, "none")
@@ -289,7 +303,7 @@ def test_a_makehuman_pack_licence_is_cc0_however_it_is_written():
                                                  "CC0 + CC-BY", "CC0 not applicable", "Public Domain"))
 
 
-MAKE_PY_SHA = "594c1ebc1fcc0bda"
+MAKE_PY_SHA = "9a5452c1d34a699f"
 
 
 def test_a_change_to_make_py_decides_whether_models_are_built_again():
@@ -353,6 +367,9 @@ def test_blender_makes_a_model_from_a_script_and_from_a_blend(tmp_path):
     assert [a["name"] for a in doc["animations"]] == ["Spin"] and len(doc["meshes"]) == 2  # its clip goes with it
     (root / "research" / "models" / "gear.py").write_text("import sys\nsys.exit('no steel left')\n")
     with pytest.raises(MakerError, match="research/models/gear.py stopped: no steel left"):
+        makers.build(root, load_recipe(root, "gear"), root / "none.glb")
+    (root / "research" / "models" / "gear.py").write_text("import bpy\n\nbpy.data.objects['Missing']\n")
+    with pytest.raises(MakerError, match=r"KeyError: .*Missing.* \(at .*gear\.py, line 3\)"):  # where it failed
         makers.build(root, load_recipe(root, "gear"), root / "none.glb")
 
     import subprocess

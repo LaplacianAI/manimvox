@@ -304,10 +304,15 @@ def source(root: Path, url: str):
         except MakerError as e:
             raise assets.AssetError(str(e)) from None
 
+    try:
+        made_from = r.digest(root)
+    except OSError as e:  # a file it reads went away, or cannot be read, since the recipe was checked
+        raise assets.AssetError(f"make:{name}: cannot read {e.filename or 'a file it is made from'}: "
+                                f"{e.strerror or e}") from None
     if r.maker == "mpfb":
         return assets.Source(url=f"make:{name}", name=f"{name}.glb", page=MPFB_PAGE, licence="CC0-1.0",
                              title=name, credit=MPFB_CREDIT, site="MPFB in Blender", make=make,
-                             recipe=r.digest(root), doing="Build a human with MPFB in Blender")
+                             recipe=made_from, doing="Build a human with MPFB in Blender")
     if r.maker == "script":  # the consent question says that code runs, and which
         addons = f" with the add-ons {', '.join(r.spec['addons'])}" if r.spec["addons"] else ""
         doing = f"Run the Python script {r.spec['file']} in Blender{addons} (it can do anything this user can)"
@@ -315,7 +320,7 @@ def source(root: Path, url: str):
         doing = f"Open {r.spec['file']} in Blender"
     return assets.Source(url=f"make:{name}", name=f"{name}.glb", page=f"{MODELS_DIR}/{name}.json",
                          licence=r.spec["licence"], title=name, credit=r.spec["credit"], site="Blender", make=make,
-                         recipe=r.digest(root), doing=doing)
+                         recipe=made_from, doing=doing)
 
 
 def build(root: Path, r: Recipe, dest: Path, timeout: float = 1800) -> list[dict]:
