@@ -76,13 +76,14 @@ def require_blender() -> tuple[Path, tuple[int, int, int]]:
 
 
 def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], None] | None = None,
-            timeout: float | None = None) -> list[dict]:
-    """Run `job` (see bridge.py) on Blender in a separate process and return its events. Raises BlenderError with
-    the bridge's own error, or the end of Blender's output, when it fails."""
+            timeout: float | None = None, script: Path = BRIDGE) -> list[dict]:
+    """Run `job` on Blender in a separate process with `script` (the bridge, bridge.py, or the maker, make.py)
+    and return its events. Raises BlenderError with the script's own error, or the end of Blender's output, when it
+    fails."""
     work.mkdir(parents=True, exist_ok=True)
     spec = work / "job.json"
     spec.write_text(json.dumps(job, indent=2), encoding="utf-8")
-    cmd = [str(blender), "-b", "--factory-startup", "--python-exit-code", "1", "--python", str(BRIDGE), "--",
+    cmd = [str(blender), "-b", "--factory-startup", "--python-exit-code", "1", "--python", str(script), "--",
            str(spec)]
     events: list[dict] = []
     tail: list[str] = []

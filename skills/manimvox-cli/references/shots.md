@@ -31,6 +31,24 @@ With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` 
 - **`turn`** (degrees about the vertical, through the model's middle), **`move`** (`[right, up, toward the camera]` as the camera starts, in subject radii) and **`scale`** (a factor) move the whole model, eased between the two marks (a scale grows at an even rate); several may overlap, and they add up (scales multiply). They work on any model, animated or not.
 - The camera frames every place the models go during the shot, whether a clip walks them there or `turn`, `move` and `scale` take them, so nothing leaves the picture, and the ground and lamps cover all of it; a model that travels far is framed smaller all through the shot. To follow it close instead, move the camera with it (`dolly`, `pull_out`). Preview a few marks to check.
 
+## Models made in Blender
+
+A model that no file has can be made in Blender from a recipe, `research/models/NAME.json`; `manimvox assets add make:NAME` (tool `fetch_asset`, url `make:NAME`) runs Blender once, saves `research/assets/NAME.glb` and records its licence and credit. Running it again rebuilds it only when the recipe or a file it reads changed; a file changed by hand is never built over. The recipe names its `maker`:
+
+```json
+{"maker": "script", "file": "research/models/gears.py", "addons": ["add_mesh_extra_objects"],
+ "reads": ["research/models/steel.png"], "licence": "CC0-1.0", "credit": "Gear train made for this video"}
+{"maker": "blend", "file": "research/models/robot.blend", "collection": "Robot", "licence": "CC0-1.0", "credit": "..."}
+{"maker": "mpfb", "body": {"sex": "female", "age": 34, "height": 0.55, "african": 1},
+ "hair": "ponytail01", "clothes": ["female_casualsuit01", "shoes02"]}
+```
+
+- **`script`** builds anything Blender can: a Blender Python script of the project, run in an empty scene with the add-ons in `addons` enabled (an extension is `bl_ext.blender_org.NAME`). Keyframed animations it makes are saved with the model, so a shot can `play` them. `reads` lists the other project files it reads (textures, data), so a change to one rebuilds it; the project modules it imports are found and count too, but a file it opens and `reads` does not list does not. It runs as the project's own code.
+- **`blend`** saves one `collection` of a `.blend` made in Blender.
+- **`mpfb`** makes a realistic human from settings: `body` (`sex`, `age` in years, and `height`, `weight`, `muscle`, `proportions`, `african`, `asian`, `caucasian` from 0 to 1), `skin` (by default one for its age, sex and race), `hair`, `eyebrows`, `eyelashes`, `clothes` (names from MakeHuman's system assets; a wrong name lists the ones there are) and `rig` (`cmu_mb` by default, whose bones are named as CMU motion capture's joints, so a CMU `.bvh` pairs by name; `mixamo` for Mixamo's). It needs MPFB installed in Blender (`blender --online-mode --command extension install -s -e mpfb`) and MakeHuman's CC0 system assets; ask the user before installing either. The model is CC0 and credited to MakeHuman; an asset that is not CC0 is refused.
+
+A `script` or `blend` model states its `licence` and `credit` in the recipe (or `--licence` and `--credit`, which win). A model is built again when its recipe or its files change; after a new Blender, MPFB or asset pack, delete the `.glb` to build it again. Every model in a shot stands where its own file places it, so models made apart overlap: put one in a shot, or make the scene in one recipe.
+
 ## Presets
 
 Presets are optional: they name a look so you do not tune numbers. `manimvox shots presets` (`list_presets`) lists them.
