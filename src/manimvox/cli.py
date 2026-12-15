@@ -339,8 +339,9 @@ def _cmd_shots(args) -> int:
             shot, warnings = check_shot(root, args.name)
             moves = ", ".join(f"{m.kind} {m.start}->{m.end}" for m in shot.moves) or "none"
             motion = ", ".join(m.text() for m in shot.motion) or "none"
+            places = ", ".join(p.text(aid) for aid, p in sorted(shot.places.items())) or "as their files place them"
             print(f"ok: shot {shot.name}: {len(shot.assets)} assets, marks {', '.join(shot.marks) or 'none'}, "
-                  f"camera moves {moves}, motion {motion}")
+                  f"camera moves {moves}, motion {motion}, placed {places}")
             for w in warnings:
                 print(f"warning: {w}")
             return 0

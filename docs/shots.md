@@ -29,8 +29,9 @@ A shot is `shots/NAME.json` in the project:
 - **Light:** `world.hdri` is one of Blender's CC0 studio HDRIs (`studio`, `city`, `courtyard`, `forest`, `interior`, `night`, `sunrise`, `sunset`) or a `.exr` or `.hdr` file in the project.
 - **Camera:** `lens`, `elevation`, and `dof` (depth of field) on one asset. Its moves go between two named marks: `orbit`, `push_in`, `pull_out` and `crane`, each with an `amount`.
 - **Marks:** named moments. `start` and `end` are marks every shot has.
+- **Place:** per asset, `"gear": {"file": "...", "at": [1.5, 0, 0], "turn": 30, "size": 0.4}`. `at` stands the model with the middle of its underside at `[right, up, toward the camera]` in metres, `turn` faces it (degrees about the vertical) and `size` scales it so its longest side is that many metres. Places are relative to one another: the camera frames the models together and the lowest stands on the ground. Each is optional: without `at` the model stays where its file places it (a `turn` or `size` keeps the middle of its underside there), so parts exported from one scene still line up. Give models made apart an `at` each, and a `size` when their files' units differ, so they stand side by side instead of one inside another; `shots check` warns when two models without a `size` differ about 100 times or more in size in their files.
 
-A key the shot does not know is an error, and every fault is listed at once. Each model stands where its own file places it: parts exported from one scene line up, but models made apart overlap, so use one model per shot unless its parts were exported together.
+A key the shot does not know is an error, and every fault is listed at once. The camera frames every model together, wherever they stand.
 
 ## Look, fix, preview
 
@@ -98,7 +99,7 @@ A model that no file has can be made in Blender from a recipe, `research/models/
 - **`blend`** saves one `collection` of a `.blend` made in Blender.
 - **`mpfb`** makes a realistic human from settings: `body` (`sex`, `age` in years, and `height`, `weight`, `muscle`, `proportions`, `african`, `asian`, `caucasian` from 0 to 1), `skin` (by default one for its age, sex and race), `hair`, `eyebrows`, `eyelashes`, `clothes` (names from MakeHuman's system assets; a wrong name lists the ones there are) and `rig` (`cmu_mb` by default, whose bones are named as CMU motion capture's joints, so a CMU `.bvh` pairs by name; `mixamo` for Mixamo's). It needs MPFB installed in Blender (`blender --online-mode --command extension install -s -e mpfb`) and MakeHuman's CC0 system assets; ask the user before installing either. The model is CC0 and credited to MakeHuman; an asset that is not CC0 is refused.
 
-A `script` or `blend` model states its `licence` and `credit` in the recipe (or `--licence` and `--credit`, which win). A model is built again when its recipe or its files change; after a new Blender, MPFB or asset pack, delete the `.glb` to build it again. Every model in a shot stands where its own file places it, so models made apart overlap: put one in a shot, or make the scene in one recipe.
+A `script` or `blend` model states its `licence` and `credit` in the recipe (or `--licence` and `--credit`, which win). A model is built again when its recipe or its files change; after a new Blender, MPFB or asset pack, delete the `.glb` to build it again. Models made apart usually stand on one spot, one inside another: place them side by side with `at` (and `size`).
 
 ## In an episode
 

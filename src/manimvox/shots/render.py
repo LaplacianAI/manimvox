@@ -312,4 +312,25 @@ def check_shot(root: Path, name: str) -> tuple[Shot, list[str]]:
                  for m in shot.motion if m.clip and m.clip.unpaired]
     _m, _l, faults = project_presets(root / FOLDER, lambda v, at, errs: hdri_in(root, v, at, errs))
     warnings += [f"{f} (no shot can use it until it is fixed)" for fs in faults.values() for f in fs]
-    return shot, warnings
+    return shot, warnings + _units(shot)
+
+
+UNITS_APART = 100  # models whose files' sizes differ this many times are likely in different units (mm and m)
+
+
+def _units(shot: Shot) -> list[str]:
+    """A warning when two models no `size` scales differ in their files' sizes by UNITS_APART times or more: one is
+    likely in millimetres and the other in metres, and the small one would vanish beside the big one."""
+    from .shot import model_size
+
+    sizes = {aid: model_size(p) for aid, p in sorted(shot.assets.items())
+             if not (shot.places.get(aid) and shot.places[aid].size)}
+    sizes = {k: v for k, v in sizes.items() if v}
+    if len(sizes) < 2:
+        return []
+    small, big = min(sizes, key=sizes.get), max(sizes, key=sizes.get)
+    if sizes[big] < UNITS_APART * sizes[small]:
+        return []
+    return [(f"assets {small} and {big} differ about {sizes[big] / sizes[small]:,.0f} times in size in their files "
+             f"({sizes[small]:.4g} and {sizes[big]:.4g} along the longest side), likely different units; give each "
+             "a size in metres (assets.ID.size) unless that is meant")]

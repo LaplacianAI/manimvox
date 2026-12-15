@@ -252,6 +252,8 @@ class BlenderEngine(RenderEngine):
             "motion_blur": settings.get("motion_blur", False) and len(times) > 1,
             "size": list(quality.size), "fps": quality.fps, "seed": 0,
         }
+        if shot.places:  # only when some asset is placed: a shot that places none has the job it had before
+            data["places"] = {aid: p.data() for aid, p in sorted(shot.places.items())}
         return Job(self.name, quality, list(times), data, shot.depends())
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:
