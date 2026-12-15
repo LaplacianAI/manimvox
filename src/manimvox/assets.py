@@ -570,10 +570,16 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
                                      "the source publishes; the file was discarded")
                 if dest.exists() and not p.replace:
                     raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
+                before = (root / ASSETS_JSON).read_bytes() if p.replace else b""
                 if p.replace:  # the record names both until the new file is in place, so a cut-short rebuild is ours
                     record(root, Fetched(p, part, file_digest(part), part.stat().st_size, False),
                            today or datetime.date.today(), was=file_digest(dest))
-                os.replace(part, dest)
+                try:
+                    os.replace(part, dest)
+                except BaseException:
+                    if p.replace:  # not replaced: the record is as it was
+                        (root / ASSETS_JSON).write_bytes(before)
+                    raise
             done = True
         finally:
             part.unlink(missing_ok=True)
@@ -614,7 +620,8 @@ def record(root: Path, f: Fetched, today: datetime.date, was: str = "") -> None:
     path = root / ASSETS_JSON
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"assets": items}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    _facts(root, entry)
+    if not was:  # FACTS.md says what is there once it is there
+        _facts(root, entry)
 
 
 def _facts(root: Path, e: dict) -> None:

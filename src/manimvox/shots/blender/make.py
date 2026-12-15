@@ -68,6 +68,9 @@ def make_script(spec, root):
     path = Path(root) / spec["file"]
     code = compile(path.read_text(encoding="utf-8"), str(path), "exec")
     os.chdir(root)  # the script reads the project's files by paths relative to it
+    for folder in (str(Path(root)), str(path.parent)):  # and imports its own modules, beside it or from the project
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
     try:
         exec(code, {"__name__": "__main__", "__file__": str(path)})  # noqa: S102 - the project's own script
     except SystemExit as e:  # sys.exit() or sys.exit(0) ends a script that finished; any other code is a failure
@@ -131,7 +134,7 @@ def make_mpfb(spec, root, install):
                                      material_type="MAKESKIN")
     # the shape it was given, as plain geometry: no helper meshes, masks or shape keys left for the glTF
     ExportService.bake_modifiers_remove_helpers(human, bake_masks=True, bake_subdiv=False, remove_helpers=True)
-    for o in [human, *rig.children]:
+    for o in dict.fromkeys([human, *rig.children]):  # the body is a child of its rig too: once each
         keys = o.data.shape_keys if o.type == "MESH" else None
         if keys is not None:
             o.shape_key_add(name="shape", from_mix=True)
@@ -141,10 +144,14 @@ def make_mpfb(spec, root, install):
     return rig
 
 
+CC0 = {"cc0", "cc01", "cc010", "cc0universal", "cc010universal", "cc01universal", "publicdomaincc0",
+       "cc0publicdomain", "creativecommonszero", "creativecommonszerocc0", "creativecommonscc0"}
+
+
 def is_cc0(licence):
-    """Whether a pack's licence text is CC0, however it is written: "CC0", "CC0-1.0", "CC0 1.0 Universal",
-    "Public Domain (CC0)"."""
-    return "cc0" in re.sub(r"[^a-z0-9]", "", licence.lower())
+    """Whether a pack's licence text is CC0 and nothing else, however it is written: "CC0", "CC0-1.0", "CC0 1.0
+    Universal", "Public Domain (CC0)". Text that names another licence too is not."""
+    return re.sub(r"[^a-z0-9]", "", licence.lower()) in CC0
 
 
 def licence_of(name, packs):

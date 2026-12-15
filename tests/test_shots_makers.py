@@ -136,9 +136,14 @@ def test_a_rebuild_cut_short_is_built_again_not_refused(tmp_path, monkeypatch):
     (root / "research" / "models" / "thing.py").write_text("import bpy  # changed\n")
     real_replace = assets.os.replace
     monkeypatch.setattr(assets.os, "replace", lambda a, b: (_ for _ in ()).throw(KeyboardInterrupt()))
+    facts = (root / "FACTS.md").read_text()
     with pytest.raises(KeyboardInterrupt):  # stopped between the record and the new file
         assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
     monkeypatch.setattr(assets.os, "replace", real_replace)
+    assert (root / "FACTS.md").read_text() == facts and "was" not in assets.load(root)[-1]  # put back as it was
+    entry = assets.load(root)[-1]  # as if the power went: the record written, the file not replaced
+    assets.record(root, assets.Fetched(assets.plan(root, "make:gear"), root / "x", "new" * 21 + "n", 1, False),
+                  __import__("datetime").date.today(), was=entry["sha256"])
     again = assets.plan(root, "make:gear")  # the old file is still ours: built again
     assert again.replace
     assets.fetch(root, again, confirm=lambda q: True)
@@ -163,11 +168,13 @@ def test_a_makehuman_pack_licence_is_cc0_however_it_is_written():
     import ast
 
     source = (Path(makers.__file__).parent / "blender" / "make.py").read_text()
-    fn = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "is_cc0")
+    wanted = [n for n in ast.parse(source).body if (isinstance(n, ast.FunctionDef) and n.name == "is_cc0") or (
+        isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "CC0" for t in n.targets))]
     space: dict = {"re": re}
-    exec(compile(ast.Module([fn], []), "make.py", "exec"), space)  # noqa: S102 - make.py needs Blender to import
+    exec(compile(ast.Module(wanted, []), "make.py", "exec"), space)  # noqa: S102 - make.py needs Blender to import
     assert all(space["is_cc0"](t) for t in ("CC0", "cc0", "CC0-1.0", "CC0 1.0 Universal", "Public Domain (CC0)"))
-    assert not any(space["is_cc0"](t) for t in ("", "CC-BY-4.0", "CC BY-SA", "AGPL"))
+    assert not any(space["is_cc0"](t) for t in ("", "CC-BY-4.0", "CC BY-SA", "AGPL", "CC-BY (CC0 for geometry)",
+                                                 "CC0 + CC-BY", "CC0 not applicable"))
 
 
 def test_a_script_model_needs_a_licence_and_a_human_is_cc0(tmp_path, monkeypatch):
@@ -202,7 +209,8 @@ def test_blender_makes_a_model_from_a_script_and_from_a_blend(tmp_path):
     root = _project(tmp_path)
     (root / "research" / "models" / "gear.py").write_text(
         "import bpy\n"
-        "bpy.ops.mesh.primitive_cylinder_add()\n"
+        "from helpers import RADIUS\n"  # a module of its own, beside it
+        "bpy.ops.mesh.primitive_cylinder_add(radius=RADIUS)\n"
         "o = bpy.context.object\n"
         "o.keyframe_insert('rotation_euler', frame=1)\n"
         "o.rotation_euler.z = 1\n"
@@ -213,7 +221,9 @@ def test_blender_makes_a_model_from_a_script_and_from_a_blend(tmp_path):
         "bpy.ops.object.camera_add()\n"  # not a model: left out
         "import sys\n"
         "sys.exit(0)\n")  # a script that ends so has finished
-    (root / "research" / "models" / "gear.json").write_text(json.dumps({**SCRIPT, "file": "research/models/gear.py"}))
+    (root / "research" / "models" / "helpers.py").write_text("RADIUS = 2\n")
+    (root / "research" / "models" / "gear.json").write_text(json.dumps(
+        {**SCRIPT, "file": "research/models/gear.py", "reads": ["research/models/helpers.py"]}))
     makers.build(root, load_recipe(root, "gear"), root / "gear.glb")
     doc = gltf_json(root / "gear.glb")
     assert [a["name"] for a in doc["animations"]] == ["Spin"] and len(doc["meshes"]) == 2  # its clip goes with it
@@ -263,6 +273,16 @@ def test_blender_makes_a_human_with_mpfb_whose_bones_take_cmu_motion(tmp_path):
     cmu = {"Hips", "LeftUpLeg", "LeftLeg", "LeftFoot", "Spine", "Neck", "Head", "LeftArm", "LeftForeArm"}
     assert {_bone_key(b) for b in cmu} <= {_bone_key(b) for b in bones}
     assert not any(m.get("extras", {}).get("targetNames") for m in doc["meshes"])  # its shape is baked in
+
+    def tallest(glb):  # the top of the body mesh (the first), in the file's units: the body settings are kept
+        d = gltf_json(glb)
+        return d["accessors"][d["meshes"][0]["primitives"][0]["attributes"]["POSITION"]]["max"][1]
+
+    for h in (0.0, 1.0):
+        (root / "research" / "models" / f"h{int(h)}.json").write_text(json.dumps(
+            {"maker": "mpfb", "body": {"sex": "male", "height": h}}))
+        makers.build(root, load_recipe(root, f"h{int(h)}"), root / f"h{int(h)}.glb")
+    assert tallest(root / "h1.glb") > tallest(root / "h0.glb") * 1.1
     with pytest.raises(MakerError, match="MPFB has no clothes named 'cape'"):
         (root / "research" / "models" / "ana.json").write_text(json.dumps({"maker": "mpfb", "clothes": ["cape"]}))
         makers.build(root, load_recipe(root, "ana"), root / "cape.glb")
