@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 LaplacianAI
+#
+# The manimvox Blender maker. Blender runs this file (blender -b --python make.py -- job.json); it builds a model
+# from a recipe with Blender's Python API and saves it as a .glb. Like the bridge beside it, it uses that API (and,
+# for humans, MPFB's), so it is licensed under the GNU GPL version 3 or later (see LICENSE in this folder);
+# everything else in manimvox is MIT and only starts Blender as a separate program. This file imports nothing from
+# manimvox.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the GNU General
+# Public License as published by the Free Software Foundation, either version 3 of the License, or (at your
+# option) any later version. This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# General Public License for more details.
+"""Make a model: {"maker", "spec", "root", "out", "mpfb_install"} (see manimvox.shots.makers).
+
+`script` runs a Blender Python script of the project in an empty scene, with the add-ons it names enabled; `blend`
+appends one collection of a .blend; `mpfb` builds a human with MPFB from its settings and MakeHuman's assets,
+refusing an asset whose licence is not CC0. Then everything that renders (meshes, their armatures and the empties
+that hold them) is saved as one .glb at `out`, with its animations and its modifiers applied. Events are printed as
+`MANIMVOX {json}`, as the bridge does."""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import addon_utils
+import bpy
+
+t_start = time.perf_counter()
+
+
+def say(**event):
+    print("MANIMVOX " + json.dumps(event), flush=True)
+
+
+def job_from_argv():
+    args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    if len(args) != 1:
+        raise SystemExit("usage: blender -b --factory-startup --python make.py -- job.json")
+    return json.loads(Path(args[0]).read_text(encoding="utf-8"))
+
+
+def enable(module):
+    """Turn an add-on or extension on for this run, or stop saying which one is missing."""
+    try:
+        mod = addon_utils.enable(module, default_set=True, handle_error=None)
+    except Exception as e:
+        raise SystemExit(f"the add-on {module} did not load: {type(e).__name__}: {e}") from e
+    if mod is None:
+        raise SystemExit(f"Blender has no add-on {module}; install it in Blender, or leave it out of addons")
+    return mod
+
+
+def rendered(o):
+    return (o.name in bpy.context.scene.objects and not o.hide_render
+            and not any(c.hide_render for c in o.users_collection))
+
+
+# ---- makers ---------------------------------------------------------------------------------------------------
+
+
+def make_script(spec, root):
+    for module in spec.get("addons") or []:
+        enable(module)
+    path = Path(root) / spec["file"]
+    code = compile(path.read_text(encoding="utf-8"), str(path), "exec")
+    os.chdir(root)  # the script reads the project's files by paths relative to it
+    exec(code, {"__name__": "__main__", "__file__": str(path)})  # noqa: S102 - the project's own script, as an episode
+
+
+def make_blend(spec, root):
+    path = Path(root) / spec["file"]
+    with bpy.data.libraries.load(str(path), link=False) as (src, dst):
+        if spec["collection"] not in src.collections:
+            raise SystemExit(f"{spec['file']} has no collection {spec['collection']!r} (it has: "
+                             f"{', '.join(src.collections) or 'none'})")
+        dst.collections = [spec["collection"]]
+    for c in dst.collections:
+        bpy.context.scene.collection.children.link(c)
+
+
+def make_mpfb(spec, root, install):
+    found = [m.__name__ for m in addon_utils.modules() if m.__name__.rsplit(".", 1)[-1] == "mpfb"]
+    if not found:
+        raise SystemExit(f"MPFB is not installed in this Blender: {install}")
+    mpfb = enable(found[0])
+    services = f"{found[0]}.services"
+    HumanService = __import__(f"{services}.humanservice", fromlist=["HumanService"]).HumanService
+    TargetService = __import__(f"{services}.targetservice", fromlist=["TargetService"]).TargetService
+    AssetService = __import__(f"{services}.assetservice", fromlist=["AssetService"]).AssetService
+    ExportService = __import__(f"{services}.exportservice", fromlist=["ExportService"]).ExportService
+    bundled = Path(mpfb.__file__).parent  # the extension's own assets: CC0, as its licence says
+
+    def asset(name, kind, ext):
+        path = AssetService.find_asset_absolute_path(f"{name}/{name}.{ext}", kind)
+        if not path:
+            have = sorted({Path(p).parent.name for p in (AssetService.list_mhmat_assets(kind) if ext == "mhmat"
+                                                         else AssetService.list_mhclo_assets(kind))})
+            hint = f" (it has: {', '.join(have)})" if have else f"; {install}"
+            raise SystemExit(f"MPFB has no {kind} named {name!r}{hint}")
+        licence = "CC0" if Path(path).is_relative_to(bundled) else licence_of(name, Path(path).parents[2])
+        if licence != "CC0":
+            raise SystemExit(f"the {kind} {name!r} is {licence or 'of no licence on record'}, not CC0: manimvox "
+                             "uses only CC0 MakeHuman assets for a human; pick another (or make it with a script "
+                             "recipe stating its licence)")
+        return path
+
+    body = spec["body"]
+    macro = TargetService.get_default_macro_info_dict()
+    for key in ("gender", "age", "height", "weight", "muscle", "proportions"):
+        if key in body:
+            macro[key] = body[key]
+    if "race" in body:
+        total = sum(body["race"].values())
+        macro["race"] = {k: v / total for k, v in body["race"].items()}
+    human = HumanService.create_human(macro_detail_dict=macro)
+    rig = HumanService.add_builtin_rig(human, spec["rig"])
+    if spec.get("skin"):
+        HumanService.set_character_skin(asset(spec["skin"], "skins", "mhmat"), human, skin_type="GAMEENGINE",
+                                        material_instances=False)
+    parts = [("high-poly", "eyes")] + [(spec[k], k) for k in ("eyebrows", "eyelashes", "hair") if spec.get(k)]
+    parts += [(c, "clothes") for c in spec.get("clothes") or []]
+    for name, kind in parts:
+        HumanService.add_mhclo_asset(asset(name, kind, "mhclo"), human, asset_type=kind, subdiv_levels=0,
+                                     material_type="MAKESKIN")
+    # the shape it was given, as plain geometry: no helper meshes, masks or shape keys left for the glTF
+    ExportService.bake_modifiers_remove_helpers(human, bake_masks=True, bake_subdiv=False, remove_helpers=True)
+    for o in [human, *rig.children]:
+        keys = o.data.shape_keys if o.type == "MESH" else None
+        if keys is not None:
+            o.shape_key_add(name="shape", from_mix=True)
+            for k in list(keys.key_blocks)[:-1]:
+                o.shape_key_remove(k)
+            o.shape_key_remove(keys.key_blocks[0])
+    return rig
+
+
+def licence_of(name, data):
+    """An asset's licence as the MakeHuman packs installed in `data` record it ("" when none does)."""
+    for pack in sorted((data / "packs").glob("*.json")):
+        try:
+            entry = json.loads(pack.read_text(encoding="utf-8")).get(name)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(entry, dict) and entry.get("license"):
+            return str(entry["license"])
+    return ""
+
+
+# ---- saving ---------------------------------------------------------------------------------------------------
+
+
+def save(out):
+    """Everything that renders, with what holds it (armatures, empties), as one .glb."""
+    keep = [o for o in bpy.context.scene.objects if rendered(o) and o.type in ("MESH", "CURVE", "SURFACE", "META",
+                                                                               "FONT", "ARMATURE", "EMPTY")]
+    meshes = [o for o in keep if o.type != "ARMATURE" and o.type != "EMPTY"]
+    if not meshes:
+        raise SystemExit("the recipe made nothing that renders (no mesh, curve or text in the scene)")
+    for o in bpy.context.scene.objects:
+        o.select_set(o in keep)
+    bpy.ops.export_scene.gltf(filepath=out, export_format="GLB", use_selection=True, export_apply=True,
+                              export_animations=True, check_existing=False)
+    bones = sum(len(o.data.bones) for o in keep if o.type == "ARMATURE")
+    say(event="made", meshes=len(meshes), bones=bones, animations=len(bpy.data.actions))
+
+
+def main():
+    job = job_from_argv()
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    maker, spec, root = job["maker"], job["spec"], job["root"]
+    if maker == "script":
+        make_script(spec, root)
+    elif maker == "blend":
+        make_blend(spec, root)
+    elif maker == "mpfb":
+        make_mpfb(spec, root, job.get("mpfb_install", "install MPFB"))
+    else:
+        raise SystemExit(f"no maker {maker!r}")
+    save(job["out"])
+    say(event="done", ms=round((time.perf_counter() - t_start) * 1000))
+
+
+try:
+    main()
+except SystemExit as e:
+    say(event="error", message=str(e))
+    raise
+except Exception as e:  # noqa: BLE001 - any fault is reported to the caller on stdout, then Blender exits non-zero
+    say(event="error", message=f"{type(e).__name__}: {e}")
+    sys.exit(1)

@@ -149,6 +149,7 @@ class Source:
     parts: tuple[Part, ...] = ()  # files that go beside it (a glTF's .bin and textures)
     folder: str = ""  # a folder of its own in research/assets/, for an asset of several files
     make: Callable[[Path], None] | None = field(default=None, compare=False, repr=False)  # writes it, not `url`
+    recipe: str = ""  # for a model made from a recipe (make:NAME): what it is made from, so a change rebuilds it
 
 
 def _json(url: str, service: str):
@@ -370,12 +371,17 @@ class Plan:
     parts: tuple[Part, ...] = ()
     make: Callable[[Path], None] | None = field(default=None, compare=False, repr=False)
     site: str = ""
+    recipe: str = ""
+    replace: bool = False  # a model made from a recipe that has changed since: built again over the last one
 
     def question(self) -> str:
         size = f", {_megabytes(self.size)}" if self.size else ""
         nc = " (non-commercial use only)" if self.non_commercial else ""
         files = f" with {len(self.parts)} files it reads" if self.parts else ""
-        if self.site == "this machine":
+        if self.recipe:
+            again = " again, as its recipe changed," if self.replace else ""
+            what = f"Build {self.url} with {self.site}{again} and save it as {self.file}?"
+        elif self.site == "this machine":
             what = f"Copy {self.url.removeprefix('local:')}{files}{size} into the project as {self.file}?"
         elif self.make is not None:
             what = f"Download {self.url} from {self.site}{size} and save it as {self.file}?"
@@ -407,6 +413,10 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
                          f"{', '.join(sources.POLYHAVEN_RESOLUTIONS)}")
     if url.startswith("bodyparts3d:"):
         src = sources.bodyparts3d(url)
+    elif url.startswith("make:"):
+        from .shots.makers import source as made
+
+        src = made(root, url)
     else:
         src = sources.local(url) or resolve(url, resolution)
     detected = normalise(src.licence) if src.licence else None
@@ -416,7 +426,8 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
             raise AssetError(
                 f"refused: --licence {licence!r} contradicts the {src.site} record, which says "
                 f"{src.licence!r}. Leave --licence out to use the published one")
-        lic, basis = detected, f"detected from {src.site}"
+        lic, basis = detected, (f"stated in {src.page}" if src.recipe and src.site == "Blender"
+                                else f"detected from {src.site}")
         if not detected.id:
             raise AssetError(f"refused: {src.site} publishes the licence {src.licence!r}, which manimvox does not "
                              "accept (public domain, CC0, CC BY, CC BY-SA, MIT, BSD, Apache-2.0, ISC, ODC-By, ODbL, "
@@ -441,8 +452,17 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
     def kept(path: Path, x: Part) -> bool:  # a file it reads with no published checksum: recorded with the asset
         return _same(path, x) or (not x.digest and recorded and path.is_file())
 
-    recorded = False
-    if dest.exists():
+    recorded = replace = False
+    if dest.exists() and src.recipe:  # made by manimvox: the same recipe is there, or a changed one is built again
+        digest = file_digest(dest)
+        mine = [e for e in load(root) if e.get("file") == rel and e.get("url") == record_url
+                and e.get("sha256") == digest]
+        if not mine:
+            raise AssetError(f"{rel} already exists and is not the model {record_url} made; pass --name to save it "
+                             "under another name")
+        present = mine[-1].get("recipe") == src.recipe
+        replace = not present
+    elif dest.exists():
         digest = file_digest(dest)
         recorded = any(e.get("file") == rel and e.get("url") == record_url and e.get("sha256") == digest
                        for e in load(root))
@@ -463,7 +483,7 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
                 licence_detected=src.licence, licence_basis=basis,
                 credit=_one_line(credit) or src.credit or f"{src.page or url} ({lic.id})",
                 non_commercial=lic.kind == "nc", algo=src.algo, digest=src.digest, page=src.page, present=present,
-                parts=src.parts, make=src.make, site=src.site)
+                parts=src.parts, make=src.make, site=src.site, recipe=src.recipe, replace=replace)
 
 
 def _same(path: Path, x: Part) -> bool:
@@ -528,7 +548,8 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
     dest = root / p.file
     if not p.present:
         if not confirm(p.question()):
-            raise AssetError(f"not downloaded: {p.question()} Ask the user, then rerun with --yes")
+            raise AssetError(f"not {'built' if p.recipe else 'downloaded'}: {p.question()} Ask the user, then rerun "
+                             "with --yes")
         if p.make is None:
             check_url(p.download_url)  # the API's file link obeys the same rule as the page the user named
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -539,12 +560,12 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
             _fetch_parts(dest.parent, p.parts, download or _stream, written)
             # the main file already there and whole (only a file it reads was missing) is kept, not fetched again
             # (with no checksum, plan let it be only when this source was recorded as it)
-            if not (dest.exists() and (not p.digest or file_digest(dest, p.algo) == p.digest)):
+            if p.replace or not (dest.exists() and (not p.digest or file_digest(dest, p.algo) == p.digest)):
                 (p.make or (lambda d: (download or _stream)(p.download_url, d)))(part)
                 if p.digest and file_digest(part, p.algo) != p.digest:
                     raise AssetError(f"checksum mismatch for {p.url}: the {p.algo} of the download is not the one "
                                      "the source publishes; the file was discarded")
-                if dest.exists():
+                if dest.exists() and not p.replace:
                     raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
                 os.replace(part, dest)
             done = True
@@ -577,6 +598,8 @@ def record(root: Path, f: Fetched, today: datetime.date) -> None:
              "licence": p.licence, "licence_stated": p.licence_stated, "licence_detected": p.licence_detected,
              "licence_basis": p.licence_basis, "credit": p.credit, "non_commercial": p.non_commercial,
              "fetched": today.isoformat()}
+    if p.recipe:  # what the model was made from, so a changed recipe is built again
+        entry["recipe"] = p.recipe
     if p.parts:  # the files it reads, beside it: covered by the same record
         entry["parts"] = [x.path for x in p.parts]
     items = [a for a in load(root) if a.get("file") != p.file] + [entry]
@@ -590,13 +613,17 @@ def _facts(root: Path, e: dict) -> None:
     path = root / "FACTS.md"
     text = path.read_text(encoding="utf-8") if path.is_file() else "# Facts\n"
     marker = f"`{e['file']}`"
-    if marker in text:
-        return
     where, credit = _one_line(e["page"] or e["url"]), _one_line(e["credit"])
     line = (f"- [EXTERNAL] {marker} — {where}. Licence: {e['licence']} ({e['licence_basis']}). "
-            f"Credit on screen: \"{credit}\". Fetched {e['fetched']}, sha256 {e['sha256'][:12]}.")
+            f"Credit on screen: \"{credit}\". {'Made' if e.get('recipe') else 'Fetched'} {e['fetched']}, "
+            f"sha256 {e['sha256'][:12]}.")
     if e["non_commercial"]:
         line += " Non-commercial licence: this video must not be used commercially."
+    if marker in text:
+        old = re.compile(rf"^- \[EXTERNAL\] {re.escape(marker)} .*$", re.MULTILINE)
+        if e.get("recipe") and old.search(text):  # a model built again: its line says what is there now
+            path.write_text(old.sub(lambda _m: line, text, count=1), encoding="utf-8")
+        return
     m = re.search(r"^## Assets\s*$", text, re.MULTILINE)
     if m is None:
         text = text.rstrip("\n") + "\n\n## Assets\n\n" + line + "\n"

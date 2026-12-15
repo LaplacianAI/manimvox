@@ -80,7 +80,25 @@ The camera, the lamps and the ground cover every place the models go during the 
 
 ## Models and credits
 
-Every model and HDRI needs a licence and a credit. `manimvox assets add` fetches one and records it; see [Licences](3d.md#licences) for the sources it takes: Poly Haven (CC0), Smithsonian 3D, BodyParts3D (anatomy) and a file on your machine such as a Fab or Megascans download. `shots check` warns about a model with no record. Show the credit on screen.
+Every model and HDRI needs a licence and a credit. `manimvox assets add` fetches one and records it; see [Licences](3d.md#licences) for the sources it takes: Poly Haven (CC0), Smithsonian 3D, BodyParts3D (anatomy), a file on your machine such as a Fab or Megascans download, and a model made in Blender (below). `shots check` warns about a model with no record. Show the credit on screen.
+
+## Models made in Blender
+
+A model that no file has can be made in Blender from a recipe, `research/models/NAME.json`; `manimvox assets add make:NAME` runs Blender once, saves `research/assets/NAME.glb` and records its licence and credit. Running it again rebuilds it only when the recipe or a file it reads changed; a file changed by hand is never built over. The recipe names its `maker`:
+
+```json
+{"maker": "script", "file": "research/models/gears.py", "addons": ["add_mesh_extra_objects"],
+ "reads": ["research/models/steel.png"], "licence": "CC0-1.0", "credit": "Gear train made for this video"}
+{"maker": "blend", "file": "research/models/robot.blend", "collection": "Robot", "licence": "CC0-1.0", "credit": "..."}
+{"maker": "mpfb", "body": {"sex": "female", "age": 34, "height": 0.55, "african": 1},
+ "hair": "ponytail01", "clothes": ["female_casualsuit01", "shoes02"]}
+```
+
+- **`script`** builds anything Blender can: a Blender Python script of the project, run in an empty scene with the add-ons in `addons` enabled (an extension is `bl_ext.blender_org.NAME`). Keyframed animations it makes are saved with the model, so a shot can `play` them. `reads` lists other files it reads, so a change to one rebuilds it. It runs as the project's own code.
+- **`blend`** saves one `collection` of a `.blend` made in Blender.
+- **`mpfb`** makes a realistic human from settings: `body` (`sex`, `age` in years, and `height`, `weight`, `muscle`, `proportions`, `african`, `asian`, `caucasian` from 0 to 1), `skin` (by default one for its age, sex and race), `hair`, `eyebrows`, `eyelashes`, `clothes` (names from MakeHuman's system assets; a wrong name lists the ones there are) and `rig` (`cmu_mb` by default, whose bones are named as CMU motion capture's joints, so a CMU `.bvh` pairs by name; `mixamo` for Mixamo's). It needs MPFB installed in Blender (`blender --online-mode --command extension install -s -e mpfb`) and MakeHuman's CC0 system assets; ask the user before installing either. The model is CC0 and credited to MakeHuman; an asset that is not CC0 is refused.
+
+A `script` or `blend` model states its `licence` and `credit` in the recipe (or `--licence` and `--credit`). Every model in a shot stands where its own file places it, so models made apart overlap: put one in a shot, or make the scene in one recipe.
 
 ## In an episode
 

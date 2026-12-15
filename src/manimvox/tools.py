@@ -1197,7 +1197,9 @@ def fetch_asset(project: str, url: str, licence: str = "", credit: str = "", nam
         project: The project folder, or any folder inside it.
         url: A Zenodo record or file URL, a Wikimedia Commons file page, a Poly Haven page
             (https://polyhaven.com/a/<id>), a Smithsonian 3D .glb link, any https URL to the file,
-            bodyparts3d:<FMA id or English name> such as bodyparts3d:heart, or a file on this machine.
+            bodyparts3d:<FMA id or English name> such as bodyparts3d:heart, make:<name> for a model made in
+            Blender from the recipe research/models/<name>.json (experimental: a script, a .blend's collection,
+            or a human made with MPFB; built again only when the recipe changes), or a file on this machine.
         licence: The licence the source states, e.g. "CC-BY-4.0"; needed unless the source publishes it.
         credit: The credit line to show on screen; by default built from what the source publishes.
         name: The file name to save as; by default the one in the URL.

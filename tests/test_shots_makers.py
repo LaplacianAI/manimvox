@@ -1,0 +1,199 @@
+"""Models made in Blender from a recipe, phase 5b (issue #91): research/models/NAME.json names a maker (script,
+blend or mpfb), and `assets add make:NAME` builds research/assets/NAME.glb once, again only when it changed."""
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from manimvox import assets
+from manimvox.shots import makers
+from manimvox.shots.makers import MakerError, age_value, load_recipe
+
+
+def _project(tmp_path: Path, **recipes) -> Path:
+    root = tmp_path / "proj"
+    (root / "research" / "models").mkdir(parents=True)
+    (root / "series.json").write_text(json.dumps({"series": "T", "experimental": ["shots"]}))
+    (root / "research" / "models" / "thing.py").write_text("import bpy\nbpy.ops.mesh.primitive_cube_add()\n")
+    for name, recipe in recipes.items():
+        (root / "research" / "models" / f"{name}.json").write_text(json.dumps(recipe))
+    return root
+
+
+SCRIPT = {"maker": "script", "file": "research/models/thing.py", "licence": "CC0-1.0", "credit": "Made here"}
+
+
+def _errors(root: Path, name: str) -> str:
+    with pytest.raises(MakerError) as e:
+        load_recipe(root, name)
+    return str(e.value)
+
+
+def test_a_recipe_names_its_maker_and_its_files(tmp_path):
+    root = _project(tmp_path, gear=SCRIPT, robot={"maker": "blend", "file": "research/models/thing.py",
+                                                 "collection": "Robot"})
+    r = load_recipe(root, "gear")
+    assert (r.maker, r.spec["file"], r.spec["addons"], r.spec["licence"]) == (
+        "script", "research/models/thing.py", [], "CC0-1.0")
+    assert [p.name for p in r.inputs] == ["gear.json", "thing.py"]
+    assert "file: 'research/models/thing.py' must be a .blend file" in _errors(root, "robot")
+
+
+@pytest.mark.parametrize(("recipe", "match"), [
+    ({"maker": "maya"}, "maker must be one of script, blend, mpfb, got 'maya'"),
+    ({**SCRIPT, "colour": "red"}, "'colour' not in a script recipe"),
+    ({**SCRIPT, "file": "../x.py"}, "is outside the project"),
+    ({**SCRIPT, "addons": ["ok", "no way"]}, "addons must be a list of add-on module names"),
+    ({**SCRIPT, "reads": ["research/models/none.png"]}, "reads\\[0\\]: 'research/models/none.png' does not exist"),
+    ({"maker": "blend", "file": "research/models/thing.py"}, "collection must be a name"),
+    ({"maker": "mpfb", "body": {"age": 120}}, "body.age must be years from 1 to 90"),
+    ({"maker": "mpfb", "body": {"sex": "other"}}, "body.sex must be \"male\", \"female\" or a number"),
+    ({"maker": "mpfb", "body": {"height": 2}}, "body.height must be a number from 0 to 1"),
+    ({"maker": "mpfb", "body": {"tail": 1}}, "body: 'tail' not one of sex, age"),
+    ({"maker": "mpfb", "rig": "rigify"}, "rig must be one of cmu_mb, mixamo"),
+    ({"maker": "mpfb", "clothes": "suit"}, "clothes must be a list of clothes names"),
+])
+def test_a_recipe_says_everything_wrong_with_it(tmp_path, recipe, match):
+    msg = _errors(_project(tmp_path, bad=recipe), "bad")
+    assert re.search(match, msg), msg
+
+
+def test_no_recipe_and_a_bad_name_say_so(tmp_path):
+    root = _project(tmp_path)
+    assert "no recipe research/models/none.json; write one naming its maker" in _errors(root, "none")
+    assert "'../x' is not a model name" in _errors(root, "../x")
+
+
+def test_a_human_is_described_by_body_and_assets(tmp_path):
+    root = _project(tmp_path, ana={"maker": "mpfb", "body": {"sex": "female", "age": 34, "african": 1},
+                                   "hair": "ponytail01", "clothes": ["female_casualsuit01", "shoes02"]})
+    s = load_recipe(root, "ana").spec
+    assert s["body"]["gender"] == 0.0 and s["body"]["years"] == 34 and s["body"]["race"] == {
+        "african": 1.0, "asian": 0.0, "caucasian": 0.0}
+    assert (s["skin"], s["hair"], s["eyebrows"], s["clothes"], s["rig"]) == (
+        "young_african_female", "ponytail01", "eyebrow001", ["female_casualsuit01", "shoes02"], "cmu_mb")
+    assert [age_value(y) for y in (1, 11, 25, 90)] == [0.0, 0.1875, 0.5, 1.0]
+
+
+def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, monkeypatch):
+    root = _project(tmp_path, gear=SCRIPT)
+    built = []
+
+    def fake_build(root, r, dest, timeout=0):
+        built.append(r.name)
+        dest.write_bytes(b"glTF" + (root / r.spec["file"]).read_bytes())
+
+    monkeypatch.setattr(makers, "build", fake_build)
+    p = assets.plan(root, "make:gear")
+    assert p.question().startswith("Build make:gear with Blender and save it as research/assets/gear.glb? "
+                                   "Licence CC0-1.0, stated in research/models/gear.json. Credit: Made here")
+    with pytest.raises(assets.AssetError, match="not built: Build make:gear"):
+        assets.fetch(root, p, confirm=lambda q: False)
+    assets.fetch(root, p, confirm=lambda q: True)
+    assert built == ["gear"] and assets.plan(root, "make:gear").present  # unchanged: nothing to build
+    facts = (root / "FACTS.md").read_text()
+    assert "`research/assets/gear.glb` — research/models/gear.json. Licence: CC0-1.0" in facts and "Made " in facts
+
+    (root / "research" / "models" / "thing.py").write_text("import bpy\nbpy.ops.mesh.primitive_uv_sphere_add()\n")
+    again = assets.plan(root, "make:gear")
+    assert again.replace and not again.present and "again, as its recipe changed," in again.question()
+    assets.fetch(root, again, confirm=lambda q: True)
+    assert built == ["gear", "gear"] and b"sphere" in (root / "research" / "assets" / "gear.glb").read_bytes()
+    facts2 = (root / "FACTS.md").read_text()
+    assert facts2.count("`research/assets/gear.glb`") == 1 and facts2 != facts  # its line says what is there now
+
+    (root / "research" / "assets" / "gear.glb").write_bytes(b"changed by hand")  # never built over
+    with pytest.raises(assets.AssetError, match="already exists and is not the model make:gear made"):
+        assets.plan(root, "make:gear")
+
+
+def test_a_script_model_needs_a_licence_and_a_human_is_cc0(tmp_path, monkeypatch):
+    root = _project(tmp_path, gear={**SCRIPT, "licence": "", "credit": ""},
+                    ana={"maker": "mpfb", "body": {"sex": "male"}})
+    with pytest.raises(assets.AssetError, match="the licence is unknown"):
+        assets.plan(root, "make:gear")
+    assert assets.plan(root, "make:gear", licence="CC-BY-4.0", credit="Me").licence == "CC-BY-4.0"
+    p = assets.plan(root, "make:ana")
+    assert (p.licence, p.licence_basis) == ("CC0-1.0", "detected from MPFB in Blender")
+    assert p.credit.startswith("Human made with MPFB")
+
+
+def test_making_models_is_experimental(tmp_path):
+    root = _project(tmp_path, gear=SCRIPT)
+    (root / "series.json").write_text(json.dumps({"series": "T"}))
+    with pytest.raises(Exception, match="experimental and off"):
+        assets.plan(root, "make:gear")
+
+
+# ---- in Blender ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.blender
+def test_blender_makes_a_model_from_a_script_and_from_a_blend(tmp_path):
+    from manimvox.shots.blender_app import require_blender
+    from manimvox.shots.shot import gltf_json
+
+    from .test_shots import _blender
+
+    _blender()
+    root = _project(tmp_path)
+    (root / "research" / "models" / "gear.py").write_text(
+        "import bpy\n"
+        "bpy.ops.mesh.primitive_cylinder_add()\n"
+        "o = bpy.context.object\n"
+        "o.keyframe_insert('rotation_euler', frame=1)\n"
+        "o.rotation_euler.z = 1\n"
+        "o.keyframe_insert('rotation_euler', frame=24)\n"
+        "o.animation_data.action.name = 'Spin'\n"
+        "bpy.ops.object.camera_add()\n")  # not a model: left out
+    (root / "research" / "models" / "gear.json").write_text(json.dumps({**SCRIPT, "file": "research/models/gear.py"}))
+    makers.build(root, load_recipe(root, "gear"), root / "gear.glb")
+    doc = gltf_json(root / "gear.glb")
+    assert [a["name"] for a in doc["animations"]] == ["Spin"] and len(doc["meshes"]) == 1  # its clip goes with it
+
+    import subprocess
+
+    blender, _v = require_blender()
+    subprocess.run([str(blender), "-b", "--factory-startup", "--python-expr",
+                    ("import bpy\n"
+                    "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+                    "c = bpy.data.collections.new('Robot'); bpy.context.scene.collection.children.link(c)\n"
+                    "bpy.ops.mesh.primitive_monkey_add(); o = bpy.context.object\n"
+                    "[col.objects.unlink(o) for col in o.users_collection]; c.objects.link(o)\n"
+                    f"bpy.ops.wm.save_as_mainfile(filepath={str(root / 'research/models/robot.blend')!r})\n")],
+                   capture_output=True, check=True, timeout=300)
+    (root / "research" / "models" / "robot.json").write_text(json.dumps(
+        {"maker": "blend", "file": "research/models/robot.blend", "collection": "Robot", "licence": "CC0-1.0",
+         "credit": "Me"}))
+    makers.build(root, load_recipe(root, "robot"), root / "robot.glb")
+    assert len(gltf_json(root / "robot.glb")["meshes"]) == 1
+    (root / "research" / "models" / "robot.json").write_text(json.dumps(
+        {"maker": "blend", "file": "research/models/robot.blend", "collection": "Arm"}))
+    with pytest.raises(MakerError, match="robot.blend has no collection 'Arm' \\(it has: Robot\\)"):
+        makers.build(root, load_recipe(root, "robot"), root / "arm.glb")
+
+
+@pytest.mark.blender
+def test_blender_makes_a_human_with_mpfb_whose_bones_take_cmu_motion(tmp_path):
+    from manimvox.shots.shot import _bone_key, gltf_json
+
+    from .test_shots import _blender
+
+    _blender()
+    root = _project(tmp_path, ana={"maker": "mpfb", "body": {"sex": "female", "age": 30},
+                                   "clothes": ["female_casualsuit01"]})
+    try:
+        makers.build(root, load_recipe(root, "ana"), root / "ana.glb")
+    except MakerError as e:
+        if "MPFB is not installed" in str(e) or "MPFB has no" in str(e):
+            pytest.skip(str(e))
+        raise
+    doc = gltf_json(root / "ana.glb")
+    bones = {doc["nodes"][j]["name"] for s in doc["skins"] for j in s["joints"]}
+    cmu = {"Hips", "LeftUpLeg", "LeftLeg", "LeftFoot", "Spine", "Neck", "Head", "LeftArm", "LeftForeArm"}
+    assert {_bone_key(b) for b in cmu} <= {_bone_key(b) for b in bones}
+    assert not any(m.get("extras", {}).get("targetNames") for m in doc["meshes"])  # its shape is baked in
+    with pytest.raises(MakerError, match="MPFB has no clothes named 'cape'"):
+        (root / "research" / "models" / "ana.json").write_text(json.dumps({"maker": "mpfb", "clothes": ["cape"]}))
+        makers.build(root, load_recipe(root, "ana"), root / "cape.glb")

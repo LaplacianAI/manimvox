@@ -758,8 +758,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = s.add_subparsers(dest="action", metavar="<action>", required=True)
     a = sub.add_parser("add", help="download a file after asking, and record its source, licence and credit")
     a.add_argument("url", help="a URL (Zenodo, Wikimedia Commons, Poly Haven https://polyhaven.com/a/<id>, "
-                   "Smithsonian 3D, or any https file), bodyparts3d:<part> such as bodyparts3d:heart, or a file on "
-                   "this machine (a Fab or Megascans download)")
+                   "Smithsonian 3D, or any https file), bodyparts3d:<part> such as bodyparts3d:heart, make:<name> for "
+                   "a model made in Blender from research/models/<name>.json, or a file on this machine (a Fab or "
+                   "Megascans download)")
     a.add_argument("--licence", default="", metavar="ID", help="the licence the source states (needed unless "
                    "Zenodo, Wikimedia Commons, Poly Haven or BodyParts3D publish it), e.g. CC-BY-4.0")
     a.add_argument("--resolution", default="", help="a Poly Haven size: 1k, 2k, 4k, 8k (default 2k for an HDRI, "
