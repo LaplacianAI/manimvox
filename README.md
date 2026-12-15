@@ -46,6 +46,8 @@ The agent asks before it installs anything, downloads a model, fetches from the 
 - **3D when depth is the idea:** `Episode3D` adds Manim's tilting, orbiting camera to an episode, with the header and progress bar kept flat on screen.
 - **Screenshots and screen recordings:** for product demos and UI changes. The agent captures with its own browser or computer-use tools; manimvox zooms into a region, spotlights it, adds callouts and an animated cursor, all timed to the narration.
 - **3D models from files:** a glTF (Blender's export), OBJ or STL model drawn by Manim so its camera orbits it and parts can be picked out (the `mesh-model` block), or rendered with real lighting and animations as a clip (`from_model`).
+- **GPU layers (experimental):** shaders drawn under, over or after Manim's picture (light, glow, clouds, bloom, grain), on a GPU or a CPU driver, with Manim's text still crisp on top. Off unless you turn it on. [Guide](https://laplacianai.github.io/manimvox/gpu/).
+- **Realistic 3D shots (experimental):** a lit, textured model rendered by Blender (a scanned heart, a machine) under Manim's picture, its camera and motion timed to the narration. Models from Poly Haven, Smithsonian 3D, BodyParts3D or your own files; finals render locally, on a Flamenco farm or on Modal, after asking. Off unless you turn it on. [Guide](https://laplacianai.github.io/manimvox/shots/).
 - **A theme per video:** colours and fonts come from the project's `series.json`, never from a fixed preset.
 - **Cross-platform:** macOS, Linux and Windows, with no system ffmpeg (audio and video are decoded with PyAV).
 
@@ -99,6 +101,8 @@ The development version installs from GitHub: `uv tool install "manimvox[kokoro]
 | `plotly` | Plotly charts as scenes (Kaleido needs Chrome on the machine) |
 | `trimesh` | 3D model files for the `mesh-model` block |
 | `pyvista` | 3D models and scans rendered with lighting as clips (`from_model`, `from_pyvista`; needs OpenGL 3.2: a graphics driver, or on a Linux server `sudo apt install libegl1 libosmesa6`, or on a Windows server Mesa's `opengl32.dll`) |
+| `gpu` | GPU layers (experimental): `wgpu`, and `playwright` for the Chromium fallback |
+| `modal` | Render 3D shots on Modal's cloud GPUs (experimental; costs money) |
 | `agno`, `langchain`, `pydantic-ai`, `openai-agents`, `crewai`, `llamaindex`, `haystack`, `google-adk` | Tools for that agent framework (see [Use it from a Python agent framework](https://laplacianai.github.io/manimvox/agents/#use-it-from-a-python-agent-framework)) |
 
 <!-- --8<-- [end:installation] -->
@@ -363,7 +367,10 @@ A runnable script for each framework is in [`examples/agents/`](https://github.c
 | `manimvox assets add URL [--licence ID] [--credit TEXT] [--name FILE] [--resolution SIZE] [--non-commercial] [--yes]` | Fetch a model, scan, dataset or image into `research/assets/` after asking, and record its source, licence and credit line in `research/assets.json` and `FACTS.md`; a licence that does not allow the use is refused |
 | `manimvox assets list` | The assets fetched into this project |
 | `manimvox join [EP ...] [-o OUT.mp4] [--no-cards]` | Join rendered episodes into one video with a title card (each episode keeps its own end card) |
-| `manimvox doctor` | System libraries, fonts and voice engines |
+| `manimvox doctor` | System libraries, fonts, voice engines and Blender |
+| `manimvox experimental [on\|off NAME]` | List the experimental features (`gpu`, `shots`), or turn one on or off for this project |
+| `manimvox gpu status\|preview` | Experimental: which GPU renderers work here, and one frame of a GPU block |
+| `manimvox shots status\|check\|preview\|render\|presets` | Experimental: realistic 3D shots rendered by Blender (`shots/NAME.json`) |
 
 `EP` can be written `ep01`, `1`, or the episode's file stem. Commands exit non-zero on any failed check. Without a terminal, manimvox never prompts: pass `--yes` (or set `MANIMVOX_ASSUME_YES=1`) to allow downloads, and `--yes` (or `MANIMVOX_ALLOW_ONLINE=1`) to send narration to an online voice.
 
@@ -440,6 +447,8 @@ Install the `matplotlib` or `plotly` extra for them (see the extras table). Plot
 
 `"gpu": {"enabled": true, "renderer": "auto", "text": "crisp", "bloom": 0, "grain": 0, "vignette": 0}` (experimental: needs the `gpu` feature and `manimvox[gpu]`) draws an episode's GPU layers and the built-in effects. A block's `layer` puts it under Manim's picture, over it, or after it (`post`, an effect that reads the frame). `bloom`, `grain` and `vignette` go from 0 (off) to 1. With `text` `"crisp"` (the default) Manim's picture stays on top, untouched by any layer or effect; `"soft"` lets over and post layers and the effects reach it too. An episode makes one with `sky = self.gpu("nebula-bg", hue="accent")`, whose `show()`, `hide()`, `pulse()` and `set(...)` are animations on the narration clock. `renderer` is an id from `manimvox gpu status`. With no working renderer a render stops before Manim, unless you pass `--gpu-fallback`, which leaves the layers and effects out; a draft leaves them out with a warning. A final render stopped while it composites (a crash, a lost device, Ctrl-C) keeps its work: run the same `render` again and, if nothing in the project changed, it skips Manim and goes on from the last whole 10 seconds.
 
+`"shots": {"engine": "blender", "where": "local"}` (experimental: needs the `shots` feature and Blender 4.2 or later) sets how realistic 3D shots render. `engine` is `blender` (the default) or `fake`, flat colours for tests. `where` is the target for finals: `local`, `flamenco` (with `"flamenco": {"manager": "http://farm.local:8080"}`) or `modal` (with `"modal": {"gpu": "L40S", "gpus": 10}`; needs `manimvox[modal]`). Previews and drafts render here unless `--where` says otherwise. A farm or Modal receives the shot's scene and files, so a render there asks first: pass `--yes` or set `MANIMVOX_ALLOW_UPLOAD=1`. See [Realistic 3D shots](https://laplacianai.github.io/manimvox/shots/).
+
 <!-- --8<-- [end:blocks] -->
 
 <!-- --8<-- [start:configuration] -->
@@ -465,7 +474,7 @@ Install the `matplotlib` or `plotly` extra for them (see the extras table). Plot
 
 `pron` holds pairs of regex and spoken form, applied to what the voice says and never to the subtitles. Common terms such as API, JSON and SQL are already handled.
 
-`experimental` lists experimental features this project turns on, such as `["gpu"]` (GPU shader blocks). They are off by default and may change or go away; `manimvox experimental` lists them and `manimvox experimental on|off NAME` changes this list (only a person, or an agent running that command after asking you, can: the agent tools only list). A name that is no longer a feature is ignored.
+`experimental` lists experimental features this project turns on, such as `["gpu"]` (GPU shader blocks) or `["shots"]` (realistic 3D shots). They are off by default and may change or go away; `manimvox experimental` lists them and `manimvox experimental on|off NAME` changes this list (only a person, or an agent running that command after asking you, can: the agent tools only list). A name that is no longer a feature is ignored.
 
 ### Themes
 
@@ -502,6 +511,8 @@ Optional keys:
 | `MANIMVOX_ALLOW_ONLINE` | `1` agrees to send the narration text to an online voice without asking |
 | `MANIMVOX_NPM_REGISTRY` | npm registry `manimvox skills install` fetches the `skills` CLI from. Default: `https://registry.npmjs.org/`; a project's `.npmrc` is ignored |
 | `MANIMVOX_EXPERIMENTAL` | Experimental features to turn on everywhere, separated by commas, such as `gpu`; adds to a project's `experimental` list |
+| `MANIMVOX_ALLOW_UPLOAD` | `1` agrees to send a 3D shot's scene and files to a render farm or a cloud GPU without asking |
+| `MANIMVOX_BLENDER` | Path to Blender, for 3D shots (experimental); otherwise `PATH` and Blender's usual install places are searched |
 | `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, `SARVAM_API_KEY`, `GNANI_API_KEY` | Keys for the online engines |
 
 <!-- --8<-- [end:configuration] -->

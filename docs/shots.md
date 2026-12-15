@@ -1,0 +1,138 @@
+# Realistic 3D shots (experimental)
+
+A realistic 3D shot is a lit, textured, film-quality picture of a model: a scanned heart, a machine, a room. [Blender](https://www.blender.org/) renders it, and manimvox lays it under Manim's picture, so labels, arrows and equations stay crisp on top, timed to the narration. Manim's own 3D ([3D models and data](3d.md)) is for diagrams and cut-aways; a shot is for when the thing should look real.
+
+Shots are experimental: they are off unless you turn them on, and they may change. A project that does not use them is not affected. Planned work is in the [roadmap](roadmap.md).
+
+## Turn them on
+
+```bash
+manimvox experimental on shots       # in the project folder: adds "shots" to series.json's "experimental"
+manimvox shots status                # which render engines work here
+manimvox doctor                      # also lists Blender
+```
+
+You need [Blender](https://www.blender.org/download/) 4.2 or later. manimvox finds it from `MANIMVOX_BLENDER`, then `PATH`, then its usual install place. It runs Blender as a separate program and never installs it. An agent never turns the feature on by itself: its tools only list experimental features. See [Experimental features](experimental.md).
+
+## A shot
+
+A shot is `shots/NAME.json` in the project:
+
+```json
+{"assets": {"heart": {"file": "research/assets/heart.glb"}},
+ "world": {"hdri": "studio"},
+ "camera": {"lens": 50, "moves": [{"from": "open", "to": "close", "move": "orbit", "amount": 90}]},
+ "marks": ["open", "close"]}
+```
+
+- **Models:** `.glb` or `.gltf` files in the project. A `.gltf`'s `.bin` and textures must be in the project too. A shot reads no file outside the project.
+- **Light:** `world.hdri` is one of Blender's CC0 studio HDRIs (`studio`, `city`, `courtyard`, `forest`, `interior`, `night`, `sunrise`, `sunset`) or a `.exr` or `.hdr` file in the project.
+- **Camera:** `lens`, `elevation`, and `dof` (depth of field) on one asset. Its moves go between two named marks: `orbit`, `push_in`, `pull_out` and `crane`, each with an `amount`.
+- **Marks:** named moments. `start` and `end` are marks every shot has.
+
+A key the shot does not know is an error, and every fault is listed at once. Each model stands where its own file places it: parts exported from one scene line up, but models made apart overlap, so use one model per shot unless its parts were exported together.
+
+## Look, fix, preview
+
+```bash
+manimvox shots check heart                    # faults, and models with no licence on record
+manimvox shots preview heart --at close       # one frame, 960x540, EEVEE, a few seconds
+manimvox shots render heart                   # every frame as a draft
+manimvox shots render heart --quality final   # 1920x1080, 30 fps, Cycles
+```
+
+Preview a frame, look at it, fix the shot, preview again. An unchanged frame comes from the cache. A draft is 854x480 at 10 fps in EEVEE. A final uses Cycles with motion blur and depth of field and takes about a minute a frame on a laptop, so render one only when you want it. Frames are cached by everything the picture depends on (the shot, its timing, the model and HDRI bytes, Blender's version), and an interrupted render goes on from the frames already there.
+
+On its own, a shot's marks are 2 seconds apart unless `--time MARK=SECONDS` or `--length SECONDS` says otherwise. In an episode, the narration places them.
+
+`manimvox shots status` lists the render engines: `blender`, and `fake`, flat colours for tests. The agent tools `shots_status`, `check_shot`, `preview_shot`, `render_shot` and `list_presets` do the same without a shell.
+
+## Presets
+
+Presets name a look so you do not tune numbers. They are optional. `manimvox shots presets` lists them.
+
+- **Material**, per asset: `"heart": {"file": "...", "material": "muscle", "color": "#a52a2a"}`. One of `skin`, `bone`, `muscle`, `blood`, `metal`, `glass`, `plastic`, `xray`; `color` tints it. Without one, the model keeps the materials in its file.
+- **Light:** `"world": {"light": "clinical"}`. One of `studio`, `clinical`, `dramatic`, `sunset`, `night`: each picks an HDRI, a background and lamps around the subject.
+- **Camera moves** besides the four above: `dolly` (slide sideways), `handheld` (a gentle shake) and `rack_focus` (moves the focus to another asset; needs `camera.dof`, and shows in a final only).
+- **Your own:** `shots/presets.json` adds materials and lights, each starting from a built-in with `like` and changing a few values.
+
+```json
+{"materials": {"enamel": {"like": "bone", "color": "#f4f1e8", "roughness": 0.15, "coat": 0.5}},
+ "lights": {"lab": {"like": "clinical", "background": "#ffffff",
+                    "lamps": [{"kind": "area", "azimuth": -40, "elevation": 45, "power": 800, "kelvin": 6500}]}}}
+```
+
+## Motion
+
+A shot's `motion` list moves any model between two marks. It is generic: a gear turning, a heart beating, a valve opening, a part sliding out of a machine, a figure walking.
+
+```json
+"motion": [{"asset": "pump", "play": "Spin", "from": "start", "to": "end", "loop": true},
+           {"asset": "lid", "move": [0, 0.6, 0], "turn": 30, "from": "open", "to": "close"},
+           {"asset": "walker", "bvh": "research/assets/walk.bvh", "from": "open", "to": "end"}]
+```
+
+- **`play`** runs one of the model's own glTF animations, by name, by `#N` (from 0) for an unnamed one, or `true` when it has only one. `speed` (1) plays it faster or slower. `loop` (false) starts it over until `to`; otherwise it plays once and holds its last pose. `shots check` names the animations a model has when you name one it lacks. A model with animations that no `play` runs stands still in its first animation's first pose. Playing a model's own animations needs Blender 4.4 or later. A model whose animations differ only by a number (`Walk`, `Walk.001`) cannot play them, as Blender numbers names so; morph (shape-key) animation is not played.
+- **`bvh`** puts a BVH motion capture on the model's skeleton. Its joints pair with the model's bones by name, ignoring case, `_` and a prefix such as `mixamorig:`; when the names differ, pair them in `"bones": {"Hips": "torso_joint_1"}`. `shots check` warns about joints left without a bone; those stay still. `face` (degrees) turns the figure about the vertical when it faces another way than the model. Record a `.bvh` like any asset: `manimvox assets add FILE --licence ... --credit ...`.
+- **`turn`** (degrees about the vertical), **`move`** (`[right, up, toward the camera]`, in subject radii) and **`scale`** (a factor) move the whole model, eased between the two marks. They work on any model, animated or not, and several may overlap. To play a clip and move the model too, give each its own item.
+
+The camera, the lamps and the ground cover every place the models go during the shot, so nothing walks, moves or grows out of the picture; a model that travels far is framed smaller all through the shot. To follow it close instead, move the camera with it (`dolly`, `pull_out`). Preview a few marks to check.
+
+## Models and credits
+
+Every model and HDRI needs a licence and a credit. `manimvox assets add` fetches one and records it; see [Licences](3d.md#licences) for the sources it takes: Poly Haven (CC0), Smithsonian 3D, BodyParts3D (anatomy) and a file on your machine such as a Fab or Megascans download. `shots check` warns about a model with no record. Show the credit on screen.
+
+## In an episode
+
+```python
+heart = self.shot("heart", shown=False)                 # the whole frame, under Manim's picture
+self.say("This is the heart, from the front.", heart.show())
+self.say("Each beat starts here.", heart.mark("beat"))  # the shot's mark "beat" is now
+self.say("Now look inside.", heart.mark("close"), FadeIn(label))
+self.play(heart.hide())
+```
+
+- A shot's own clock starts when it first comes on screen. `mark(NAME)` places one of its marks at the moment the play holding it begins, so the camera's moves follow the voice. A mark the episode does not place comes 2 seconds after the one before. Place each mark once, in the order the shot lists them.
+- `place="framed", box=MOBJECT` shows the shot inside that mobject's bounds, rendered at the box's own shape, so nothing is cropped. The default is the whole frame.
+- `manimvox draft` renders each shot as a draft; `manimvox render` renders them as finals. Both reuse a shot's frames while the shot, its files and its marks are unchanged, and lay them over the ground, with GPU layers and Manim on top.
+
+## Where it renders
+
+A final in Cycles takes about a minute a frame, so it can render elsewhere. Previews and drafts render on this machine unless `--where` says otherwise. `series.json` `"shots": {"where": ...}`, or `--where` on `manimvox shots render` and `manimvox render`, chooses where finals go: `local`, `flamenco` or `modal`. `--where local` renders here whatever `series.json` says.
+
+### On a Flamenco farm
+
+```json
+"shots": {"where": "flamenco", "flamenco": {"manager": "http://farm.local:8080"}}
+```
+
+[Flamenco](https://flamenco.blender.org/) is Blender Studio's open render manager, and you run the farm. manimvox copies the shot's job, the Blender bridge and the project files it reads to the farm's shared storage (which must be mounted on this machine), submits the job and copies each frame back as it lands. Once, copy the job type `manimvox_shot.js` (`manimvox shots status` prints its path) into the `scripts` folder next to `flamenco-manager`. It needs Flamenco 3.5 or later and Blender 4.2 or later on every worker. A job that is still running when manimvox stops is waited for on the next run, not submitted twice.
+
+### On Modal's cloud GPUs
+
+```json
+"shots": {"where": "modal", "modal": {"gpu": "L40S", "gpus": 10}}
+```
+
+[Modal](https://modal.com/) rents GPUs billed by the second to your Modal account. Install `manimvox[modal]` and log in with `modal token new`. Each render builds an image with Blender's Linux build, uses a Volume that lasts only for that render, renders a few frames a call on up to `gpus` GPUs at once, and brings the frames back as they finish. A call that runs longer than `timeout` minutes (60) is stopped, so a GPU that hangs costs that much at most. A rerun renders only the frames still missing.
+
+RunPod and Vast.ai are not supported yet: they are open issues, [#99](https://github.com/LaplacianAI/manimvox/issues/99) and [#100](https://github.com/LaplacianAI/manimvox/issues/100), and help is welcome.
+
+### It asks first
+
+A farm or a cloud GPU receives the shot's scene and the project files it reads, and Modal costs money. So the render stops with a question first: what is sent, where, how many frames and about how long, estimated from the project's earlier renders. Modal's question also says the GPU's hourly price. Agree with `--yes` or `MANIMVOX_ALLOW_UPLOAD=1`. `MANIMVOX_ASSUME_YES=1` is not that agreement, and with no terminal and no flag the answer is no. An episode asks once, and only for a shot with frames to render, so a cached final needs no farm.
+
+## When something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `Realistic 3D shots are experimental and off` | `manimvox experimental on shots`, or set `MANIMVOX_EXPERIMENTAL=shots` |
+| Blender is not found | install Blender 4.2 or later, or set `MANIMVOX_BLENDER` to its path; `manimvox doctor` lists what it found |
+| a model is flagged with no licence | `manimvox assets add` it, or record its source and credit |
+| a model that travels looks small | the camera frames its whole path: move the camera with it (`dolly`, `pull_out`) or shrink the motion |
+| `playing a model's own animations needs Blender 4.4` | install Blender 4.4 or later |
+| a render on a farm or Modal stops with a question | agree with `--yes` or `MANIMVOX_ALLOW_UPLOAD=1`, after checking the estimate |
+
+## Licence
+
+The bridge that runs inside Blender, `src/manimvox/shots/blender/`, is GPL-3.0-or-later, as Blender requires of code that uses its Python API. The rest of manimvox stays MIT: it only starts Blender as a separate program and hands it a JSON file. Videos you make are yours.
