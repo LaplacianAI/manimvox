@@ -538,17 +538,24 @@ def _bvh_clip(model: Path, item: dict, at: str, root: Path, number, inside, erro
     try:
         doc = gltf_json(model)
         nodes = doc.get("nodes") or []
-        bones = list(dict.fromkeys(nodes[j].get("name") or f"node{j}" for s in doc.get("skins") or []
-                                   for j in s.get("joints") or []))
+        names = [nodes[j].get("name") or f"node{j}"
+                 for j in dict.fromkeys(j for s in doc.get("skins") or [] for j in s.get("joints") or [])]
+        bones = list(dict.fromkeys(names))
     except (OSError, ValueError, IndexError, TypeError, AttributeError) as e:
         errors.append(f"{at}: {model.name} is not a readable glTF: {e}")
         return None
     if not bones:
         errors.append(f"{at}: {model.name} has no skeleton (a glTF skin) to put the motion on")
         return None
+    # Blender renames a bone whose name another bone has (Bone.001) or that is over 63 bytes, so no pair can name it
+    renamed = {n for n in names if names.count(n) > 1 or len(n.encode()) > 63}
     given = item.get("bones")
     if given is None:
-        mine = {_bone_key(b): b for b in bones}
+        keyed: dict[str, list[str]] = {}
+        for b in bones:
+            if b not in renamed:
+                keyed.setdefault(_bone_key(b), []).append(b)
+        mine = {k: bs[0] for k, bs in keyed.items() if len(bs) == 1}  # two bones of one loose name: neither, unsure
         pairs = [(j, mine[_bone_key(j)]) for j in joints if _bone_key(j) in mine]
         unpaired = tuple(j for j in joints if _bone_key(j) not in mine)
         if not pairs:
@@ -567,6 +574,10 @@ def _bvh_clip(model: Path, item: dict, at: str, root: Path, number, inside, erro
                 errors.append(f"{at}.bones: {j!r} is not a joint of {path.name} ({', '.join(joints)})")
             elif not isinstance(b, str) or b not in bones:
                 errors.append(f"{at}.bones.{j} must be a bone of {model.name} ({', '.join(bones)}), got {b!r}")
+            elif b in renamed:
+                errors.append(f"{at}.bones.{j}: Blender renames the bone {b} of {model.name} ("
+                              f"{'another bone has its name' if names.count(b) > 1 else 'its name is over 63 bytes'}),"
+                              " so it cannot be paired; give it a name of its own in the model")
             else:
                 pairs.append((j, b))
         taken = [b for _, b in pairs]
@@ -792,7 +803,7 @@ def placed_at(shot: Shot, when: Timing, asset: str, t: float) -> list[float]:
         if m.asset != asset or m.clip:
             continue
         a, b = when.times[m.start], when.times[m.end]
-        k = ease((t - a) / (b - a))
+        k = (1.0 if t >= a else 0.0) if b <= a else ease((t - a) / (b - a))  # two marks at one time: a cut
         turn += m.turn * k
         x, y, z = x + m.move[0] * k, y + m.move[1] * k, z + m.move[2] * k
         scale *= 1 + (m.scale - 1) * k

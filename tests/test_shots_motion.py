@@ -155,6 +155,8 @@ def test_any_model_turns_moves_and_scales_eased_between_marks(tmp_path):
     assert placed_at(shot, when, "thing", 0) == [0, 0, 0, 0, 1]
     assert placed_at(shot, when, "thing", 2) == [45, 0.5, 0, -0.25, 1.740741]  # halfway through the turn
     assert placed_at(shot, when, "thing", 4) == [90, 1, 0, -0.5, 1]  # doubled, then halved
+    cut = timing(shot, {"open": 2.0, "close": 2.0}, 4.0)  # two marks at one time: the turn and move happen at once
+    assert placed_at(shot, cut, "thing", 1.9)[:2] == [0, 0] and placed_at(shot, cut, "thing", 2.0)[:2] == [90, 1]
 
 
 @pytest.mark.parametrize(("item", "match"), [
@@ -218,6 +220,17 @@ def test_a_bvh_that_does_not_fit_the_model_says_why(tmp_path, extra, models, mat
 
     item = {"asset": "thing", "bvh": "research/assets/walk.bvh", "from": "start", "to": "end", **extra}
     assert re.search(match, _errors(tmp_path, [item], **models)), _errors(tmp_path, [item], **models)
+
+
+def test_a_bone_blender_renames_or_a_loose_name_two_bones_share_is_never_paired_by_guess(tmp_path):
+    long = "B" * 64
+    models = {"m": {"joints": ["Hips", "Left_Up_Leg", "LeftUpLeg", "Spine", "Spine", long]}}
+    item = {"asset": "thing", "bvh": "research/assets/walk.bvh", "from": "start", "to": "end"}
+    c = _shot(tmp_path, [item], **models).motion[0].clip
+    assert c.bones == (("Hips", "Hips"),) and c.unpaired == ("LeftUpLeg",)  # two bones of its loose name: neither
+    for bone, why in (("Spine", "another bone has its name"), (long, "its name is over 63 bytes")):
+        msg = _errors(tmp_path / bone[:5], [{**item, "bones": {"Hips": bone}}], **models)
+        assert f"Blender renames the bone {bone} of m.gltf ({why}), so it cannot be paired" in msg
 
 
 def test_a_motion_changes_the_render_and_is_in_the_job(tmp_path):
@@ -334,7 +347,7 @@ def test_shots_check_and_the_agent_tool_say_what_moves(tmp_path, capsys, monkeyp
             "thing turn 30 move [0, 0.5, 0] start->end", "thing scale 2 close->end"]
     r = tools.check_shot(str(root), "demo")
     assert r.motion == said
-    assert ("motion thing bvh walk.bvh open->end: 1 joint(s) of walk.bvh pair with no bone of the model by name, so "
+    assert ("motion thing bvh walk.bvh open->end: 1 joint(s) of walk.bvh pair with no one bone of the model by name, so "
             "they stay still (LeftUpLeg); pair them in bones if they should move") in r.warnings
     monkeypatch.chdir(root)
     assert main(["shots", "check", "demo"]) == 0
@@ -384,3 +397,41 @@ def test_blender_holds_what_a_clip_leaves_alone_and_frames_where_a_model_goes(tm
         middle = sorted(im.getdata())[w * h // 2]
         shown = sum(abs(v - middle) > 30 for v in im.getdata()) / (w * h)
         assert shown > 0.003, f"the model is not in the frame ({shown:.2%} of it shows it)"  # 1.1% here; 0.03% unframed
+
+
+@pytest.mark.blender
+def test_blender_takes_morph_animation_off_so_a_morphing_model_stands_still(tmp_path):
+    from PIL import Image, ImageChops, ImageStat
+
+    from manimvox.shots.render import render_shot
+
+    from .test_shots import _blender
+
+    _blender()
+    root = _project(tmp_path, {"assets": MODEL, "motion": []}, m={"clips": {}})
+    model = _animated_cube(root / "research" / "assets" / "m.gltf", clips=())
+    doc = json.loads(model.read_text())  # a morph target that stretches the cube up, and an animation of its weight
+    blob = base64.b64decode(doc["buffers"][0]["uri"].split(",", 1)[1])
+    data = b"".join(struct.pack("<3f", 0, 1 if y > 0 else 0, 0) for _x in (0, 1) for y in (-0.5, 0.5) for _z in (0, 1))
+    data += struct.pack("<2f", 0.0, 1.0) + struct.pack("<2f", 0.0, 1.0)
+    at = len(blob)
+    doc["buffers"][0] = {"byteLength": at + len(data),
+                         "uri": "data:application/octet-stream;base64," + base64.b64encode(blob + data).decode()}
+    for off, size in ((0, 96), (96, 8), (104, 8)):
+        doc["bufferViews"].append({"buffer": 0, "byteOffset": at + off, "byteLength": size})
+    n = len(doc["bufferViews"])
+    doc["accessors"] += [{"bufferView": n - 3, "componentType": 5126, "count": 8, "type": "VEC3",
+                          "min": [0, 0, 0], "max": [0, 1, 0]},
+                         {"bufferView": n - 2, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0],
+                          "max": [1]},
+                         {"bufferView": n - 1, "componentType": 5126, "count": 2, "type": "SCALAR"}]
+    k = len(doc["accessors"])
+    doc["meshes"][0]["primitives"][0]["targets"] = [{"POSITION": k - 3}]
+    doc["meshes"][0]["weights"] = [0.0]
+    doc["animations"] = [{"name": "Grow", "samplers": [{"input": k - 2, "output": k - 1}],
+                          "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]}]
+    model.write_text(json.dumps(doc))
+    (root / "shots" / "demo.json").write_text(json.dumps({"assets": MODEL, "world": {"ground": False}}))
+    d = render_shot(root, "demo", "draft", engine="blender", length=1.0)
+    first, last = (Image.open(d.path / f"{n:05d}.png").convert("L") for n in (1, d.frames))
+    assert ImageStat.Stat(ImageChops.difference(first, last)).mean[0] < 0.5  # no play: it does not grow

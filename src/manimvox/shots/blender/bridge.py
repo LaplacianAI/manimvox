@@ -117,8 +117,15 @@ ANIMS = {}  # asset id -> {"objects", "actions" (the ones its import made), "slo
 
 def take_animations(objs, actions):
     """Note which objects each imported animation moves (from the importer's NLA strips, with their action slots),
-    then take the animations off, so a model stands still unless the shot plays one of them."""
+    then take the animations off, so a model stands still unless the shot plays one of them. Shape-key (morph)
+    animation is taken off too, and never played: a model that morphs stands in its first shape."""
     slots = {}
+    for o in objs:
+        keys = getattr(o.data, "shape_keys", None) if o.type == "MESH" else None
+        if keys is not None and keys.animation_data is not None:
+            for track in list(keys.animation_data.nla_tracks):
+                keys.animation_data.nla_tracks.remove(track)
+            keys.animation_data.action = None
     for o in objs:
         ad = o.animation_data
         if ad is None:
@@ -494,7 +501,6 @@ def camera(center, radius, parts, job):
     cam.data.clip_end = (far + radius) * 50
     aim = cam.constraints.new("TRACK_TO")
     aim.target, aim.track_axis, aim.up_axis = pivot, "TRACK_NEGATIVE_Z", "UP_Y"
-    bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"  # the track is already eased
     for n, (azimuth, distance, elevation, slide) in enumerate(track, start=1):
         d, e, a = distance * whole, math.radians(elevation), math.radians(azimuth)
         pivot.rotation_euler = (0, 0, a)
@@ -576,6 +582,8 @@ def eevee_device():
 def main():
     job = job_from_argv()
     clear_scene()
+    # every track keyed here is already eased, or keyed on every frame: straight lines between keys
+    bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"
     center, radius, floor, parts = import_models(job["models"], job["root"], job.get("still"))
     world_hdri(hdri_file(job["hdri"], job["root"]), job.get("hdri_strength", 1.0), job.get("hdri_rotation", 0),
                job.get("background"))
@@ -583,9 +591,9 @@ def main():
     lamps(center, radius, job.get("lamps") or [])
     if job.get("ground", True):
         ground(floor, radius)
-    camera(*framed(center, radius, parts, job), parts, job)
     bake_motion(job)
-    bpy.context.scene.frame_set(1)  # each model's middle, for its turn, as the shot starts
+    bpy.context.scene.frame_set(1)  # the models as the shot starts: what the camera frames, each middle for its turn
+    camera(*framed(center, radius, parts, job), parts, job)
     place_assets(job, parts, radius)
     device = use_engine(job)
     say(event="ready", ms=round((time.perf_counter() - t_start) * 1000), device=device,
