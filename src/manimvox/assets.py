@@ -457,12 +457,12 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
     recorded = replace = False
     if dest.exists() and src.recipe:  # made by manimvox: the same recipe is there, or a changed one is built again
         digest = file_digest(dest)
-        mine = [e for e in load(root) if e.get("file") == rel and e.get("url") == record_url
-                and e.get("sha256") == digest]
-        if not mine:
+        ours = [e for e in load(root) if e.get("file") == rel and e.get("url") == record_url]
+        # the file it made, or the one before a rebuild that was cut short (recorded as "was" until it ends)
+        if not any(digest in (e.get("sha256"), e.get("was")) for e in ours):
             raise AssetError(f"{rel} already exists and is not the model {record_url} made; pass --name to save it "
                              "under another name")
-        present = mine[-1].get("recipe") == src.recipe
+        present = any(e.get("sha256") == digest and e.get("recipe") == src.recipe for e in ours)
         replace = not present
     elif dest.exists():
         digest = file_digest(dest)
@@ -570,6 +570,9 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
                                      "the source publishes; the file was discarded")
                 if dest.exists() and not p.replace:
                     raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
+                if p.replace:  # the record names both until the new file is in place, so a cut-short rebuild is ours
+                    record(root, Fetched(p, part, file_digest(part), part.stat().st_size, False),
+                           today or datetime.date.today(), was=file_digest(dest))
                 os.replace(part, dest)
             done = True
         finally:
@@ -595,7 +598,7 @@ def load(root: Path) -> list[dict]:
         raise AssetError(f"{ASSETS_JSON} is not valid JSON; fix or remove it") from None
 
 
-def record(root: Path, f: Fetched, today: datetime.date) -> None:
+def record(root: Path, f: Fetched, today: datetime.date, was: str = "") -> None:
     p = f.plan
     entry = {"url": p.url, "page": p.page, "file": p.file, "sha256": f.sha256, "bytes": f.bytes,
              "licence": p.licence, "licence_stated": p.licence_stated, "licence_detected": p.licence_detected,
@@ -603,6 +606,8 @@ def record(root: Path, f: Fetched, today: datetime.date) -> None:
              "fetched": today.isoformat()}
     if p.recipe:  # what the model was made from, so a changed recipe is built again
         entry["recipe"] = p.recipe
+    if was:  # a rebuild under way: the file it replaces is still ours
+        entry["was"] = was
     if p.parts:  # the files it reads, beside it: covered by the same record
         entry["parts"] = [x.path for x in p.parts]
     items = [a for a in load(root) if a.get("file") != p.file] + [entry]

@@ -128,6 +128,48 @@ def test_what_a_model_is_made_from_is_its_inputs_where_they_are_and_the_maker_ve
     assert "with the add-ons add_mesh_extra_objects" in assets.plan(root, "make:gear").question()
 
 
+def test_a_rebuild_cut_short_is_built_again_not_refused(tmp_path, monkeypatch):
+    root = _project(tmp_path, gear=SCRIPT)
+    monkeypatch.setattr(makers, "build", lambda root, r, dest, timeout=0: dest.write_bytes(
+        b"glTF" + (root / r.spec["file"]).read_bytes()))
+    assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
+    (root / "research" / "models" / "thing.py").write_text("import bpy  # changed\n")
+    real_replace = assets.os.replace
+    monkeypatch.setattr(assets.os, "replace", lambda a, b: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):  # stopped between the record and the new file
+        assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
+    monkeypatch.setattr(assets.os, "replace", real_replace)
+    again = assets.plan(root, "make:gear")  # the old file is still ours: built again
+    assert again.replace
+    assets.fetch(root, again, confirm=lambda q: True)
+    assert b"changed" in (root / "research" / "assets" / "gear.glb").read_bytes()
+    assert "was" not in assets.load(root)[-1] and assets.plan(root, "make:gear").present
+
+
+def test_a_new_licence_or_credit_for_a_made_model_is_recorded_without_a_rebuild(tmp_path, monkeypatch):
+    root = _project(tmp_path, gear={**SCRIPT, "licence": "", "credit": ""})
+    built = []
+    monkeypatch.setattr(makers, "build", lambda root, r, dest, timeout=0: built.append(1) or dest.write_bytes(b"g"))
+    assets.fetch(root, assets.plan(root, "make:gear", licence="CC0-1.0", credit="Me"), confirm=lambda q: True)
+    p = assets.plan(root, "make:gear", licence="CC-BY-4.0", credit="Me, CC BY")
+    assert p.present
+    assets.fetch(root, p, confirm=lambda q: False)  # nothing to build, so nothing to ask
+    entry = assets.load(root)[-1]
+    assert built == [1] and (entry["licence"], entry["credit"]) == ("CC-BY-4.0", "Me, CC BY")
+    assert "Licence: CC-BY-4.0" in (root / "FACTS.md").read_text()
+
+
+def test_a_makehuman_pack_licence_is_cc0_however_it_is_written():
+    import ast
+
+    source = (Path(makers.__file__).parent / "blender" / "make.py").read_text()
+    fn = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "is_cc0")
+    space: dict = {"re": re}
+    exec(compile(ast.Module([fn], []), "make.py", "exec"), space)  # noqa: S102 - make.py needs Blender to import
+    assert all(space["is_cc0"](t) for t in ("CC0", "cc0", "CC0-1.0", "CC0 1.0 Universal", "Public Domain (CC0)"))
+    assert not any(space["is_cc0"](t) for t in ("", "CC-BY-4.0", "CC BY-SA", "AGPL"))
+
+
 def test_a_script_model_needs_a_licence_and_a_human_is_cc0(tmp_path, monkeypatch):
     root = _project(tmp_path, gear={**SCRIPT, "licence": "", "credit": ""},
                     ana={"maker": "mpfb", "body": {"sex": "male"}})

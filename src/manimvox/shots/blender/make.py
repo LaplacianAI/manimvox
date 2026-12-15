@@ -21,6 +21,7 @@ that hold them) is saved as one .glb at `out`, with its animations and its modif
 `MANIMVOX {json}`, as the bridge does."""
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -89,14 +90,12 @@ def make_mpfb(spec, root, install):
     found = [m.__name__ for m in addon_utils.modules() if m.__name__.rsplit(".", 1)[-1] == "mpfb"]
     if not found:
         raise SystemExit(f"MPFB is not installed in this Blender: {install}")
-    mpfb = enable(found[0])
+    enable(found[0])
     services = f"{found[0]}.services"
     HumanService = __import__(f"{services}.humanservice", fromlist=["HumanService"]).HumanService
     TargetService = __import__(f"{services}.targetservice", fromlist=["TargetService"]).TargetService
     AssetService = __import__(f"{services}.assetservice", fromlist=["AssetService"]).AssetService
     ExportService = __import__(f"{services}.exportservice", fromlist=["ExportService"]).ExportService
-    bundled = Path(mpfb.__file__).parent  # the extension's own assets: CC0, as its licence says
-
     def asset(name, kind, ext):
         path = AssetService.find_asset_absolute_path(f"{name}/{name}.{ext}", kind)
         if not path:
@@ -105,8 +104,8 @@ def make_mpfb(spec, root, install):
             hint = f" (it has: {', '.join(have)})" if have else f"; {install}"
             raise SystemExit(f"MPFB has no {kind} named {name!r}{hint}")
         packs = Path(path).parents[2] / "packs"  # <data>/<kind>/<name>/<file>: the packs installed in <data>
-        licence = "CC0" if Path(path).is_relative_to(bundled) else licence_of(name, packs)
-        if licence != "CC0":
+        licence = licence_of(name, packs)  # MPFB bundles no skins, clothes or hair: each comes from a pack
+        if not is_cc0(licence):
             said = licence or f"of no licence on record (no entry for {name!r} in {packs}/*.json)"
             raise SystemExit(f"the {kind} {name!r} is {said}, not CC0: manimvox uses only CC0 MakeHuman assets "
                              "for a human; pick another (or make it with a script recipe stating its licence)")
@@ -140,6 +139,12 @@ def make_mpfb(spec, root, install):
                 o.shape_key_remove(k)
             o.shape_key_remove(keys.key_blocks[0])
     return rig
+
+
+def is_cc0(licence):
+    """Whether a pack's licence text is CC0, however it is written: "CC0", "CC0-1.0", "CC0 1.0 Universal",
+    "Public Domain (CC0)"."""
+    return "cc0" in re.sub(r"[^a-z0-9]", "", licence.lower())
 
 
 def licence_of(name, packs):

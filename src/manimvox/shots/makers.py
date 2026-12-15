@@ -7,8 +7,8 @@ its `maker`:
 
 - `script`: anything Blender can build. `file` is a Blender Python script (in the project) that builds the model in
   an empty scene; `addons` are add-ons it needs enabled (such as "add_mesh_extra_objects", or an extension's
-  "bl_ext.blender_org.NAME"); `reads` are other project files it reads (textures, data), so a change to one
-  rebuilds it. The script runs as the project's own code, like an episode.
+  "bl_ext.blender_org.NAME"); `reads` are the other project files it reads or imports (textures, data, a
+  module of its own), so a change to one rebuilds it: a file not listed there does not. The script runs as the project's own code, like an episode.
 - `blend`: a model already made in Blender. `file` is a .blend in the project and `collection` the collection in it
   to save.
 - `mpfb`: a realistic human from settings alone, made with MPFB (MakeHuman for Blender, an extension the user
