@@ -283,6 +283,37 @@ def test_playing_a_models_animations_needs_blender_4_4(tmp_path, monkeypatch):
     assert engine.check(shot) == []
 
 
+def test_bvh_pairs_stay_on_one_skeleton(tmp_path):
+    root = _project(tmp_path, {"assets": MODEL, "motion": [{"asset": "thing", "bvh": "research/assets/walk.bvh",
+                                                            "from": "start", "to": "end"}]}, **SKELETON)
+    model = root / "research" / "assets" / "m.gltf"
+    doc = json.loads(model.read_text())
+    doc["nodes"].append({"name": "LeftUpLeg"})  # a prop's rig, with a bone of a joint's name
+    doc["skins"] = [{"joints": [0, 2]}, {"joints": [3]}]
+    model.write_text(json.dumps(doc))
+    c = load_shot(root, "demo").motion[0].clip  # by name: the skin most of the joints pair with
+    assert c.bones == (("Hips", "mixamorig:Hips"),) and c.unpaired == ("LeftUpLeg",)
+    shot = json.loads((root / "shots" / "demo.json").read_text())
+    shot["motion"][0]["bones"] = {"Hips": "Spine", "LeftUpLeg": "LeftUpLeg"}
+    (root / "shots" / "demo.json").write_text(json.dumps(shot))
+    with pytest.raises(ShotError, match="the bones are of more than one skeleton"):
+        load_shot(root, "demo")
+
+
+def test_a_gltf_is_read_with_a_byte_order_mark_and_again_when_it_changes(tmp_path):
+    path = tmp_path / "m.gltf"
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"animations": [{"name": "#Walk"}]}).encode())
+    assert gltf_json(path)["animations"][0]["name"] == "#Walk"
+    path.write_text(json.dumps({"animations": []}))
+    assert gltf_json(path)["animations"] == []
+
+
+def test_an_animation_named_with_a_hash_is_named(tmp_path):
+    shot = _shot(tmp_path, [{"asset": "thing", "play": "#Walk", "from": "start", "to": "end"}],
+                 m={"clips": {"#Walk": (0, 1)}})
+    assert (shot.motion[0].clip.index, shot.motion[0].clip.name) == (0, "#Walk")  # Blender finds it by that name
+
+
 def test_a_motion_changes_the_render_and_is_in_the_job(tmp_path):
     from manimvox.shots.render import render_shot
 

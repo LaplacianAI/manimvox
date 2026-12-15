@@ -23,6 +23,7 @@ beating heart, a walking figure), `bvh` puts a motion-capture file on its skelet
 move the whole model, animated or not. An asset with animations that no `play` runs stands still."""
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -435,7 +436,14 @@ def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number,
 
 def gltf_json(path: Path) -> dict:
     """A glTF's JSON: the whole .gltf file, or the first chunk of a .glb (read alone, not the model's data).
-    Raises ValueError for neither."""
+    Raises ValueError for neither. Read once while the file is unchanged, as a check or a compile asks often: the
+    result is shared, so read it, never change it."""
+    st = Path(path).stat()
+    return _gltf_json(str(path), st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+@functools.lru_cache(maxsize=16)
+def _gltf_json(path: str, _mtime: int, _size: int, _inode: int) -> dict:
     with open(path, "rb") as f:
         head = f.read(20)
         if head[:4] == b"glTF":
@@ -445,7 +453,7 @@ def gltf_json(path: Path) -> dict:
             data = f.read(length)
         else:
             data = head + f.read()
-    out = json.loads(data.decode("utf-8"))
+    out = json.loads(data.decode("utf-8-sig"))  # a byte-order mark, as some editors write, is not an error
     if not isinstance(out, dict):
         raise ValueError("not a glTF object")  # noqa: TRY004 - callers catch ValueError for every bad file
     return out
@@ -506,7 +514,8 @@ def _gltf_clip(model: Path, want: object, at: str, errors: list[str]) -> Clip | 
     except (KeyError, IndexError, TypeError, ValueError):
         errors.append(f"{at}: {model.name}'s animation {names[k]} gives no times (sampler inputs need min and max)")
         return None
-    return Clip(start=lo, length=max(0.0, hi - lo), index=k, name=None if names[k].startswith("#") else names[k])
+    named = isinstance(anim, dict) and isinstance(anim.get("name"), str) and bool(anim["name"])
+    return Clip(start=lo, length=max(0.0, hi - lo), index=k, name=names[k] if named else None)
 
 
 def _bone_key(name: str) -> str:
@@ -549,6 +558,7 @@ def _bvh_clip(model: Path, item: dict, at: str, root: Path, number, inside, erro
         names = [nodes[j].get("name") or f"node{j}"
                  for j in dict.fromkeys(j for s in doc.get("skins") or [] for j in s.get("joints") or [])]
         bones = list(dict.fromkeys(names))
+        skins = [{nodes[j].get("name") or f"node{j}" for j in s.get("joints") or []} for s in doc.get("skins") or []]
     except (OSError, ValueError, IndexError, TypeError, AttributeError) as e:
         errors.append(f"{at}: {model.name} is not a readable glTF: {e}")
         return None
@@ -567,6 +577,9 @@ def _bvh_clip(model: Path, item: dict, at: str, root: Path, number, inside, erro
         pairs = [(j, mine[_bone_key(j)]) for j in joints if _bone_key(j) in mine]
         taken = [b for _, b in pairs]
         pairs = [(j, b) for j, b in pairs if taken.count(b) == 1]  # two joints of one loose name: neither either
+        # the motion goes on one skeleton: the skin with the most bones paired (a body, not a prop's rig)
+        best = max(skins, key=lambda sk: sum(b in sk for _, b in pairs))
+        pairs = [(j, b) for j, b in pairs if b in best]
         unpaired = tuple(j for j in joints if j not in dict(pairs))
         if not pairs:
             errors.append(f"{at}: no joint of {path.name} has the name of a bone of {model.name}; pair them in "
@@ -594,6 +607,10 @@ def _bvh_clip(model: Path, item: dict, at: str, root: Path, number, inside, erro
         twice = sorted({b for b in taken if taken.count(b) > 1})
         if twice:
             errors.append(f"{at}.bones: {', '.join(twice)} {'is' if len(twice) == 1 else 'are'} given two joints")
+        if pairs and not any(all(b in sk for _, b in pairs) for sk in skins):
+            errors.append(f"{at}.bones: the bones are of more than one skeleton (glTF skin) of {model.name}; pair "
+                          "bones of one")
+            return None
         if len(pairs) != len(given) or twice:
             return None
         unpaired = ()  # the shot chose its pairs

@@ -223,7 +223,8 @@ def retargeter(aid, clip, root):
     arms = [o for o in ANIMS[aid]["objects"] if o.type == "ARMATURE"]
     if not arms:
         raise SystemExit(f"{aid}: the model has no armature to put {clip['bvh']} on")
-    dst = arms[0]
+    # the armature that holds the paired bones (the shot's check keeps them to one skeleton)
+    dst = max(arms, key=lambda arm: sum(b in arm.data.bones for _, b in clip["bones"]))
     lost = [f"{j} -> {b}" for j, b in clip["bones"] if b not in dst.data.bones or j not in src.data.bones]
     if lost:  # Blender named a bone or joint otherwise than the files do (a duplicate gets .001, say)
         raise SystemExit(f"{aid}: Blender has no bone or joint of these pairs: {', '.join(lost)} (the model's bones "
