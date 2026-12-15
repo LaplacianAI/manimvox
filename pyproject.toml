@@ -42,6 +42,8 @@ dependencies = [
 [project.optional-dependencies]
 # experimental (issue #77): GPU layers. wgpu is the native backend, playwright drives headless Chromium as the fallback
 gpu = ["wgpu>=0.33", "playwright>=1.49"]
+# experimental (issue #91): render a 3D shot's frames on Modal's cloud GPUs (shots.where "modal")
+modal = ["modal>=1.7,<2"]
 kokoro = ["kokoro-onnx>=0.4,<0.7"]
 piper = ["piper-tts>=1.8,<2"]
 edge = ["edge-tts>=7,<8"]

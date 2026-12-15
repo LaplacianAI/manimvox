@@ -101,8 +101,9 @@ def record_timing(root: Path, engine: str, quality: Quality, target: str, second
         pass
 
 
-def estimate(root: Path, engine: str, quality: Quality, target: str, frames: int):
-    """How long `frames` of `quality` take, from this project's renders: timed on `target`, else on this machine."""
+def estimate(root: Path, engine: str, quality: Quality, target: str, frames: int, price=None):
+    """How long `frames` of `quality` take, from this project's renders: timed on `target`, else on this machine;
+    with the target's `price`, what that much GPU time costs."""
     from .targets import Estimate
 
     try:
@@ -113,8 +114,8 @@ def estimate(root: Path, engine: str, quality: Quality, target: str, frames: int
     for where in dict.fromkeys((target, "local")):
         per = data.get(_timing_key(engine, quality.name, where)) if isinstance(data, dict) else None
         if isinstance(per, (int, float)) and per > 0:
-            return Estimate(frames, per * megapixels * frames, where)
-    return Estimate(frames, None)
+            return Estimate(frames, per * megapixels * frames, where, price)
+    return Estimate(frames, None, price=price)
 
 
 def parse_times(items: list[str] | None) -> dict[str, float]:
@@ -222,7 +223,7 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
             files = sum(Path(p).stat().st_size for p in job.files)
         except OSError as e:
             raise ShotsError(f"shot {name} reads {e.filename}, which is gone: {e.strerror}") from None
-        guess = estimate(root, eng.name, q, target.name, len(todo)).text()
+        guess = estimate(root, eng.name, q, target.name, len(todo), target.price(root)).text()
         question = (f"Send shot {name} to {target.destination(root)}? It sends the {eng.name} job and "
                     f"{len(job.files)} project file{'s' if len(job.files) != 1 else ''} ({files / 1e6:.1f} MB) to "
                     f"render {guess}.")

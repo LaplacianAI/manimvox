@@ -374,8 +374,8 @@ def render(project: str, episode: str, voice: str | None = None, allow_download:
         gpu_fallback: With series.json post.gpu on (experimental), render without the GPU layers and effects when no
             GPU renderer works here or the experimental feature "gpu" is off, instead of stopping. The notes say so.
             It changes nothing for an episode without GPU layers or effects.
-        where: EXPERIMENTAL. Where the episode's 3D shots render: "local" or "flamenco"; by default series.json's
-            shots.where, else this machine.
+        where: EXPERIMENTAL. Where the episode's 3D shots render: "local", "flamenco" or "modal"; by default
+            series.json's shots.where, else this machine.
         allow_upload: True only when the user has agreed that the shots' scenes and the project files they read are
             sent to the render farm or cloud GPU `where` names; without it such a render is refused.
     """
@@ -1026,8 +1026,8 @@ def render_shot(project: str, name: str, quality: str = "draft", times: list[str
         quality: draft or final.
         times: When marks happen, as MARK=SECONDS such as ["open=1.5"].
         length: The shot's length in seconds.
-        where: Where it renders: "local" or "flamenco"; by default series.json's shots.where for a final, else this
-            machine. Without allow_upload a farm render is refused with a ToolError holding the question to put to
+        where: Where it renders: "local", "flamenco" or "modal"; by default series.json's shots.where for a final, else
+            this machine. Without allow_upload a farm render is refused with a ToolError holding the question to put to
             the user: what is sent, where, and how many frames.
         allow_upload: True only when the user has agreed that the shot's scene and the project files it reads are
             sent to the render farm `where` names.
