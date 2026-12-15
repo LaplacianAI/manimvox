@@ -7,8 +7,8 @@ its `maker`:
 
 - `script`: anything Blender can build. `file` is a Blender Python script (in the project) that builds the model in
   an empty scene; `addons` are add-ons it needs enabled (such as "add_mesh_extra_objects", or an extension's
-  "bl_ext.blender_org.NAME"); `reads` are the other project files it reads or imports (textures, data, a
-  module of its own), so a change to one rebuilds it: a file not listed there does not. The script runs as the project's own code, like an episode.
+  "bl_ext.blender_org.NAME"); `reads` are the other project files it reads (textures, data), so a change to one
+  rebuilds it. The project modules it imports are found and count too. The script runs as the project's own code, like an episode.
 - `blend`: a model already made in Blender. `file` is a .blend in the project and `collection` the collection in it
   to save.
 - `mpfb`: a realistic human from settings alone, made with MPFB (MakeHuman for Blender, an extension the user
@@ -136,6 +136,9 @@ def load_recipe(root: Path, name: str) -> Recipe:
             if not isinstance(v, str):
                 errors.append(f"{key} must be text, got {v!r}")
             spec[key] = v.strip() if isinstance(v, str) else ""
+    if maker == "script" and len(inputs) > 1:  # the project modules it imports count as files it reads
+        listed = set(inputs)
+        inputs += [m for m in imported(inputs[1], root) if m not in listed]
     if maker == "script":
         addons = raw.get("addons", [])
         if not isinstance(addons, list) or not all(isinstance(a, str) and re.fullmatch(r"[A-Za-z_][\w.]*", a)
@@ -151,6 +154,33 @@ def load_recipe(root: Path, name: str) -> Recipe:
     if errors:
         raise MakerError(f"{MODELS_DIR}/{name}.json is not valid:\n" + "\n".join(f"  - {e}" for e in errors))
     return Recipe(name, maker, spec, tuple(inputs))
+
+
+def imported(script: Path, root: Path) -> list[Path]:
+    """The project's own modules `script` imports, and those they import: a .py beside the importer or at the project
+    root, found by its name (an `import x`, `from x import y` or `from x.y import z` names x). A module that is not
+    there is not the project's (bpy, math, numpy)."""
+    import ast
+
+    found: list[Path] = []
+    todo = [script]
+    while todo:
+        path = todo.pop()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        names |= {n.module.split(".")[0] for n in ast.walk(tree)
+                  if isinstance(n, ast.ImportFrom) and n.module and not n.level}
+        for name in sorted(names):
+            for folder in (path.parent, root):
+                module = (folder / f"{name}.py").resolve()
+                if module.is_file() and module.is_relative_to(root) and module != script and module not in found:
+                    found.append(module)
+                    todo.append(module)
+                    break
+    return found
 
 
 def _mpfb(raw: dict, errors: list[str], text) -> dict:

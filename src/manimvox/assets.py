@@ -460,8 +460,9 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
         ours = [e for e in load(root) if e.get("file") == rel and e.get("url") == record_url]
         # the file it made, or the one before a rebuild that was cut short (recorded as "was" until it ends)
         if not any(digest in (e.get("sha256"), e.get("was")) for e in ours):
-            raise AssetError(f"{rel} already exists and is not the model {record_url} made; pass --name to save it "
-                             "under another name")
+            raise AssetError(f"{rel} already exists and is not the model {record_url} made (no record of it in "
+                             f"{ASSETS_JSON}): delete it to build the model there, or pass --name to save it under "
+                             "another name")
         present = any(e.get("sha256") == digest and e.get("recipe") == src.recipe for e in ours)
         replace = not present
     elif dest.exists():

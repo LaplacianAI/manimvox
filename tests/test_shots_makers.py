@@ -66,6 +66,20 @@ def test_a_script_reads_any_project_file_even_one_with_no_extension(tmp_path):
     assert "reads[1] must be a file path relative to the project, got 5" in msg and "reads[0]" not in msg
 
 
+def test_the_modules_a_script_imports_count_as_what_it_is_made_from(tmp_path):
+    root = _project(tmp_path, gear=SCRIPT)
+    models = root / "research" / "models"
+    (models / "thing.py").write_text("import bpy, math\nfrom helpers import size\nimport numpy as np\n")
+    (models / "helpers.py").write_text("from shapes.cog import teeth\nsize = 2\n")
+    (root / "shapes").mkdir()
+    (root / "shapes.py").write_text("teeth = 12\n")  # found at the project root
+    r = load_recipe(root, "gear")
+    assert [p.name for p in r.inputs] == ["gear.json", "thing.py", "helpers.py", "shapes.py"]
+    first = r.digest(root)
+    (root / "shapes.py").write_text("teeth = 16\n")
+    assert load_recipe(root, "gear").digest(root) != first  # a change two imports away builds it again
+
+
 def test_no_recipe_and_a_bad_name_say_so(tmp_path):
     root = _project(tmp_path)
     assert "no recipe research/models/none.json; write one naming its maker" in _errors(root, "none")
@@ -118,7 +132,7 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
     assert "- Our gear, `research/assets/gear.glb`" in facts3 and facts3.count("- [EXTERNAL] `research/assets/gear") == 1
 
     (root / "research" / "assets" / "gear.glb").write_bytes(b"changed by hand")  # never built over
-    with pytest.raises(assets.AssetError, match="already exists and is not the model make:gear made"):
+    with pytest.raises(assets.AssetError, match="already exists and is not the model make:gear made .*: delete it"):
         assets.plan(root, "make:gear")
 
 
@@ -317,7 +331,13 @@ def test_blender_leaves_out_what_does_not_render(tmp_path):
         "    inner = c if name == 'excluded' else bpy.data.collections.new('inner')\n"
         "    if inner is not c: c.children.link(inner)\n"
         "    inner.objects.link(bpy.data.objects.new(name + '_mesh', bpy.data.meshes.new(name)))\n"
-        "bpy.context.view_layer.layer_collection.children['excluded'].exclude = True\n")
+        "bpy.context.view_layer.layer_collection.children['excluded'].exclude = True\n"
+        "bpy.ops.object.armature_add(location=(2, 0, 0)); rig = bpy.context.object; rig.name = 'Rig'\n"
+        "rig.hide_render = True\n"  # a rig hidden from renders, as rigs often are: it still bends the mesh
+        "bpy.ops.mesh.primitive_cube_add(location=(2, 0, 1)); body = bpy.context.object; body.name = 'Body'\n"
+        "body.parent = rig; body.modifiers.new('rig', 'ARMATURE').object = rig\n")
     (root / "research" / "models" / "scene.json").write_text(json.dumps({**SCRIPT, "file": "research/models/scene.py"}))
     makers.build(root, load_recipe(root, "scene"), root / "scene.glb")  # an excluded collection does not stop it
-    assert [n["name"] for n in gltf_json(root / "scene.glb")["nodes"]] == ["Cube"]
+    doc = gltf_json(root / "scene.glb")
+    names = {n["name"] for n in doc["nodes"]}
+    assert {n["name"] for n in doc["nodes"] if "mesh" in n} == {"Cube", "Body"} and {"Rig", "Bone"} <= names

@@ -176,14 +176,27 @@ def licence_of(name, packs):
 # ---- saving ---------------------------------------------------------------------------------------------------
 
 
+DRAWN = ("MESH", "CURVE", "SURFACE", "META", "FONT")
+
+
 def save(out):
     """Everything that renders, with what holds it (armatures, empties), as one .glb."""
     bpy.context.view_layer.update()  # the view layer's objects as the recipe left them (linked, excluded)
-    keep = [o for o in bpy.context.scene.objects if rendered(o) and o.type in ("MESH", "CURVE", "SURFACE", "META",
-                                                                               "FONT", "ARMATURE", "EMPTY")]
-    meshes = [o for o in keep if o.type != "ARMATURE" and o.type != "EMPTY"]
+    meshes = [o for o in bpy.context.scene.objects if rendered(o) and o.type in DRAWN]
     if not meshes:
         raise SystemExit("the recipe made nothing that renders (no mesh, curve or text in the scene)")
+    # with what holds and moves them: their parents and the skeletons that bend them, which never render themselves
+    # (a rig is often hidden from renders), as long as they are in the view layer
+    layer = bpy.context.view_layer.objects
+    keep = dict.fromkeys(meshes)
+    for m in meshes:
+        holders = [m.parent] + [mod.object for mod in m.modifiers if mod.type == "ARMATURE"]
+        for h in holders:
+            while h is not None:
+                if h.name in layer:
+                    keep[h] = None
+                h = h.parent
+    keep = list(keep)
     # it renders, so it is part of the model, even hidden in the viewport (which could not be selected)
     for o in keep:
         o.hide_viewport, o.hide_select = False, False
