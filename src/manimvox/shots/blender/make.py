@@ -97,6 +97,17 @@ def make_blend(spec, root):
         dst.collections = [spec["collection"]]
     for c in dst.collections:
         bpy.context.scene.collection.children.link(c)
+        # the rigs and empties its meshes hang from or bend with, when they are in another collection of the file:
+        # loaded with it, but in no collection of the scene
+        here = set(bpy.context.scene.objects)
+        for o in c.all_objects:
+            holders = [o.parent] + [m.object for m in getattr(o, "modifiers", []) if m.type == "ARMATURE"]
+            for h in holders:
+                while h is not None:
+                    if h not in here:
+                        bpy.context.scene.collection.objects.link(h)
+                        here.add(h)
+                    h = h.parent
 
 
 def make_mpfb(spec, root, install):
@@ -209,7 +220,12 @@ def save(out):
     bpy.ops.export_scene.gltf(filepath=out, export_format="GLB", use_selection=True, export_apply=True,
                               export_animations=True, check_existing=False)
     bones = sum(len(o.data.bones) for o in keep if o.type == "ARMATURE")
-    clips = {o.animation_data.action.name for o in keep if o.animation_data and o.animation_data.action}
+    clips = set()  # the actions it holds: active, on NLA strips, and on shape keys
+    for o in keep:
+        for ad in (o.animation_data, getattr(getattr(o.data, "shape_keys", None), "animation_data", None)):
+            if ad is not None:
+                clips |= {ad.action.name} if ad.action else set()
+                clips |= {s.action.name for t in ad.nla_tracks for s in t.strips if s.action}
     say(event="made", meshes=len(meshes), bones=bones, animations=len(clips))
 
 

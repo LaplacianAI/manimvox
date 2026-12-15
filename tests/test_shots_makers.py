@@ -89,6 +89,11 @@ def test_the_modules_a_script_imports_count_as_what_it_is_made_from(tmp_path):
     (models / "shared" / "tools.py").write_text("t = 1\n")  # a plain folder, no __init__.py
     got = [p.relative_to(models).as_posix() for p in load_recipe(root, "gear").inputs[2:]]
     assert sorted(got) == ["local.py", "parts/__init__.py", "parts/arm.py", "parts/joint.py", "shared/tools.py"]
+    (models / "parts" / "arm.py").write_text("import common\n")  # absolute: where Python looks, not beside arm.py
+    (models / "parts" / "common.py").write_text("")
+    (root / "common.py").write_text("")
+    got = [p.relative_to(root).as_posix() for p in load_recipe(root, "gear").inputs[2:]]
+    assert "common.py" in got and "research/models/parts/common.py" not in got
 
 
 def test_no_recipe_and_a_bad_name_say_so(tmp_path):
@@ -140,7 +145,7 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
     (root / "research" / "models" / "thing.py").write_text("import bpy  # third\n")
     assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
     facts3 = (root / "FACTS.md").read_text()
-    assert "- Our gear, `research/assets/gear.glb`" in facts3 and facts3.count("- [EXTERNAL] `research/assets/gear") == 1
+    assert "Our gear" not in facts3 and facts3.count("`research/assets/gear.glb`") == 1  # no stale line stays
     (root / "research" / "models" / "thing.py").write_text("import bpy  # fourth\n")
     assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
     facts4 = (root / "FACTS.md").read_text()  # the line it added is its own: replaced, not added again
@@ -183,7 +188,7 @@ def test_a_rebuild_cut_short_is_built_again_not_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(assets.os, "replace", real_replace)
     assert (root / "FACTS.md").read_text() == facts and "pending" not in assets.load(root)[-1]  # put back
     old = assets.load(root)[-1]["sha256"]
-    assets._pending(root, "research/assets/gear.glb", "f" * 64, "r")  # as if the power went before the replace
+    assets._pending(root, "research/assets/gear.glb", "make:gear", "f" * 64, "r")  # as if the power went before the replace
     assert assets.load(root)[-1]["sha256"] == old  # the record never names a file that is not there
     again = assets.plan(root, "make:gear")  # the old file is still ours: built again
     assert again.replace
@@ -306,6 +311,23 @@ def test_blender_makes_a_model_from_a_script_and_from_a_blend(tmp_path):
          "credit": "Me"}))
     makers.build(root, load_recipe(root, "robot"), root / "robot.glb")
     assert len(gltf_json(root / "robot.glb")["meshes"]) == 1
+    subprocess.run([str(blender), "-b", "--factory-startup", "--python-expr", (
+                    "import bpy\n"
+                    "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+                    "body = bpy.data.collections.new('Character'); bpy.context.scene.collection.children.link(body)\n"
+                    "rigs = bpy.data.collections.new('Rigs'); bpy.context.scene.collection.children.link(rigs)\n"
+                    "rig = bpy.data.objects.new('Rig', bpy.data.armatures.new('rig')); rigs.objects.link(rig)\n"
+                    "m = bpy.data.objects.new('Mesh', bpy.data.meshes.new('m')); body.objects.link(m)\n"
+                    "bpy.ops.mesh.primitive_cube_add(); m.data = bpy.context.object.data\n"
+                    "bpy.data.objects.remove(bpy.context.object)\n"
+                    "m.parent = rig; m.modifiers.new('rig', 'ARMATURE').object = rig\n"
+                    f"bpy.ops.wm.save_as_mainfile(filepath={str(root / 'research/models/char.blend')!r})\n")],
+                   capture_output=True, check=True, timeout=300)
+    (root / "research" / "models" / "char.json").write_text(json.dumps(
+        {"maker": "blend", "file": "research/models/char.blend", "collection": "Character", "licence": "CC0-1.0",
+         "credit": "Me"}))
+    makers.build(root, load_recipe(root, "char"), root / "char.glb")  # its rig, in another collection, comes too
+    assert {"Mesh", "Rig"} <= {n["name"] for n in gltf_json(root / "char.glb")["nodes"]}
     (root / "research" / "models" / "robot.json").write_text(json.dumps(
         {"maker": "blend", "file": "research/models/robot.blend", "collection": "Arm"}))
     with pytest.raises(MakerError, match="robot.blend has no collection 'Arm' \\(it has: Robot\\)"):

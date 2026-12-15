@@ -157,8 +157,8 @@ def load_recipe(root: Path, name: str) -> Recipe:
 
 
 def imported(script: Path, root: Path) -> list[Path]:
-    """The project's own modules `script` imports, and those they import: modules and packages beside the importer
-    or at the project root, by the names its imports give (`import a.b`, `from a.b import c`, where c may be a
+    """The project's own modules `script` imports, and those they import: modules and packages beside the script
+    or at the project root (beside the importer for a relative import), by the names its imports give (`import a.b`, `from a.b import c`, where c may be a
     module too, and relative imports such as `from .a import b`). A name that is not there is not the project's
     (bpy, math, numpy)."""
     import ast
@@ -181,6 +181,7 @@ def imported(script: Path, root: Path) -> list[Path]:
 
     found: list[Path] = []
     todo = [script.resolve()]
+    absolute = [script.resolve().parent, Path(root).resolve()]  # where Python looks for `import x` (make.py sets it)
     while todo:
         path = todo.pop()
         try:
@@ -190,7 +191,7 @@ def imported(script: Path, root: Path) -> list[Path]:
         wanted: list[tuple[list[Path], list[str]]] = []
         for n in ast.walk(tree):
             if isinstance(n, ast.Import):
-                wanted += [([path.parent, root], a.name.split(".")) for a in n.names]
+                wanted += [(absolute, a.name.split(".")) for a in n.names]
             elif isinstance(n, ast.ImportFrom):
                 if n.level:  # relative: from the importer's package, up level - 1 folders
                     base = path.parent
@@ -198,7 +199,7 @@ def imported(script: Path, root: Path) -> list[Path]:
                         base = base.parent
                     bases = [base]
                 else:
-                    bases = [path.parent, root]
+                    bases = absolute
                 mod = n.module.split(".") if n.module else []
                 wanted += [(bases, mod + [a.name]) for a in n.names]  # `from a import b`: b may be a module
         for bases, parts in wanted:

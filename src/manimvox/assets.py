@@ -575,7 +575,7 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
                     raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
                 before = (root / ASSETS_JSON).read_bytes() if p.replace else b""
                 if p.replace:  # the new file is pending in the record until it is in place: ours if a crash comes
-                    _pending(root, p.file, file_digest(part), p.recipe)
+                    _pending(root, p.file, p.url, file_digest(part), p.recipe)
                 try:
                     os.replace(part, dest)
                 except BaseException:
@@ -606,11 +606,12 @@ def load(root: Path) -> list[dict]:
         raise AssetError(f"{ASSETS_JSON} is not valid JSON; fix or remove it") from None
 
 
-def _pending(root: Path, rel: str, digest: str, recipe: str) -> None:
-    """Mark the record of `rel` with the file about to replace it, keeping what it says of the file there now."""
+def _pending(root: Path, rel: str, url: str, digest: str, recipe: str) -> None:
+    """Mark the record of `rel` from `url` with the file about to replace it, keeping what it says of the file there
+    now."""
     items = load(root)
     for e in items:
-        if e.get("file") == rel:
+        if e.get("file") == rel and e.get("url") == url:
             e["pending"], e["pending_recipe"] = digest, recipe
     (root / ASSETS_JSON).write_text(json.dumps({"assets": items}, indent=2, ensure_ascii=False) + "\n",
                                     encoding="utf-8")
@@ -645,12 +646,12 @@ def _facts(root: Path, e: dict) -> None:
         line += " Non-commercial licence: this video must not be used commercially."
     if marker in text:
         old = re.compile(rf"^- \[EXTERNAL\] {re.escape(marker)} .*$", re.MULTILINE)
-        if e.get("recipe") and old.search(text):  # a model built again: its line says what is there now
-            path.write_text(old.sub(lambda _m: line, text, count=1), encoding="utf-8")
-            return
         if not e.get("recipe"):
             return
-        # a model built again whose line was reworded by hand: the line for what is there now goes below it
+        # a model built again: its line says what is there now, even one reworded by hand, so no stale line stays
+        mine = old if old.search(text) else re.compile(rf"^.*{re.escape(marker)}.*$", re.MULTILINE)
+        path.write_text(mine.sub(lambda _m: line, text, count=1), encoding="utf-8")
+        return
     m = re.search(r"^## Assets\s*$", text, re.MULTILINE)
     if m is None:
         text = text.rstrip("\n") + "\n\n## Assets\n\n" + line + "\n"
