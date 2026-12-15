@@ -306,6 +306,10 @@ def check_shot(root: Path, name: str) -> tuple[Shot, list[str]]:
     from .presets import project_presets
     from .shot import FOLDER, hdri_in
 
+    warnings += [f"motion {m.text()}: {len(m.clip.unpaired)} joint(s) of {m.clip.bvh.name} pair with no bone of the "
+                 f"model by name, so they stay still ({', '.join(m.clip.unpaired[:6])}"
+                 f"{'...' if len(m.clip.unpaired) > 6 else ''}); pair them in bones if they should move"
+                 for m in shot.motion if m.clip and m.clip.unpaired]
     _m, _l, faults = project_presets(root / FOLDER, lambda v, at, errs: hdri_in(root, v, at, errs))
     warnings += [f"{f} (no shot can use it until it is fixed)" for fs in faults.values() for f in fs]
     return shot, warnings

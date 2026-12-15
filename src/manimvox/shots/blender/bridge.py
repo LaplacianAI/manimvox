@@ -31,6 +31,7 @@ among Blender's own messages."""
 import json
 import math
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -111,7 +112,7 @@ def rendered(o):
             and not any(c.hide_render for c in o.users_collection))
 
 
-ANIMS = {}  # asset id -> {"objects", "actions" (in the file's order), "slots": {object name: {action name: slot}}}
+ANIMS = {}  # asset id -> {"objects", "actions" (the ones its import made), "slots": {object: {action name: slot}}}
 
 
 def take_animations(objs, actions):
@@ -154,13 +155,19 @@ def pose_from(aid, clip, seconds):
 
 
 def clip_action(aid, clip):
-    """The action the importer made for the glTF animation `clip` names: by its name (Blender adds .001 to one
-    already taken, and calls an unnamed one Anim_N, N its place in the file)."""
+    """The action the importer made for the glTF animation `clip` names: by its name (Blender calls an unnamed one
+    Anim_N, N its place in the file). A name another model's action already took gets a number (Walk.001; a name
+    ending in one, Run.1, gets a new one), so that form counts only when no action has the name itself and only one
+    has that form. The shot's check refuses a model with two animations of one name."""
     want = clip["name"] or f"Anim_{clip['play']}"
-    for a in ANIMS[aid]["actions"]:
-        if a.name == want or a.name.rsplit(".", 1)[0] == want:
-            return a
-    raise SystemExit(f"{aid}: Blender made no action for the model's animation {want}")
+    actions = ANIMS[aid]["actions"]
+    exact = [a for a in actions if a.name == want]
+    base = re.escape(re.sub(r"\.\d+$", "", want))
+    found = exact or [a for a in actions if re.fullmatch(base + r"\.\d{3,}", a.name)]
+    if len(found) != 1:
+        raise SystemExit(f"{aid}: Blender made {'no' if not found else 'more than one'} action for the model's "
+                         f"animation {want} ({', '.join(a.name for a in actions) or 'none'})")
+    return found[0]
 
 
 def set_frame(frame):
@@ -196,9 +203,11 @@ def retargeter(aid, clip, root):
     if not arms:
         raise SystemExit(f"{aid}: the model has no armature to put {clip['bvh']} on")
     dst = arms[0]
-    pairs = {b: j for j, b in clip["bones"] if b in dst.data.bones and j in src.data.bones}
-    if not pairs:
-        raise SystemExit(f"{aid}: none of the paired bones is in the model's armature")
+    lost = [f"{j} -> {b}" for j, b in clip["bones"] if b not in dst.data.bones or j not in src.data.bones]
+    if lost:  # Blender named a bone or joint otherwise than the files do (a duplicate gets .001, say)
+        raise SystemExit(f"{aid}: Blender has no bone or joint of these pairs: {', '.join(lost)} (the model's bones "
+                         f"in Blender: {', '.join(b.name for b in dst.data.bones)})")
+    pairs = {b: j for j, b in clip["bones"]}
     bpy.context.view_layer.update()
     turn = lambda o: o.matrix_world.to_3x3().normalized().to_quaternion()
     q_src, q_dst = turn(src), turn(dst)
@@ -283,6 +292,12 @@ def bake_motion(job):
             notes.append(note)
         for o in extra:
             bpy.data.objects.remove(o)
+        # every object or bone any clip moves is keyed on every frame: where the clip playing leaves it alone it
+        # keeps its last pose (or, before a clip first moves it, its first), so it never drifts between clips
+        for key in dict.fromkeys(k for note in notes for k in note):
+            last = next(note[key] for note in notes if key in note)
+            for note in notes:
+                last = note.setdefault(key, last)
         prev = {}
         for n, note in enumerate(notes, start=1):
             for key, m in note.items():
@@ -306,6 +321,27 @@ def place_assets(job, parts, radius):
                  @ Quaternion((0, 0, 1), math.radians(turn)).to_matrix().to_4x4()
                  @ Matrix.Scale(scale, 4) @ Matrix.Translation(-middle))
             prev = matrix_keys(asset, m, prev, n)
+
+
+def framed(center, radius, parts, job):
+    """The middle and radius the camera frames: the models' bounding sphere, or, when an asset's `placed` track
+    turns, moves or scales it (as place_assets does) out of that sphere, the sphere around the models' box and every
+    place the asset's own box goes, so nothing leaves the frame or is cropped."""
+    if not job.get("placed"):
+        return center, radius
+    lo, hi = bounds([m for ms in parts.values() for m in ms])
+    grown = False
+    for aid, track in job["placed"].items():
+        a, b = bounds(parts[aid])
+        middle = (a + b) / 2
+        corners = [Vector((x, y, z)) - middle for x in (a.x, b.x) for y in (a.y, b.y) for z in (a.z, b.z)]
+        for turn, right, up, toward, scale in track:
+            spin = Quaternion((0, 0, 1), math.radians(turn))
+            for c in corners:
+                p = middle + Vector((right, -toward, up)) * radius + spin @ (c * scale)
+                lo, hi = Vector(map(min, lo, p)), Vector(map(max, hi, p))
+                grown = grown or (p - center).length > radius * 1.001  # the framed sphere no longer holds it
+    return ((lo + hi) / 2, (hi - lo).length / 2) if grown else (center, radius)
 
 
 def bounds(meshes):
@@ -547,7 +583,7 @@ def main():
     lamps(center, radius, job.get("lamps") or [])
     if job.get("ground", True):
         ground(floor, radius)
-    camera(center, radius, parts, job)
+    camera(*framed(center, radius, parts, job), parts, job)
     bake_motion(job)
     bpy.context.scene.frame_set(1)  # each model's middle, for its turn, as the shot starts
     place_assets(job, parts, radius)

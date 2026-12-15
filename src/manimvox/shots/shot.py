@@ -82,6 +82,7 @@ class Clip:
     bones: tuple[tuple[str, str], ...] = ()
     face: float = 0.0  # degrees the BVH figure turns about the vertical, to face as the model does
     frame_time: float = 0.0  # seconds between a BVH file's frames
+    unpaired: tuple[str, ...] = ()  # BVH joints paired by name with no bone of the model, so left still
 
 
 @dataclass(frozen=True)
@@ -486,6 +487,10 @@ def _gltf_clip(model: Path, want: object, at: str, errors: list[str]) -> Clip | 
         many = " (it has more than one, so name it)" if want is True else ""
         errors.append(f"{at} must be one of {model.name}'s animations: {', '.join(names)}{many}; got {want!r}")
         return None
+    if names.count(names[k]) > 1:  # Blender finds the animation by its name, so two of one name cannot be told apart
+        errors.append(f"{at}: {model.name} has {names.count(names[k])} animations named {names[k]}; give each its "
+                      "own name in the model")
+        return None
     anim, accessors = doc["animations"][k], doc.get("accessors") or []
     try:
         inputs = [accessors[s["input"]] for s in anim["samplers"]]
@@ -545,6 +550,7 @@ def _bvh_clip(model: Path, item: dict, at: str, root: Path, number, inside, erro
     if given is None:
         mine = {_bone_key(b): b for b in bones}
         pairs = [(j, mine[_bone_key(j)]) for j in joints if _bone_key(j) in mine]
+        unpaired = tuple(j for j in joints if _bone_key(j) not in mine)
         if not pairs:
             errors.append(f"{at}: no joint of {path.name} has the name of a bone of {model.name}; pair them in "
                           f"bones, such as {{\"{joints[0]}\": \"{bones[0]}\"}} (its joints: "
@@ -569,7 +575,9 @@ def _bvh_clip(model: Path, item: dict, at: str, root: Path, number, inside, erro
             errors.append(f"{at}.bones: {', '.join(twice)} {'is' if len(twice) == 1 else 'are'} given two joints")
         if len(pairs) != len(given) or twice:
             return None
-    return Clip(start=0.0, length=(frames - 1) * step, bvh=path, bones=tuple(pairs), face=face, frame_time=step)
+        unpaired = ()  # the shot chose its pairs
+    return Clip(start=0.0, length=(frames - 1) * step, bvh=path, bones=tuple(pairs), face=face, frame_time=step,
+                unpaired=unpaired)
 
 
 def _is_number(text: str) -> bool:
@@ -769,6 +777,8 @@ def clip_at(shot: Shot, when: Timing, asset: str, t: float) -> tuple[int, float]
         local = 0.0
     elif m.loop:
         local = played % length
+        if t >= b and played > 0 and local < 1e-6:  # it ends on a whole loop: it holds the last pose, not the first
+            local = length
     else:
         local = min(played, length)
     return k, round(m.clip.start + local, 6)
