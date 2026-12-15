@@ -182,9 +182,10 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
 
 def test_a_script_checked_out_with_windows_line_endings_is_the_same_script(tmp_path):
     root = _project(tmp_path, gear=SCRIPT)
-    first = load_recipe(root, "gear").digest(root)
     script = root / "research" / "models" / "thing.py"
-    script.write_bytes(script.read_bytes().replace(b"\n", b"\r\n"))
+    script.write_bytes(b"import bpy\nbpy.ops.mesh.primitive_cube_add()\n")  # as on macOS or Linux, on any system
+    first = load_recipe(root, "gear").digest(root)
+    script.write_bytes(b"import bpy\r\nbpy.ops.mesh.primitive_cube_add()\r\n")  # as a Windows checkout has it
     assert load_recipe(root, "gear").digest(root) == first
 
 
