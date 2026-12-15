@@ -236,6 +236,31 @@ def test_a_rebuild_cut_short_after_its_file_is_in_place_is_not_built_again(tmp_p
     assert "pending" not in assets.load(root)[-1]
 
 
+def test_a_recipe_put_back_after_a_cut_short_rebuild_is_built_again(tmp_path, monkeypatch):
+    root = _project(tmp_path, gear=SCRIPT)
+    monkeypatch.setattr(makers, "build", lambda root, r, dest, timeout=0: dest.write_bytes(
+        b"glTF" + (root / r.spec["file"]).read_bytes()))
+    a = (root / "research" / "models" / "thing.py").read_text()
+    assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
+    (root / "research" / "models" / "thing.py").write_text("import bpy  # B\n")
+    real_record = assets.record
+    monkeypatch.setattr(assets, "record", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):  # B's model in place, not yet recorded
+        assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
+    monkeypatch.setattr(assets, "record", real_record)
+    (root / "research" / "models" / "thing.py").write_text(a)  # back to A
+    p = assets.plan(root, "make:gear")
+    assert p.replace and not p.present  # the file there is B's, not A's
+    assets.fetch(root, p, confirm=lambda q: True)
+    assert b"# B" not in (root / "research" / "assets" / "gear.glb").read_bytes()
+
+
+def test_a_licence_given_for_a_recipe_wins_over_the_recipes(tmp_path):
+    root = _project(tmp_path, gear={**SCRIPT, "licence": "CC-BY-4.0"})
+    p = assets.plan(root, "make:gear", licence="CC0-1.0")
+    assert (p.licence, p.licence_basis) == ("CC0-1.0", "stated by the agent")
+
+
 def test_a_new_licence_or_credit_for_a_made_model_is_recorded_without_a_rebuild(tmp_path, monkeypatch):
     root = _project(tmp_path, gear={**SCRIPT, "licence": "", "credit": ""})
     built = []
@@ -264,7 +289,7 @@ def test_a_makehuman_pack_licence_is_cc0_however_it_is_written():
                                                  "CC0 + CC-BY", "CC0 not applicable", "Public Domain"))
 
 
-MAKE_PY_SHA = "4597bf39c333ebda"
+MAKE_PY_SHA = "594c1ebc1fcc0bda"
 
 
 def test_a_change_to_make_py_decides_whether_models_are_built_again():

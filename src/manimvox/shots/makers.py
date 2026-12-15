@@ -17,7 +17,9 @@ its `maker`:
   system assets) and `rig` (default `cmu_mb`, whose bones are named as CMU motion capture's joints).
 
 A `script` or `blend` model is the project's own work: its recipe states `licence` and `credit` (or `assets add`
-is given --licence and --credit). An `mpfb` model is CC0, and the build refuses an asset that is not.
+is given --licence and --credit, which win). An `mpfb` model is CC0, and the build refuses an asset that is not.
+What happens inside Blender is not seen before it runs: after a new Blender, MPFB or asset pack, delete the .glb to
+build the model again.
 
 What runs inside Blender is `blender/make.py` (GPL-3.0-or-later, like the bridge); this module never uses Blender's
 Python API."""

@@ -423,6 +423,8 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
         src = sources.local(url) or resolve(url, resolution)
     detected = normalise(src.licence) if src.licence else None
     stated = normalise(licence) if licence else None
+    if detected is not None and stated is not None and src.recipe and src.site == "Blender":
+        detected = None  # the project's own model: --licence says what the recipe's licence is, and wins
     if detected is not None:
         if stated is not None and stated.id != detected.id:
             raise AssetError(
@@ -458,15 +460,18 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
     if dest.exists() and src.recipe:  # made by manimvox: the same recipe is there, or a changed one is built again
         digest = file_digest(dest)
         ours = [e for e in load(root) if e.get("file") == rel and e.get("url") == record_url]
-        # the file it made, or the one a rebuild that was cut short put in place (recorded as pending until then),
-        # or the model of this very recipe edited by hand since: kept, and recorded as it is now
-        edited = any(e.get("recipe") == src.recipe for e in ours)
-        if not any(digest in (e.get("sha256"), e.get("pending")) for e in ours) and not edited:
+        # which recipe made the file there: the recorded one, or one whose rebuild put it in place and was cut short
+        # before it was recorded (pending); present when that is this recipe, else built again
+        made_by = [e.get("recipe") for e in ours if e.get("sha256") == digest]
+        made_by += [e.get("pending_recipe") for e in ours if e.get("pending") == digest]
+        if made_by:
+            present = src.recipe in made_by
+        elif any(e.get("recipe") == src.recipe for e in ours):  # this recipe's model, edited by hand since: kept
+            present = True
+        else:
             raise AssetError(f"{rel} already exists and is not the model {record_url} made (no record of it in "
-                             f"{ASSETS_JSON}): delete it to build the model there, or pass --name to save it under "
-                             "another name")
-        # the file of this recipe: recorded, or put in place by a rebuild cut short before it was recorded
-        present = edited or any((e.get("pending"), e.get("pending_recipe")) == (digest, src.recipe) for e in ours)
+                             f"{ASSETS_JSON}, or changed by hand since another recipe made it): delete it to build "
+                             "the model there, or pass --name to save it under another name")
         replace = not present
     elif dest.exists():
         digest = file_digest(dest)

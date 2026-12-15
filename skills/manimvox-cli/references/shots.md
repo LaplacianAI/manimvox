@@ -47,7 +47,7 @@ A model that no file has can be made in Blender from a recipe, `research/models/
 - **`blend`** saves one `collection` of a `.blend` made in Blender.
 - **`mpfb`** makes a realistic human from settings: `body` (`sex`, `age` in years, and `height`, `weight`, `muscle`, `proportions`, `african`, `asian`, `caucasian` from 0 to 1), `skin` (by default one for its age, sex and race), `hair`, `eyebrows`, `eyelashes`, `clothes` (names from MakeHuman's system assets; a wrong name lists the ones there are) and `rig` (`cmu_mb` by default, whose bones are named as CMU motion capture's joints, so a CMU `.bvh` pairs by name; `mixamo` for Mixamo's). It needs MPFB installed in Blender (`blender --online-mode --command extension install -s -e mpfb`) and MakeHuman's CC0 system assets; ask the user before installing either. The model is CC0 and credited to MakeHuman; an asset that is not CC0 is refused.
 
-A `script` or `blend` model states its `licence` and `credit` in the recipe (or `--licence` and `--credit`). Every model in a shot stands where its own file places it, so models made apart overlap: put one in a shot, or make the scene in one recipe.
+A `script` or `blend` model states its `licence` and `credit` in the recipe (or `--licence` and `--credit`, which win). A model is built again when its recipe or its files change; after a new Blender, MPFB or asset pack, delete the `.glb` to build it again. Every model in a shot stands where its own file places it, so models made apart overlap: put one in a shot, or make the scene in one recipe.
 
 ## Presets
 

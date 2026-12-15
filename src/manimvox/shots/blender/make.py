@@ -136,9 +136,9 @@ def make_mpfb(spec, root, install):
         if not any(packs.glob("*.json")):
             raise SystemExit(f"MPFB has the {kind} {name!r} but no MakeHuman pack records its licence (no "
                              f"{packs}/*.json): {install}")
-        licence = licence_of(name, packs)  # MPFB bundles no skins, clothes or hair: each comes from a pack
+        licence = licence_of(name, kind, packs)  # MPFB bundles no skins, clothes or hair: each comes from a pack
         if not is_cc0(licence):
-            said = licence or f"of no licence on record (no entry for {name!r} in {packs}/*.json)"
+            said = licence or f"of no licence on record (no {kind} entry {name!r} in {packs}/*.json)"
             raise SystemExit(f"the {kind} {name!r} is {said}, not CC0: manimvox uses only CC0 MakeHuman assets "
                              "for a human; pick another (or make it with a script recipe stating its licence)")
         return path
@@ -183,15 +183,16 @@ def is_cc0(licence):
     return "cc0" in words and all(w in CC0_WORDS for w in words)
 
 
-def licence_of(name, packs):
+def licence_of(name, kind, packs):
     """An asset's licence as the MakeHuman packs installed in `packs` record it ("" when none does). A pack's JSON
-    maps each asset's name to its details, with its licence under "license" (makehuman_system_assets.json)."""
+    maps each asset's name to its details, with its kind under "type" (skins, hair, clothes, eyes...) and its licence
+    under "license" (makehuman_system_assets.json: {"afro01": {"type": "hair", "license": "CC0", ...}, ...})."""
     for pack in sorted(packs.glob("*.json")):
         try:
             entry = json.loads(pack.read_text(encoding="utf-8")).get(name)
         except (OSError, ValueError, AttributeError):
             continue
-        if isinstance(entry, dict) and entry.get("license"):
+        if isinstance(entry, dict) and entry.get("type", kind) == kind and entry.get("license"):
             return str(entry["license"])
     return ""
 
