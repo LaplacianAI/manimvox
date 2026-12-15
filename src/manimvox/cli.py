@@ -655,7 +655,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--gpu-fallback", action="store_true",
                    help="with post.gpu on (experimental), leave the GPU layers and effects out when no GPU renderer "
                         "works here or the gpu feature is off; it changes nothing for an episode without them")
-    s.add_argument("--where", help="where its 3D shots render (experimental): local, or flamenco (default "
+    s.add_argument("--where", help="where its 3D shots render (experimental): local, flamenco or modal (default "
                                    "series.json shots.where, else local); a farm is used only after asking")
     s.set_defaults(func=_cmd_render)
 
@@ -744,8 +744,8 @@ def build_parser() -> argparse.ArgumentParser:
             c.add_argument("--quality", choices=["draft", "final"], default="draft",
                            help="draft: quick, 854x480 at 10 fps; final: 1920x1080 at 30 fps (default draft)")
             c.add_argument("--verbose", action="store_true", help="a line for every frame")
-            c.add_argument("--where", help="where it renders: local, or flamenco (default series.json shots.where "
-                                           "for a final, else local); a farm is used only after asking")
+            c.add_argument("--where", help="where it renders: local, flamenco or modal (default series.json "
+                                           "shots.where for a final, else local); a farm is used only after asking")
             c.add_argument("-y", "--yes", action="store_true", default=argparse.SUPPRESS,
                            help="answer yes, sending the shot to a farm included")
         c.add_argument("--time", action="append", metavar="MARK=SECONDS",
