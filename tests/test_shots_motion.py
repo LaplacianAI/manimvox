@@ -236,6 +236,43 @@ def test_a_bone_blender_renames_or_a_loose_name_two_bones_share_is_never_paired_
         assert f"Blender renames the bone {bone} of m.gltf ({why}), so it cannot be paired" in msg
 
 
+def test_two_joints_of_one_loose_name_pair_with_neither(tmp_path):
+    root = _project(tmp_path, {"assets": MODEL, "motion": [{"asset": "thing", "bvh": "research/assets/walk.bvh",
+                                                            "from": "start", "to": "end"}]}, **SKELETON)
+    bvh = root / "research" / "assets" / "walk.bvh"
+    bvh.write_text(BVH.replace("    End Site", "    JOINT left_up_leg\n    {\n      OFFSET 0 -1 0\n      CHANNELS 3 "
+                               "Zrotation Xrotation Yrotation\n      End Site\n      {\n        OFFSET 0 -1 0\n      "
+                               "}\n    }\n    End Site", 1).replace("0 0 0 0 0 0 0 0 0\n", "0 " * 12 + "\n"))
+    c = load_shot(root, "demo").motion[0].clip
+    assert c.bones == (("Hips", "mixamorig:Hips"),) and c.unpaired == ("LeftUpLeg", "left_up_leg")
+
+
+def test_a_gltf_with_animations_of_the_wrong_kind_has_none(tmp_path):
+    root = _project(tmp_path, {"assets": MODEL})
+    model = root / "research" / "assets" / "m.gltf"
+    for bad in ({}, "x", [5]):
+        model.write_text(json.dumps({"asset": {"version": "2.0"}, "animations": bad}))
+        shot = load_shot(root, "demo")  # a model nothing plays: no clip to stand in, and no crash
+        assert get_engine("blender").compile(shot, timing(shot, length=1.0), QUALITIES["draft"], [0.0],
+                                             root).input["still"] == {}
+    (root / "shots" / "demo.json").write_text(json.dumps({"assets": MODEL, "motion": [
+        {"asset": "thing", "play": True, "from": "start", "to": "end"}]}))
+    model.write_text(json.dumps({"asset": {"version": "2.0"}, "animations": {}}))
+    with pytest.raises(ShotError, match="m.gltf has no animations to play"):
+        load_shot(root, "demo")
+
+
+def test_playing_a_models_animations_needs_blender_4_4(tmp_path, monkeypatch):
+    engine = get_engine("blender")
+    shot = _shot(tmp_path, [{"asset": "thing", "play": "Walk", "from": "start", "to": "end"},
+                            {"asset": "thing", "turn": 30, "from": "start", "to": "end"}])
+    monkeypatch.setattr(type(engine), "_lookup", lambda self: (Path("/blender"), "4.3.2"))
+    assert engine.check(shot) == [("motion thing play Walk start->end: playing a model's own animations needs "
+                                  "Blender 4.4 or later (this is 4.3.2)")]
+    monkeypatch.setattr(type(engine), "_lookup", lambda self: (Path("/blender"), "4.4.0"))
+    assert engine.check(shot) == []
+
+
 def test_a_motion_changes_the_render_and_is_in_the_job(tmp_path):
     from manimvox.shots.render import render_shot
 

@@ -104,6 +104,7 @@ def _play(c) -> dict:
     return {"play": c.index, "name": c.name, "start": c.start, "end": c.start + c.length}
 
 
+PLAY_BLENDER = (4, 4)  # its glTF importer makes one action per animation (the bridge's MOTION_BLENDER)
 FRAMING = 24  # times over a shot with motion where the camera checks that every model is in the frame
 
 
@@ -204,6 +205,22 @@ class BlenderEngine(RenderEngine):
 
     def _app(self) -> Path:
         return self._lookup()[0]
+
+    def check(self, shot) -> list[str]:
+        played = [m.text() for m in shot.motion if m.clip and m.clip.bvh is None]
+        if not played:
+            return []
+        from .blender_app import BlenderError
+
+        try:
+            version = self._lookup()[1]
+        except BlenderError:  # not on this machine: the target says what it needs, and the bridge checks again
+            return []
+        if tuple(int(v) for v in version.split(".")[:2]) >= PLAY_BLENDER:
+            return []
+        need = ".".join(map(str, PLAY_BLENDER))
+        return [f"motion {t}: playing a model's own animations needs Blender {need} or later (this is {version})"
+                for t in played]
 
     def fingerprint(self) -> str:
         from .blender_app import BRIDGE

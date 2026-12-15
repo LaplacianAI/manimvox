@@ -466,8 +466,9 @@ def _numberless(name: str) -> str:
 
 def _clip_names(doc: dict) -> list[str]:
     """Each animation as manimvox names it: its own name, or #N (from 0) when the file gives none."""
+    animations = doc.get("animations")
     return [a.get("name") if isinstance(a, dict) and isinstance(a.get("name"), str) and a.get("name") else f"#{k}"
-            for k, a in enumerate(doc.get("animations") or [])]
+            for k, a in enumerate(animations if isinstance(animations, list) else [])]
 
 
 def _gltf_clip(model: Path, want: object, at: str, errors: list[str]) -> Clip | None:
@@ -563,7 +564,9 @@ def _bvh_clip(model: Path, item: dict, at: str, root: Path, number, inside, erro
                 keyed.setdefault(_bone_key(b), []).append(b)
         mine = {k: bs[0] for k, bs in keyed.items() if len(bs) == 1}  # two bones of one loose name: neither, unsure
         pairs = [(j, mine[_bone_key(j)]) for j in joints if _bone_key(j) in mine]
-        unpaired = tuple(j for j in joints if _bone_key(j) not in mine)
+        taken = [b for _, b in pairs]
+        pairs = [(j, b) for j, b in pairs if taken.count(b) == 1]  # two joints of one loose name: neither either
+        unpaired = tuple(j for j in joints if j not in dict(pairs))
         if not pairs:
             errors.append(f"{at}: no joint of {path.name} has the name of a bone of {model.name}; pair them in "
                           f"bones, such as {{\"{joints[0]}\": \"{bones[0]}\"}} (its joints: "

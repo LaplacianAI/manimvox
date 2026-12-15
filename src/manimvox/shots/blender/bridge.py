@@ -93,7 +93,7 @@ def import_models(models, root, still=None, size=2.0):
             if o.parent is None:
                 o.parent = asset
         ANIMS[aid] = take_animations(objs, [a for a in bpy.data.actions if a not in actions])
-        if (still or {}).get(aid):
+        if (still or {}).get(aid) and bpy.app.version[:2] >= MOTION_BLENDER:  # else the importer's own pose
             pose_from(aid, still[aid], still[aid]["start"])
         parts[aid] = meshes
     meshes = [m for ms in parts.values() for m in ms]
@@ -162,11 +162,17 @@ def pose_from(aid, clip, seconds):
     return movers
 
 
+MOTION_BLENDER = (4, 4)  # its glTF importer makes one action per animation, named after it, with a slot per object
+
+
 def clip_action(aid, clip):
     """The action the importer made for the glTF animation `clip` names: by its name (Blender calls an unnamed one
     Anim_N, N its place in the file). A name another model's action already took gets a number (Walk.001; a name
     ending in one, Run.1, gets a new one), so that form counts only when no action has the name itself and only one
     has that form. The shot's check refuses a model with two animations of one name."""
+    if bpy.app.version[:2] < MOTION_BLENDER:
+        raise SystemExit(f"playing a model's animations needs Blender {'.'.join(map(str, MOTION_BLENDER))} or "
+                         f"later; this is {bpy.app.version_string}")
     want = clip["name"] or f"Anim_{clip['play']}"
     actions = ANIMS[aid]["actions"]
     exact = [a for a in actions if a.name == want]
@@ -267,7 +273,7 @@ def retargeter(aid, clip, root):
             head = inherited.translation.copy()
             if b.name == root_bone:
                 moved = src.matrix_world @ src.pose.bones[root_joint].head - first_head_src
-                head = rest[b.name].translation + to_dst @ (moved * ratio)
+                head = inherited.translation + to_dst @ (moved * ratio)  # under any bone above it, as posed
             posed[b.name] = Matrix.LocRotScale(head, q, None)
             local = posed[b.name] if parent is None else posed[parent].inverted() @ posed[b.name]
             out[b.name] = rel_rest[b.name].inverted() @ local
@@ -336,13 +342,18 @@ def place_assets(job, parts, radius):
         middle = to_holder @ ((lo + hi) / 2)
         unit = radius / holder.scale.x  # one subject radius, in the holder's units
         drawn = job.get("framing_from", len(track))
-        prev, mats = None, []
-        for turn, right, up, toward, scale in track:
-            mats.append(Matrix.Translation(middle + Vector((right, -toward, up)) * unit)
-                        @ Quaternion((0, 0, 1), math.radians(turn)).to_matrix().to_4x4()
-                        @ Matrix.Scale(scale, 4) @ Matrix.Translation(-middle))
-        for n, m in enumerate(mats[:drawn], start=1):
-            prev = matrix_keys(asset, m, prev, n)
+        mats = [Matrix.Translation(middle + Vector((right, -toward, up)) * unit)
+                @ Quaternion((0, 0, 1), math.radians(turn)).to_matrix().to_4x4()
+                @ Matrix.Scale(scale, 4) @ Matrix.Translation(-middle)
+                for turn, right, up, toward, scale in track]
+        # keyed as an angle about the vertical, not a quaternion, so a turn of more than half a circle between two
+        # frames still turns all the way
+        asset.rotation_mode = "XYZ"
+        for n, (m, (turn, *_rest, scale)) in enumerate(zip(mats[:drawn], track), start=1):
+            asset.location, asset.rotation_euler, asset.scale = m.to_translation(), (0, 0, math.radians(turn)), \
+                (scale,) * 3
+            for path in ("location", "rotation_euler", "scale"):
+                asset.keyframe_insert(path, frame=n)
         mine = [{aid: m} for m in mats[drawn:]]
         framing = [{**a, **b} for a, b in zip(framing, mine)] if framing else mine
     return framing
@@ -498,8 +509,8 @@ def materials(parts, specs):
             obj.data.materials.append(mat)
 
 
-def ground(z, radius):
-    bpy.ops.mesh.primitive_plane_add(size=radius * 40, location=(0, 0, z))
+def ground(z, center, radius):
+    bpy.ops.mesh.primitive_plane_add(size=radius * 40, location=(center.x, center.y, z))
     plane = bpy.context.object
     mat = bpy.data.materials.new("ground")
     mat.use_nodes = True
@@ -621,14 +632,16 @@ def main():
     world_hdri(hdri_file(job["hdri"], job["root"]), job.get("hdri_strength", 1.0), job.get("hdri_rotation", 0),
                job.get("background"))
     materials(parts, job.get("materials") or {})
-    lamps(center, radius, job.get("lamps") or [])
-    if job.get("ground", True):
-        ground(floor, radius)
     poses = bake_motion(job)
     bpy.context.scene.frame_set(1)  # the models as the shot starts: each one's middle, for its turn
     placed = place_assets(job, parts, radius)
     poses = [{**a, **b} for a, b in zip(poses, placed)] if poses and placed else poses or placed
-    camera(*framed(center, radius, parts, poses), parts, job)
+    # the camera, the lamps and the ground all hold every place the models go
+    view, reach = framed(center, radius, parts, poses)
+    lamps(view, reach, job.get("lamps") or [])
+    if job.get("ground", True):
+        ground(floor, view, reach)
+    camera(view, reach, parts, job)
     device = use_engine(job)
     say(event="ready", ms=round((time.perf_counter() - t_start) * 1000), device=device,
         engine=bpy.context.scene.render.engine, blender=bpy.app.version_string)
