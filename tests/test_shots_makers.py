@@ -142,7 +142,8 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
     facts2 = (root / "FACTS.md").read_text()
     assert facts2.count("`research/assets/gear.glb`") == 1 and facts2 != facts  # its line says what is there now
     (root / "FACTS.md").write_text(facts2.replace("- [EXTERNAL] `research", "- [EXTERNAL] Our gear, `research")
-                                   + "\n- [VERIFIED] the gear in `research/assets/gear.glb` has 24 teeth\n")
+                                   + "\n- [VERIFIED] the gear in `research/assets/gear.glb` has 24 teeth\n"
+                                   + "- [EXTERNAL] `research/assets/other.glb` — derived from `research/assets/gear.glb`\n")
     (root / "research" / "models" / "thing.py").write_text("import bpy  # third\n")
     assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
     facts3 = (root / "FACTS.md").read_text()
@@ -151,8 +152,16 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
     assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
     facts4 = (root / "FACTS.md").read_text()  # its own line replaced, not added again; the user's fact kept
     assert facts4.count("- [EXTERNAL] `research/assets/gear") == 1 and facts4 != facts3 and "24 teeth" in facts4
+    assert "- [EXTERNAL] `research/assets/other.glb` — derived from" in facts4  # another asset's line is kept
 
-    (root / "research" / "assets" / "gear.glb").write_bytes(b"changed by hand")  # never built over
+    (root / "research" / "assets" / "gear.glb").write_bytes(b"changed by hand")  # kept while the recipe is the same
+    p = assets.plan(root, "make:gear")
+    assert p.present
+    assets.fetch(root, p, confirm=lambda q: False)
+    assert (root / "research" / "assets" / "gear.glb").read_bytes() == b"changed by hand"
+    (root / "research" / "assets" / "gear.glb").unlink()
+    (root / "research" / "assets" / "gear.glb").write_bytes(b"someone else's")
+    (root / "research" / "assets.json").write_text('{"assets": []}')
     with pytest.raises(assets.AssetError, match="already exists and is not the model make:gear made .*: delete it"):
         assets.plan(root, "make:gear")
 
@@ -245,12 +254,26 @@ def test_a_makehuman_pack_licence_is_cc0_however_it_is_written():
 
     source = (Path(makers.__file__).parent / "blender" / "make.py").read_text()
     wanted = [n for n in ast.parse(source).body if (isinstance(n, ast.FunctionDef) and n.name == "is_cc0") or (
-        isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "CC0" for t in n.targets))]
+        isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "CC0_WORDS" for t in n.targets))]
     space: dict = {"re": re}
     exec(compile(ast.Module(wanted, []), "make.py", "exec"), space)  # noqa: S102 - make.py needs Blender to import
-    assert all(space["is_cc0"](t) for t in ("CC0", "cc0", "CC0-1.0", "CC0 1.0 Universal", "Public Domain (CC0)"))
+    assert all(space["is_cc0"](t) for t in ("CC0", "cc0", "CC-0", "CC0-1.0", "CC0 1.0 Universal",
+                                             "Public Domain (CC0)", "CC0 1.0 Public Domain Dedication",
+                                             "Creative Commons Zero", "Creative Commons Zero (CC0)"))
     assert not any(space["is_cc0"](t) for t in ("", "CC-BY-4.0", "CC BY-SA", "AGPL", "CC-BY (CC0 for geometry)",
-                                                 "CC0 + CC-BY", "CC0 not applicable"))
+                                                 "CC0 + CC-BY", "CC0 not applicable", "Public Domain"))
+
+
+MAKE_PY_SHA = "4597bf39c333ebda"
+
+
+def test_a_change_to_make_py_decides_whether_models_are_built_again():
+    import hashlib
+
+    sha = hashlib.sha256((Path(makers.__file__).parent / "blender" / "make.py").read_bytes()).hexdigest()[:16]
+    assert sha == MAKE_PY_SHA, (
+        f"blender/make.py changed (now {sha}): if the change alters the models it makes, raise "
+        f"makers.MAKER_VERSION (now {makers.MAKER_VERSION}) so they are built again; then set MAKE_PY_SHA to {sha}")
 
 
 def test_a_script_model_needs_a_licence_and_a_human_is_cc0(tmp_path, monkeypatch):

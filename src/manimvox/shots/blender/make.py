@@ -103,13 +103,13 @@ def make_blend(spec, root):
     for c in dst.collections:
         bpy.context.scene.collection.children.link(c)
         # the rigs and empties its meshes hang from or bend with, when they are in another collection of the file:
-        # loaded with it, but in no collection of the scene
+        # loaded with it, but in no collection of the scene (a mesh there is not part of the collection's model)
         here = set(bpy.context.scene.objects)
         for o in c.all_objects:
             holders = [o.parent] + [m.object for m in getattr(o, "modifiers", []) if m.type == "ARMATURE"]
             for h in holders:
                 while h is not None:
-                    if h not in here:
+                    if h not in here and h.type in ("ARMATURE", "EMPTY"):
                         bpy.context.scene.collection.objects.link(h)
                         here.add(h)
                     h = h.parent
@@ -133,6 +133,9 @@ def make_mpfb(spec, root, install):
             hint = f" (it has: {', '.join(have)})" if have else f"; {install}"
             raise SystemExit(f"MPFB has no {kind} named {name!r}{hint}")
         packs = Path(path).parents[2] / "packs"  # <data>/<kind>/<name>/<file>: the packs installed in <data>
+        if not any(packs.glob("*.json")):
+            raise SystemExit(f"MPFB has the {kind} {name!r} but no MakeHuman pack records its licence (no "
+                             f"{packs}/*.json): {install}")
         licence = licence_of(name, packs)  # MPFB bundles no skins, clothes or hair: each comes from a pack
         if not is_cc0(licence):
             said = licence or f"of no licence on record (no entry for {name!r} in {packs}/*.json)"
@@ -167,14 +170,17 @@ def make_mpfb(spec, root, install):
     return rig
 
 
-CC0 = {"cc0", "cc01", "cc010", "cc0universal", "cc010universal", "cc01universal", "publicdomaincc0",
-       "cc0publicdomain", "creativecommonszero", "creativecommonszerocc0", "creativecommonscc0"}
+CC0_WORDS = {"cc0", "1", "0", "10", "v1", "universal", "public", "domain", "dedication", "license", "licence",
+             "creative", "commons"}
 
 
 def is_cc0(licence):
-    """Whether a pack's licence text is CC0 and nothing else, however it is written: "CC0", "CC0-1.0", "CC0 1.0
-    Universal", "Public Domain (CC0)". Text that names another licence too is not."""
-    return re.sub(r"[^a-z0-9]", "", licence.lower()) in CC0
+    """Whether a pack's licence text is CC0 and nothing else, however it is written: "CC0", "CC-0", "CC0-1.0",
+    "CC0 1.0 Universal Public Domain Dedication", "Creative Commons Zero". Every word must be one of CC0's own, so
+    text that names another licence too ("CC0 + CC-BY") is not."""
+    text = re.sub(r"creative\s*commons\s*zero|\bcc[\s_-]*0", "cc0", licence.lower())
+    words = re.findall(r"[a-z0-9]+", text)
+    return "cc0" in words and all(w in CC0_WORDS for w in words)
 
 
 def licence_of(name, packs):

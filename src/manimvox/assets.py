@@ -458,14 +458,15 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
     if dest.exists() and src.recipe:  # made by manimvox: the same recipe is there, or a changed one is built again
         digest = file_digest(dest)
         ours = [e for e in load(root) if e.get("file") == rel and e.get("url") == record_url]
-        # the file it made, or the one a rebuild that was cut short put in place (recorded as pending until then)
-        if not any(digest in (e.get("sha256"), e.get("pending")) for e in ours):
+        # the file it made, or the one a rebuild that was cut short put in place (recorded as pending until then),
+        # or the model of this very recipe edited by hand since: kept, and recorded as it is now
+        edited = any(e.get("recipe") == src.recipe for e in ours)
+        if not any(digest in (e.get("sha256"), e.get("pending")) for e in ours) and not edited:
             raise AssetError(f"{rel} already exists and is not the model {record_url} made (no record of it in "
                              f"{ASSETS_JSON}): delete it to build the model there, or pass --name to save it under "
                              "another name")
         # the file of this recipe: recorded, or put in place by a rebuild cut short before it was recorded
-        present = any((e.get("sha256"), e.get("recipe")) == (digest, src.recipe)
-                      or (e.get("pending"), e.get("pending_recipe")) == (digest, src.recipe) for e in ours)
+        present = edited or any((e.get("pending"), e.get("pending_recipe")) == (digest, src.recipe) for e in ours)
         replace = not present
     elif dest.exists():
         digest = file_digest(dest)
@@ -650,7 +651,8 @@ def _facts(root: Path, e: dict) -> None:
             return
         # a model built again: its own line says what is there now, even reworded by hand, as long as it is still
         # an [EXTERNAL] line; other text that names the file is the user's, and a new line goes in below it
-        mine = old if old.search(text) else re.compile(rf"^- \[EXTERNAL\].*{re.escape(marker)}.*$", re.MULTILINE)
+        mine = old if old.search(text) else re.compile(rf"^- \[EXTERNAL\][^`\n]*{re.escape(marker)}.*$",
+                                                      re.MULTILINE)  # its first file is this one
         if mine.search(text):
             path.write_text(mine.sub(lambda _m: line, text, count=1), encoding="utf-8")
             return
