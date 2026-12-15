@@ -283,7 +283,7 @@ def _bp3d_glb(members: list[str], dest: Path) -> None:
 
 
 LOCAL_SUFFIXES = frozenset({".glb", ".gltf", ".obj", ".stl", ".ply", ".fbx", ".usd", ".usda", ".usdc", ".usdz",
-                            ".hdr", ".exr", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"})
+                            ".hdr", ".exr", ".bvh", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"})
 
 
 def local(path: str) -> object | None:

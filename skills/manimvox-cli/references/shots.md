@@ -1,6 +1,6 @@
 # Realistic 3D shots
 
-With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` or `.gltf` files in the project), the light (`world.hdri`: one of Blender's `studio`, `city`, `courtyard`, `forest`, `interior`, `night`, `sunrise`, `sunset`, or a `.exr`/`.hdr` file in the project), the camera (`lens`, `elevation`, `dof` on one asset), its moves between marks (`orbit`, `push_in`, `pull_out`, `crane`, each with an `amount`), and the marks in order. `start` and `end` are marks every shot has. Nothing else is part of a shot yet; a key it does not know is an error.
+With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` or `.gltf` files in the project), the light (`world.hdri`: one of Blender's `studio`, `city`, `courtyard`, `forest`, `interior`, `night`, `sunrise`, `sunset`, or a `.exr`/`.hdr` file in the project), the camera (`lens`, `elevation`, `dof` on one asset), its moves between marks (`orbit`, `push_in`, `pull_out`, `crane`, each with an `amount`), what moves the models (`motion`, below), and the marks in order. `start` and `end` are marks every shot has. Nothing else is part of a shot yet; a key it does not know is an error.
 
 ```json
 {"assets": {"heart": {"file": "research/assets/heart.glb"}},
@@ -15,6 +15,21 @@ With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` 
 - `manimvox shots render NAME` renders every frame as a draft (854x480, 10 fps, EEVEE); `--quality final` is 1920x1080, 30 fps, Cycles with motion blur and depth of field, and takes about a minute a frame on a laptop GPU, so render a final only when the user wants one. Frames go in `build/shots/NAME/<quality>-<engine>-<key>/`, are cached, and an interrupted render goes on from the frames already there.
 - As in any video, the last frame is one frame before `end`, so a move that ends at `end` is a frame short of its amount there; `preview --at end` shows where it arrives. A `.gltf` model's `.bin` and texture files must be in the project too. Each model stands where its own file places it: parts exported from one scene line up, models made apart overlap, so put one model in a shot unless its parts were exported together.
 - On its own (`shots preview`, `shots render`) a shot's marks are 2 s apart unless `--time MARK=SECONDS` (repeatable) or `--length SECONDS` says otherwise; in an episode the narration places them.
+
+## Motion
+
+`motion` moves any asset between two marks: a model's own animations, a motion capture on its skeleton, or the whole model. It is generic: a gear turning, a heart beating, a valve opening, a part sliding out of a machine, a figure walking.
+
+```json
+"motion": [{"asset": "pump", "play": "Spin", "from": "start", "to": "end", "loop": true},
+           {"asset": "lid", "move": [0, 0.6, 0], "turn": 30, "from": "open", "to": "close"},
+           {"asset": "walker", "bvh": "research/assets/walk.bvh", "from": "open", "to": "end"}]
+```
+
+- **`play`** runs one of the model's own glTF animations: its name, `#N` for an unnamed one (from 0), or `true` when it has only one. `shots check` names the ones it has when you name another. `speed` (1) plays it faster or slower; `loop` (false) starts it over until `to`, else it plays once and holds its last pose. Before its first clip a model stands in that clip's first pose, and between clips it holds the pose the last one ended in. A model with animations that no `play` runs stands still in its first animation's first pose. Two clips on one asset may follow each other but not overlap.
+- **`bvh`** puts a BVH motion capture on the model's skeleton (a glTF skin). Its joints pair with the model's bones by name, ignoring case, `_` and a prefix such as `mixamorig:`; when the names differ, pair them in `"bones": {"Hips": "torso_joint_1", "LeftUpLeg": "leg_L_1"}`. Each bone first turns to match how its joint stands at rest (a T-pose against legs apart, say), and the root moves as the figure does, scaled to the model's height. `face` (degrees) turns the BVH figure about the vertical when it faces another way than the model. Record a `.bvh` like any asset (`manimvox assets add FILE --licence ... --credit ...`).
+- **`turn`** (degrees about the vertical, through the model's middle), **`move`** (`[right, up, toward the camera]` as the camera starts, in subject radii) and **`scale`** (a factor) move the whole model, eased between the two marks; several may overlap, and they add up (scales multiply). They work on any model, animated or not.
+- The camera frames the models as the shot starts, so a model that walks or moves far leaves the frame: move the camera with it (`dolly`, `pull_out`), or keep the motion small. Preview a few marks to check.
 
 ## Presets
 

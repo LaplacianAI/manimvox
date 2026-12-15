@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .shot import BUILTIN_HDRIS, Shot, Timing, focus_at, view
+from .shot import BUILTIN_HDRIS, Shot, Timing, clip_at, first_clip, focus_at, placed_at, view
 
 
 class UnknownEngine(ValueError):
@@ -98,6 +98,32 @@ class RenderEngine:
 def _track(shot: Shot, when: Timing, times: list[float]) -> list[list[float]]:
     """The camera on every frame: [azimuth, distance, elevation, slide] (see shot.View)."""
     return [[v.azimuth, v.distance, v.elevation, v.slide] for v in (view(shot, when, t) for t in times)]
+
+
+def _play(c) -> dict:
+    return {"play": c.index, "name": c.name, "start": c.start, "end": c.start + c.length}
+
+
+def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, dict, dict]:
+    """What moves each asset on every frame: its clips and, per frame, [which clip, the clip's time in seconds];
+    for an asset that turns, moves or scales, [turn, right, up, toward, scale] per frame (see shot.placed_at); and
+    for a model with animations, its first one, whose first pose it stands in when no clip plays."""
+    clips, placed, still = {}, {}, {}
+    for aid in sorted(shot.assets):
+        first = first_clip(shot.assets[aid])
+        if first is not None:
+            still[aid] = _play(first)
+        mine = sorted((m for m in shot.motion if m.asset == aid and m.clip), key=lambda m: when.times[m.start])
+        if mine:
+            clips[aid] = {
+                "clips": [_play(c) if c.bvh is None else
+                          {"bvh": rel(c.bvh), "bones": [list(b) for b in c.bones], "face": c.face,
+                           "frame_time": c.frame_time} for c in (m.clip for m in mine)],
+                "track": [list(clip_at(shot, when, aid, t)) for t in times],
+            }
+        if any(m.asset == aid and not m.clip for m in shot.motion):
+            placed[aid] = [placed_at(shot, when, aid, t) for t in times]
+    return clips, placed, still
 
 
 class FakeEngine(RenderEngine):
@@ -184,6 +210,7 @@ class BlenderEngine(RenderEngine):
     def compile(self, shot, when, quality, times, root) -> Job:
         rel = lambda p: Path(p).relative_to(root).as_posix()
         settings = BLENDER[quality.name]
+        motion, placed, still = _motion(shot, when, times, rel)
         dof = shot.focus is not None and quality.name == "final"
         racks = dof and any(m.kind == "rack_focus" for m in shot.moves)
         data = {
@@ -195,6 +222,7 @@ class BlenderEngine(RenderEngine):
             # where the focus is on each frame, [from asset, to asset, 0..1], when a rack_focus moves it
             "focus_track": [list(focus_at(shot, when, t)) for t in times] if racks else None,
             "materials": dict(sorted(shot.materials.items())),
+            "motion": motion, "placed": placed, "still": still,
             "background": shot.light["background"] if shot.light else None,
             "lamps": shot.light["lamps"] if shot.light else [],
             "engine": settings["engine"], "samples": settings["samples"],

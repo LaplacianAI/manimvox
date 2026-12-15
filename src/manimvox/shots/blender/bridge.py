@@ -18,7 +18,11 @@ frame of the shot (from 1), the camera's [azimuth in degrees, distance as a mult
 models whole, elevation in degrees, slide to its right in model radii]. `materials` maps an asset id to the
 Principled BSDF inputs that replace its materials (or {"kind": "xray", ...}); `background` is what the camera sees
 behind the models (linear RGB, or null for the HDRI); `lamps` are lamps aimed at the models; `focus_track` holds,
-for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. Only the frames listed in
+for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. `motion` maps an asset id to its
+clips (one of its glTF animations by index, or a BVH file with its joints paired to the model's bones) and, for every
+frame, [which clip, the clip's time in seconds]; `still` names each model's first animation, whose first pose it
+stands in when no clip plays; `placed` maps an asset id to, for every frame, [turn in degrees,
+right, up, toward the camera in subject radii, scale]. Only the frames listed in
 `frames` (or given after the job as --frames 1-10,12) are rendered, each to a temporary name and then moved into
 place, so a frame in `out` is always whole.
 
@@ -32,7 +36,7 @@ import time
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Quaternion, Vector
 
 t_start = time.perf_counter()
 
@@ -64,7 +68,7 @@ def clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def import_models(models, root, size=2.0):
+def import_models(models, root, still=None, size=2.0):
     """Import each glTF under an empty named after its asset id, all under one holder scaled so that together
     their bounding sphere has radius `size`, resting on the ground: one scale whatever their units (mm, m, km), so
     lights, shadows and clipping behave. Returns the middle, the radius, the floor and each asset's meshes."""
@@ -73,9 +77,10 @@ def import_models(models, root, size=2.0):
     parts = {}
     for aid, rel in models.items():
         path = Path(root) / rel
-        before = set(bpy.data.objects)
+        before, actions = set(bpy.data.objects), set(bpy.data.actions)
         bpy.ops.import_scene.gltf(filepath=str(path))
-        objs = [o for o in bpy.data.objects if o not in before]
+        # only what renders: the importer also makes shapes to draw bones with, in a collection it hides
+        objs = [o for o in bpy.data.objects if o not in before and rendered(o)]
         meshes = [o for o in objs if o.type == "MESH"]
         if not meshes:
             raise SystemExit(f"{rel}: no mesh in the model")
@@ -85,6 +90,9 @@ def import_models(models, root, size=2.0):
         for o in objs:
             if o.parent is None:
                 o.parent = asset
+        ANIMS[aid] = take_animations(objs, [a for a in bpy.data.actions if a not in actions])
+        if (still or {}).get(aid):
+            pose_from(aid, still[aid], still[aid]["start"])
         parts[aid] = meshes
     meshes = [m for ms in parts.values() for m in ms]
     lo, hi = bounds(meshes)
@@ -98,10 +106,214 @@ def import_models(models, root, size=2.0):
     return (lo + hi) / 2, (hi - lo).length / 2, lo.z, parts
 
 
+def rendered(o):
+    return (o.name in bpy.context.scene.objects and not o.hide_render and o.visible_get()
+            and not any(c.hide_render for c in o.users_collection))
+
+
+ANIMS = {}  # asset id -> {"objects", "actions" (in the file's order), "slots": {object name: {action name: slot}}}
+
+
+def take_animations(objs, actions):
+    """Note which objects each imported animation moves (from the importer's NLA strips, with their action slots),
+    then take the animations off, so a model stands still unless the shot plays one of them."""
+    slots = {}
+    for o in objs:
+        ad = o.animation_data
+        if ad is None:
+            continue
+        mine = slots.setdefault(o.name, {})
+        if ad.action is not None:
+            mine[ad.action.name] = getattr(ad, "action_slot", None)
+        for track in list(ad.nla_tracks):
+            for strip in track.strips:
+                if strip.action is not None:
+                    mine.setdefault(strip.action.name, getattr(strip, "action_slot", None))
+            ad.nla_tracks.remove(track)
+        ad.action = None
+    return {"objects": objs, "actions": actions, "slots": slots}
+
+
+def pose_from(aid, clip, seconds):
+    """Pose the asset's model as the glTF animation `clip` has it at `seconds` of its own time, and return the
+    objects it moved (each with its action still on); the caller takes the actions off or keeps them."""
+    anims = ANIMS[aid]
+    action = clip_action(aid, clip)
+    movers = [o for o in anims["objects"] if action.name in anims["slots"].get(o.name, {})]
+    for o in movers:
+        o.animation_data.action = action
+        slot = anims["slots"][o.name][action.name]
+        if slot is not None:
+            o.animation_data.action_slot = slot
+    lo, hi = action.frame_range
+    span = clip["end"] - clip["start"]
+    set_frame(lo + (seconds - clip["start"]) / span * (hi - lo) if span > 0 else lo)
+    for o in movers:  # the pose stays on the objects once the action is off
+        o.animation_data.action = None
+    return movers
+
+
+def clip_action(aid, clip):
+    """The action the importer made for the glTF animation `clip` names: by its name (Blender adds .001 to one
+    already taken, and calls an unnamed one Anim_N, N its place in the file)."""
+    want = clip["name"] or f"Anim_{clip['play']}"
+    for a in ANIMS[aid]["actions"]:
+        if a.name == want or a.name.rsplit(".", 1)[0] == want:
+            return a
+    raise SystemExit(f"{aid}: Blender made no action for the model's animation {want}")
+
+
+def set_frame(frame):
+    whole = math.floor(frame)
+    bpy.context.scene.frame_set(int(whole), subframe=frame - whole)
+
+
+def matrix_keys(target, matrix, prev, n):
+    """Set `target` (an object or a pose bone) to `matrix` and key it at frame n, the quaternion on the side of
+    `prev` so it turns the short way between frames. Returns the quaternion."""
+    loc, rot, scale = matrix.decompose()
+    if prev is not None and rot.dot(prev) < 0:
+        rot = -rot
+    target.rotation_mode = "QUATERNION"
+    target.location, target.rotation_quaternion, target.scale = loc, rot, scale
+    for path in ("location", "rotation_quaternion", "scale"):
+        target.keyframe_insert(path, frame=n)
+    return rot
+
+
+def retargeter(aid, clip, root):
+    """A function of no arguments that poses the model's skeleton as the BVH figure stands now, returning each
+    bone's pose relative to its rest: every paired bone turns, in the world, as its joint has turned from its own
+    rest; the root bone also moves as the root joint has since the clip's first frame, scaled by the two figures'
+    heights. The two rest poses differ (a T-pose and legs apart, say), so each bone first turns from its own rest to
+    point where its joint points at rest, toward the next paired joint down the limb."""
+    before = set(bpy.data.objects)
+    bpy.ops.import_anim.bvh(filepath=str(Path(root) / clip["bvh"]), use_fps_scale=False, update_scene_fps=False,
+                            update_scene_duration=False)
+    src = next(o for o in bpy.data.objects if o not in before and o.type == "ARMATURE")
+    src.rotation_euler.z += math.radians(clip.get("face", 0.0))
+    arms = [o for o in ANIMS[aid]["objects"] if o.type == "ARMATURE"]
+    if not arms:
+        raise SystemExit(f"{aid}: the model has no armature to put {clip['bvh']} on")
+    dst = arms[0]
+    pairs = {b: j for j, b in clip["bones"] if b in dst.data.bones and j in src.data.bones}
+    if not pairs:
+        raise SystemExit(f"{aid}: none of the paired bones is in the model's armature")
+    bpy.context.view_layer.update()
+    turn = lambda o: o.matrix_world.to_3x3().normalized().to_quaternion()
+    q_src, q_dst = turn(src), turn(dst)
+    rest_src = {j: q_src @ src.data.bones[j].matrix_local.to_quaternion() for j in pairs.values()}
+    bones = sorted(dst.data.bones, key=lambda b: len(b.parent_recursive))
+    head = lambda arm, bone: arm.matrix_world @ arm.data.bones[bone].head_local
+    align = {}
+    for b in bones:
+        below = [c for c in b.children_recursive if c.name in pairs and b.name in pairs
+                 and src.data.bones[pairs[c.name]] in src.data.bones[pairs[b.name]].children_recursive]
+        # the nearest paired bone down the limb; where it forks (hips, chest), the one going up the body
+        near = [c for c in below if not any(p in below for p in c.parent_recursive)]
+        if near:
+            c = max(near, key=lambda c: head(dst, c.name).z)
+            to_dst = head(dst, c.name) - head(dst, b.name)
+            to_src = head(src, pairs[c.name]) - head(src, pairs[b.name])
+            align[b.name] = to_dst.rotation_difference(to_src) if to_dst.length and to_src.length else Quaternion()
+        else:  # an end bone, or one not paired: turned as the bone above it
+            align[b.name] = align[b.parent.name] if b.parent else Quaternion()
+    rest = {b.name: b.matrix_local.copy() for b in bones}
+    rel_rest = {b.name: rest[b.parent.name].inverted() @ rest[b.name] if b.parent else rest[b.name] for b in bones}
+    root_joint = src.data.bones[0].name if src.data.bones else None
+    root_bone = next((b for b, j in pairs.items() if j == root_joint), None)
+    ratio = 1.0
+    if root_bone:
+        floor_src = min((src.matrix_world @ b.head_local).z for b in src.data.bones)
+        floor_dst = min((dst.matrix_world @ b.head_local).z for b in dst.data.bones)
+        h_src = (src.matrix_world @ src.data.bones[root_joint].head_local).z - floor_src
+        h_dst = (dst.matrix_world @ dst.data.bones[root_bone].head_local).z - floor_dst
+        ratio = h_dst / h_src if h_src > 1e-6 else 1.0
+        # the root moves from where it stands on the clip's first frame (a BVH's frames hold its height, which its
+        # rest pose does not), so the model starts where it stands
+        bpy.context.scene.frame_set(1)
+        first_head_src = src.matrix_world @ src.pose.bones[root_joint].head
+    to_dst = dst.matrix_world.inverted().to_3x3()
+
+    def pose():
+        posed, out = {}, {}
+        for b in bones:
+            parent = b.parent.name if b.parent else None
+            inherited = (posed[parent] @ rel_rest[b.name]) if parent else rest[b.name]
+            if b.name in pairs:
+                j = pairs[b.name]
+                now = q_src @ src.pose.bones[j].matrix.to_quaternion()
+                q = q_dst.inverted() @ (now @ rest_src[j].inverted()) @ align[b.name] @ q_dst \
+                    @ rest[b.name].to_quaternion()
+            else:
+                q = inherited.to_quaternion()
+            head = inherited.translation.copy()
+            if b.name == root_bone:
+                moved = src.matrix_world @ src.pose.bones[root_joint].head - first_head_src
+                head = rest[b.name].translation + to_dst @ (moved * ratio)
+            posed[b.name] = Matrix.LocRotScale(head, q, None)
+            local = posed[b.name] if parent is None else posed[parent].inverted() @ posed[b.name]
+            out[b.name] = rel_rest[b.name].inverted() @ local
+        return {dst.name: out}
+
+    return src, pose
+
+
+def bake_motion(job):
+    """Play each asset's clips on the shot's frames: for every frame, pose the model from the clip at its time,
+    note the pose, then key the notes as the model's own animation (linear, the clip already gives the motion)."""
+    for aid, spec in sorted((job.get("motion") or {}).items()):
+        notes, extra, bvh = [], [], {}
+        for k, clip in enumerate(spec["clips"]):
+            if "bvh" in clip:
+                figure, bvh[k] = retargeter(aid, clip, job["root"])
+                extra.append(figure)
+        for k, seconds in spec["track"]:
+            clip, note = spec["clips"][k], {}
+            if k in bvh:
+                set_frame(1 + seconds / clip["frame_time"])
+                bpy.context.view_layer.update()
+                for arm, bones in bvh[k]().items():
+                    note.update({(arm, name): m for name, m in bones.items()})
+            else:
+                for o in pose_from(aid, clip, seconds):
+                    note[o.name] = o.matrix_basis.copy()
+                    if o.type == "ARMATURE":
+                        note.update({(o.name, p.name): p.matrix_basis.copy() for p in o.pose.bones})
+            notes.append(note)
+        for o in extra:
+            bpy.data.objects.remove(o)
+        prev = {}
+        for n, note in enumerate(notes, start=1):
+            for key, m in note.items():
+                target = bpy.data.objects[key] if isinstance(key, str) else bpy.data.objects[key[0]].pose.bones[key[1]]
+                prev[key] = matrix_keys(target, m, prev.get(key), n)
+
+
+def place_assets(job, parts, radius):
+    """Turn, move and scale each asset whose `placed` track says so, about the middle of its own meshes: the turn
+    about the vertical, the move along the camera's first right, up and toward, in subject radii."""
+    holder = bpy.data.objects["subject"]
+    to_holder = holder.matrix_world.inverted()
+    for aid, track in sorted((job.get("placed") or {}).items()):
+        asset = bpy.data.objects[aid]
+        lo, hi = bounds(parts[aid])
+        middle = to_holder @ ((lo + hi) / 2)
+        unit = radius / holder.scale.x  # one subject radius, in the holder's units
+        prev = None
+        for n, (turn, right, up, toward, scale) in enumerate(track, start=1):
+            m = (Matrix.Translation(middle + Vector((right, -toward, up)) * unit)
+                 @ Quaternion((0, 0, 1), math.radians(turn)).to_matrix().to_4x4()
+                 @ Matrix.Scale(scale, 4) @ Matrix.Translation(-middle))
+            prev = matrix_keys(asset, m, prev, n)
+
+
 def bounds(meshes):
-    """The world-space box around the meshes."""
+    """The world-space box around the meshes, as they are drawn: a skinned mesh where its skeleton puts it."""
     bpy.context.view_layer.update()  # world matrices of parented glTF nodes are stale until the scene updates
-    corners = [o.matrix_world @ Vector(c) for o in meshes for c in o.bound_box]
+    graph = bpy.context.evaluated_depsgraph_get()
+    shown = [o.evaluated_get(graph) for o in meshes]
+    corners = [o.matrix_world @ Vector(c) for o in shown for c in o.bound_box]
     lo = Vector((min(c.x for c in corners), min(c.y for c in corners), min(c.z for c in corners)))
     hi = Vector((max(c.x for c in corners), max(c.y for c in corners), max(c.z for c in corners)))
     return lo, hi
@@ -328,7 +540,7 @@ def eevee_device():
 def main():
     job = job_from_argv()
     clear_scene()
-    center, radius, floor, parts = import_models(job["models"], job["root"])
+    center, radius, floor, parts = import_models(job["models"], job["root"], job.get("still"))
     world_hdri(hdri_file(job["hdri"], job["root"]), job.get("hdri_strength", 1.0), job.get("hdri_rotation", 0),
                job.get("background"))
     materials(parts, job.get("materials") or {})
@@ -336,6 +548,9 @@ def main():
     if job.get("ground", True):
         ground(floor, radius)
     camera(center, radius, parts, job)
+    bake_motion(job)
+    bpy.context.scene.frame_set(1)  # each model's middle, for its turn, as the shot starts
+    place_assets(job, parts, radius)
     device = use_engine(job)
     say(event="ready", ms=round((time.perf_counter() - t_start) * 1000), device=device,
         engine=bpy.context.scene.render.engine, blender=bpy.app.version_string)
