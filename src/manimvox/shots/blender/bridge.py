@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 import bpy
+import numpy
 from mathutils import Matrix, Quaternion, Vector
 
 t_start = time.perf_counter()
@@ -275,9 +276,17 @@ def retargeter(aid, clip, root):
     return src, pose
 
 
+def target(key):
+    """What a pose is for: an object by its name, or a bone as (armature name, bone name)."""
+    return bpy.data.objects[key] if isinstance(key, str) else bpy.data.objects[key[0]].pose.bones[key[1]]
+
+
 def bake_motion(job):
     """Play each asset's clips on the shot's frames: for every frame, pose the model from the clip at its time,
-    note the pose, then key the notes as the model's own animation (linear, the clip already gives the motion)."""
+    note the pose, then key the notes as the model's own animation (linear, the clip already gives the motion).
+    Entries from `framing_from` on are the framing times (see framed): noted, not keyed, and returned, one
+    {target: matrix} for each."""
+    framing = []
     for aid, spec in sorted((job.get("motion") or {}).items()):
         notes, extra, bvh = [], [], {}
         for k, clip in enumerate(spec["clips"]):
@@ -305,50 +314,74 @@ def bake_motion(job):
             last = next(note[key] for note in notes if key in note)
             for note in notes:
                 last = note.setdefault(key, last)
+        drawn = job.get("framing_from", len(notes))
         prev = {}
-        for n, note in enumerate(notes, start=1):
+        for n, note in enumerate(notes[:drawn], start=1):
             for key, m in note.items():
-                target = bpy.data.objects[key] if isinstance(key, str) else bpy.data.objects[key[0]].pose.bones[key[1]]
-                prev[key] = matrix_keys(target, m, prev.get(key), n)
+                prev[key] = matrix_keys(target(key), m, prev.get(key), n)
+        framing = [{**a, **b} for a, b in zip(framing, notes[drawn:])] if framing else notes[drawn:]
+    return framing
 
 
 def place_assets(job, parts, radius):
     """Turn, move and scale each asset whose `placed` track says so, about the middle of its own meshes: the turn
-    about the vertical, the move along the camera's first right, up and toward, in subject radii."""
+    about the vertical, the move along the camera's first right, up and toward, in subject radii. Like bake_motion,
+    keys the frames' entries and returns the framing ones."""
     holder = bpy.data.objects["subject"]
     to_holder = holder.matrix_world.inverted()
+    framing = []
     for aid, track in sorted((job.get("placed") or {}).items()):
         asset = bpy.data.objects[aid]
         lo, hi = bounds(parts[aid])
         middle = to_holder @ ((lo + hi) / 2)
         unit = radius / holder.scale.x  # one subject radius, in the holder's units
-        prev = None
-        for n, (turn, right, up, toward, scale) in enumerate(track, start=1):
-            m = (Matrix.Translation(middle + Vector((right, -toward, up)) * unit)
-                 @ Quaternion((0, 0, 1), math.radians(turn)).to_matrix().to_4x4()
-                 @ Matrix.Scale(scale, 4) @ Matrix.Translation(-middle))
-            prev = matrix_keys(asset, m, prev, n)
-
-
-def framed(center, radius, parts, job):
-    """The middle and radius the camera frames: the models' bounding sphere, or, when an asset's `placed` track
-    turns, moves or scales it (as place_assets does) out of that sphere, the sphere around the models' box and every
-    place the asset's own box goes, so nothing leaves the frame or is cropped."""
-    if not job.get("placed"):
-        return center, radius
-    lo, hi = bounds([m for ms in parts.values() for m in ms])
-    grown = False
-    for aid, track in job["placed"].items():
-        a, b = bounds(parts[aid])
-        middle = (a + b) / 2
-        corners = [Vector((x, y, z)) - middle for x in (a.x, b.x) for y in (a.y, b.y) for z in (a.z, b.z)]
+        drawn = job.get("framing_from", len(track))
+        prev, mats = None, []
         for turn, right, up, toward, scale in track:
-            spin = Quaternion((0, 0, 1), math.radians(turn))
-            for c in corners:
-                p = middle + Vector((right, -toward, up)) * radius + spin @ (c * scale)
-                lo, hi = Vector(map(min, lo, p)), Vector(map(max, hi, p))
-                grown = grown or (p - center).length > radius * 1.001  # the framed sphere no longer holds it
-    return ((lo + hi) / 2, (hi - lo).length / 2) if grown else (center, radius)
+            mats.append(Matrix.Translation(middle + Vector((right, -toward, up)) * unit)
+                        @ Quaternion((0, 0, 1), math.radians(turn)).to_matrix().to_4x4()
+                        @ Matrix.Scale(scale, 4) @ Matrix.Translation(-middle))
+        for n, m in enumerate(mats[:drawn], start=1):
+            prev = matrix_keys(asset, m, prev, n)
+        mine = [{aid: m} for m in mats[drawn:]]
+        framing = [{**a, **b} for a, b in zip(framing, mine)] if framing else mine
+    return framing
+
+
+def framed(center, radius, parts, poses):
+    """The middle and radius the camera frames: the models' bounding sphere as the shot starts, or, when a pose of
+    `poses` (the framing times over the whole shot, from bake_motion and place_assets) takes a vertex out of it, the
+    sphere around every place the models go, so nothing walks, moves or grows out of the frame."""
+    if not poses:
+        return center, radius
+    meshes = [m for ms in parts.values() for m in ms]
+    seen = [points(meshes)]
+    for pose in poses:
+        for key, m in pose.items():
+            target(key).matrix_basis = m
+        bpy.context.view_layer.update()
+        seen.append(points(meshes))
+    bpy.context.scene.frame_set(1)  # the keyed poses again
+    every = numpy.concatenate(seen)
+    if numpy.linalg.norm(every - numpy.array(center), axis=1).max() <= radius * 1.001:
+        return center, radius
+    middle = (every.min(axis=0) + every.max(axis=0)) / 2
+    return Vector(middle), float(numpy.linalg.norm(every - middle, axis=1).max())
+
+
+def points(meshes):
+    """Every vertex of the meshes in the world, as they are drawn now (a skinned mesh where its skeleton puts it)."""
+    graph = bpy.context.evaluated_depsgraph_get()
+    out = []
+    for o in meshes:
+        shown = o.evaluated_get(graph)
+        mesh = shown.to_mesh()
+        co = numpy.empty(len(mesh.vertices) * 3, dtype=numpy.float64)
+        mesh.vertices.foreach_get("co", co)
+        shown.to_mesh_clear()
+        m = numpy.array(shown.matrix_world)
+        out.append(co.reshape(-1, 3) @ m[:3, :3].T + m[:3, 3])
+    return numpy.concatenate(out) if out else numpy.zeros((0, 3))
 
 
 def bounds(meshes):
@@ -591,10 +624,11 @@ def main():
     lamps(center, radius, job.get("lamps") or [])
     if job.get("ground", True):
         ground(floor, radius)
-    bake_motion(job)
-    bpy.context.scene.frame_set(1)  # the models as the shot starts: what the camera frames, each middle for its turn
-    camera(*framed(center, radius, parts, job), parts, job)
-    place_assets(job, parts, radius)
+    poses = bake_motion(job)
+    bpy.context.scene.frame_set(1)  # the models as the shot starts: each one's middle, for its turn
+    placed = place_assets(job, parts, radius)
+    poses = [{**a, **b} for a, b in zip(poses, placed)] if poses and placed else poses or placed
+    camera(*framed(center, radius, parts, poses), parts, job)
     device = use_engine(job)
     say(event="ready", ms=round((time.perf_counter() - t_start) * 1000), device=device,
         engine=bpy.context.scene.render.engine, blender=bpy.app.version_string)

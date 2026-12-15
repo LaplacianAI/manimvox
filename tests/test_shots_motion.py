@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from manimvox.shots.engines import QUALITIES, get_engine
+from manimvox.shots.engines import FRAMING, QUALITIES, get_engine
 from manimvox.shots.shot import ShotError, bvh_header, clip_at, gltf_json, load_shot, placed_at, timing
 
 
@@ -132,7 +132,11 @@ def test_two_animations_of_one_name_cannot_be_played(tmp_path):
     doc = json.loads(model.read_text())
     doc["animations"][1]["name"] = "Walk"  # Blender finds an animation by its name, and these two share one
     model.write_text(json.dumps(doc))
-    with pytest.raises(ShotError, match="m.gltf has 2 animations named Walk; give each its own name"):
+    with pytest.raises(ShotError, match="m.gltf has animations Walk, Walk, which Blender cannot tell apart"):
+        load_shot(root, "demo")
+    doc["animations"][1]["name"] = "Walk.001"  # Blender numbers a taken name so: Walk could become Walk.001 too
+    model.write_text(json.dumps(doc))
+    with pytest.raises(ShotError, match="animations Walk, Walk.001, which Blender cannot tell apart"):
         load_shot(root, "demo")
 
 
@@ -153,7 +157,7 @@ def test_any_model_turns_moves_and_scales_eased_between_marks(tmp_path):
                  m={"clips": {}})  # a model with no animations moves as well
     when = timing(shot, {"open": 1.0, "close": 3.0}, 4.0)
     assert placed_at(shot, when, "thing", 0) == [0, 0, 0, 0, 1]
-    assert placed_at(shot, when, "thing", 2) == [45, 0.5, 0, -0.25, 1.740741]  # halfway through the turn
+    assert placed_at(shot, when, "thing", 2) == [45, 0.5, 0, -0.25, 1.671034]  # halfway; 2 ** eased
     assert placed_at(shot, when, "thing", 4) == [90, 1, 0, -0.5, 1]  # doubled, then halved
     cut = timing(shot, {"open": 2.0, "close": 2.0}, 4.0)  # two marks at one time: the turn and move happen at once
     assert placed_at(shot, cut, "thing", 1.9)[:2] == [0, 0] and placed_at(shot, cut, "thing", 2.0)[:2] == [90, 1]
@@ -198,10 +202,9 @@ def test_a_bvh_goes_on_the_models_skeleton_paired_by_name_or_by_bones(tmp_path):
     assert given.motion[0].clip.bones == (("Hips", "Spine"),)
     job = get_engine("blender").compile(given, timing(given, length=1.0), QUALITIES["draft"], [0.0, 0.5],
                                         tmp_path / "b" / "proj")
-    assert job.input["motion"]["thing"] == {
-        "clips": [{"bvh": "research/assets/walk.bvh", "bones": [["Hips", "Spine"]], "face": 0.0,
-                   "frame_time": 0.25}],
-        "track": [[0, 0.0], [0, 0.5]]}
+    assert job.input["motion"]["thing"]["clips"] == [
+        {"bvh": "research/assets/walk.bvh", "bones": [["Hips", "Spine"]], "face": 0.0, "frame_time": 0.25}]
+    assert job.input["motion"]["thing"]["track"][:2] == [[0, 0.0], [0, 0.5]]
     assert (tmp_path / "b/proj/research/assets/walk.bvh").resolve() in job.files
 
 
@@ -242,8 +245,13 @@ def test_a_motion_changes_the_render_and_is_in_the_job(tmp_path):
     when = timing(shot, length=3.0)
     job = get_engine("blender").compile(shot, when, QUALITIES["draft"], [0.0, 1.5, 3.0], root)
     assert job.input["motion"]["thing"]["clips"] == [{"play": 0, "name": "Walk", "start": 0.0, "end": 2.0}]
-    assert job.input["motion"]["thing"]["track"] == [[0, 0.0], [0, 0.5], [0, 1.0]]
-    assert job.input["placed"]["thing"] == [[0, 0, 0, 0, 1], [15, 0, 0, 0, 1], [30, 0, 0, 0, 1]]
+    track, placed = job.input["motion"]["thing"]["track"], job.input["placed"]["thing"]
+    assert track[:3] == [[0, 0.0], [0, 0.5], [0, 1.0]]
+    assert placed[:3] == [[0, 0, 0, 0, 1], [15, 0, 0, 0, 1], [30, 0, 0, 0, 1]]
+    # then the framing times over the whole shot, the same whichever frames a job draws: a preview frames as a render
+    assert job.input["framing_from"] == 3 and len(track) == len(placed) == 3 + FRAMING
+    one = get_engine("blender").compile(shot, when, QUALITIES["draft"], [1.5], root)
+    assert one.input["motion"]["thing"]["track"][1:] == track[3:] and one.input["placed"]["thing"][1:] == placed[3:]
     still = get_engine("blender").compile(_shot(tmp_path / "b", []), when, QUALITIES["draft"], [0.0],
                                           tmp_path / "b" / "proj")
     assert still.input["motion"] == {} and still.input["placed"] == {}
@@ -269,9 +277,9 @@ def test_gltf_json_reads_a_glb_too(tmp_path):
 # ---- in Blender ------------------------------------------------------------------------------------------------
 
 
-def _animated_cube(path: Path, xs=(0.0,), clips=(("Rise", 0),)) -> Path:
+def _animated_cube(path: Path, xs=(0.0,), clips=(("Rise", 0),), lift=2) -> Path:
     """A real glTF: a cube at each of `xs` along X, and for each (name, cube) in `clips` an animation of that name
-    that slides the cube 2 units up its Y axis in 1 s."""
+    that slides the cube `lift` units up its Y axis in 1 s."""
     pos = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]
     tris = [0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3]
     blob = b"".join(struct.pack("<3f", *p) for p in pos) + struct.pack(f"<{len(tris)}H", *tris)
@@ -284,7 +292,7 @@ def _animated_cube(path: Path, xs=(0.0,), clips=(("Rise", 0),)) -> Path:
     for name, node in clips:
         x = xs[node]
         for data, kind, extra in ((struct.pack("<2f", 0.0, 1.0), "SCALAR", {"min": [0], "max": [1]}),
-                                  (struct.pack("<6f", x, 0, 0, x, 2, 0), "VEC3", {})):
+                                  (struct.pack("<6f", x, 0, 0, x, lift, 0), "VEC3", {})):
             views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
             accessors.append({"bufferView": len(views) - 1, "componentType": 5126, "count": 2, "type": kind, **extra})
             blob += data
@@ -315,8 +323,9 @@ def test_blender_plays_a_clip_only_when_asked_and_turns_a_model(tmp_path):
     root = _project(tmp_path, {"assets": MODEL, "world": {"ground": False}, "motion": []}, m={"clips": {}})
     _animated_cube(root / "research" / "assets" / "m.gltf")
 
-    def frames(motion):
-        (root / "shots" / "demo.json").write_text(json.dumps({"assets": MODEL, "motion": motion}))
+    def frames(motion, marks=()):
+        (root / "shots" / "demo.json").write_text(json.dumps({"assets": MODEL, "marks": list(marks),
+                                                              "motion": motion}))
         d = render_shot(root, "demo", "draft", engine="blender", length=1.0)
         return [Image.open(d.path / f"{n:05d}.png").convert("L") for n in (1, d.frames)]
 
@@ -328,7 +337,10 @@ def test_blender_plays_a_clip_only_when_asked_and_turns_a_model(tmp_path):
     still = frames([])
     assert apart(*still) < 0.5  # the model has an animation, but no play: it stands still
     rise = frames([{"asset": "thing", "play": "Rise", "from": "start", "to": "end"}])
-    assert apart(rise[0], still[0]) < 0.5 and apart(*rise) > 2  # from the clip's first pose, then it moves
+    assert apart(*rise) > 2
+    # it starts in the clip's first pose: as when the clip starts later (and goes as far, so the framing is the same)
+    late = frames([{"asset": "thing", "play": "Rise", "from": "half", "to": "end", "speed": 2}], marks=["half"])
+    assert apart(rise[0], late[0]) < 0.5
     turn = frames([{"asset": "thing", "turn": 45, "from": "start", "to": "end"}])
     assert apart(turn[0], still[0]) < 0.5 and apart(*turn) > 2
 
@@ -390,7 +402,14 @@ def test_blender_holds_what_a_clip_leaves_alone_and_frames_where_a_model_goes(tm
     frames = render({"assets": two, "motion": [{"asset": "y", "play": "Right", "from": "start", "to": "end"}]}, 1.0)
     assert apart(frames[0], frames[-1]) > 1
 
-    # a move far out of the models' sphere: the camera frames where it goes, so the cube is still in the picture
+    # a clip that carries a cube far up, and a move far out of the models' sphere: the camera frames where each goes
+    _animated_cube(root / "research" / "assets" / "far.gltf", clips=(("Fly", 0),), lift=12)
+    frames = render({"assets": {"thing": {"file": "research/assets/far.gltf"}}, "motion": [
+        {"asset": "thing", "play": "Fly", "from": "start", "to": "end"}]}, 1.0)
+    for im in (frames[0], frames[-1]):
+        middle = sorted(im.getdata())[w * h // 2]
+        shown = sum(abs(v - middle) > 30 for v in im.getdata()) / (w * h)
+        assert shown > 0.001, f"the model is not in the frame ({shown:.2%} of it shows it)"
     frames = render({"assets": MODEL, "motion": [{"asset": "thing", "move": [3, 0, 0], "from": "start",
                                                   "to": "end"}]}, 1.0)
     for im in (frames[0], frames[-1]):  # the cube stands out of the backdrop: pixels far from the middle grey

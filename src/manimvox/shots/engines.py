@@ -104,6 +104,9 @@ def _play(c) -> dict:
     return {"play": c.index, "name": c.name, "start": c.start, "end": c.start + c.length}
 
 
+FRAMING = 24  # times over a shot with motion where the camera checks that every model is in the frame
+
+
 def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, dict, dict]:
     """What moves each asset on every frame: its clips and, per frame, [which clip, the clip's time in seconds];
     for an asset that turns, moves or scales, [turn, right, up, toward, scale] per frame (see shot.placed_at); and
@@ -210,7 +213,10 @@ class BlenderEngine(RenderEngine):
     def compile(self, shot, when, quality, times, root) -> Job:
         rel = lambda p: Path(p).relative_to(root).as_posix()
         settings = BLENDER[quality.name]
-        motion, placed, still = _motion(shot, when, times, rel)
+        # a shot with motion is framed around every place its models go: FRAMING times over the whole shot follow
+        # the frames' own in each track, whatever frames this job draws, so a preview frames as the render does
+        framing = [when.length * k / (FRAMING - 1) for k in range(FRAMING)] if shot.motion else []
+        motion, placed, still = _motion(shot, when, list(times) + framing, rel)
         dof = shot.focus is not None and quality.name == "final"
         racks = dof and any(m.kind == "rack_focus" for m in shot.moves)
         data = {
@@ -222,7 +228,7 @@ class BlenderEngine(RenderEngine):
             # where the focus is on each frame, [from asset, to asset, 0..1], when a rack_focus moves it
             "focus_track": [list(focus_at(shot, when, t)) for t in times] if racks else None,
             "materials": dict(sorted(shot.materials.items())),
-            "motion": motion, "placed": placed, "still": still,
+            "motion": motion, "placed": placed, "still": still, "framing_from": len(times),
             "background": shot.light["background"] if shot.light else None,
             "lamps": shot.light["lamps"] if shot.light else [],
             "engine": settings["engine"], "samples": settings["samples"],

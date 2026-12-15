@@ -451,14 +451,17 @@ def gltf_json(path: Path) -> dict:
 
 
 def first_clip(model: Path) -> Clip | None:
-    """The first animation of a model, whose first pose it stands in unless the shot plays one; None for a model
-    with none, or one not readable (which the shot's check has said already)."""
-    errors: list[str] = []
+    """The first animation of a model that Blender can find (see _gltf_clip), whose first pose the model stands in
+    unless the shot plays one; None for a model with none, or one not readable (which the shot's check has said)."""
     try:
         names = _clip_names(gltf_json(model))
     except (OSError, ValueError):
         return None
-    return _gltf_clip(model, names[0], "", errors) if names else None
+    return next((c for c in (_gltf_clip(model, n, "", []) for n in names) if c is not None), None)
+
+
+def _numberless(name: str) -> str:
+    return re.sub(r"\.\d+$", "", name)
 
 
 def _clip_names(doc: dict) -> list[str]:
@@ -487,9 +490,12 @@ def _gltf_clip(model: Path, want: object, at: str, errors: list[str]) -> Clip | 
         many = " (it has more than one, so name it)" if want is True else ""
         errors.append(f"{at} must be one of {model.name}'s animations: {', '.join(names)}{many}; got {want!r}")
         return None
-    if names.count(names[k]) > 1:  # Blender finds the animation by its name, so two of one name cannot be told apart
-        errors.append(f"{at}: {model.name} has {names.count(names[k])} animations named {names[k]}; give each its "
-                      "own name in the model")
+    # Blender finds the animation by its name, numbering a taken one (Walk.001, and Run.1 as Run.001), so two
+    # names alike but for such a number cannot be told apart there
+    alike = [n for n in names if _numberless(n) == _numberless(names[k])]
+    if len(alike) > 1:
+        errors.append(f"{at}: {model.name} has animations {', '.join(alike)}, which Blender cannot tell apart; give "
+                      "each a name of its own (not one ending in .NUMBER) in the model")
         return None
     anim, accessors = doc["animations"][k], doc.get("accessors") or []
     try:
@@ -806,5 +812,5 @@ def placed_at(shot: Shot, when: Timing, asset: str, t: float) -> list[float]:
         k = (1.0 if t >= a else 0.0) if b <= a else ease((t - a) / (b - a))  # two marks at one time: a cut
         turn += m.turn * k
         x, y, z = x + m.move[0] * k, y + m.move[1] * k, z + m.move[2] * k
-        scale *= 1 + (m.scale - 1) * k
+        scale *= m.scale ** k  # at an even rate: each step grows it by the same factor
     return [round(v, 6) for v in (turn, x, y, z, scale)]
