@@ -67,7 +67,11 @@ def make_script(spec, root):
     path = Path(root) / spec["file"]
     code = compile(path.read_text(encoding="utf-8"), str(path), "exec")
     os.chdir(root)  # the script reads the project's files by paths relative to it
-    exec(code, {"__name__": "__main__", "__file__": str(path)})  # noqa: S102 - the project's own script, as an episode
+    try:
+        exec(code, {"__name__": "__main__", "__file__": str(path)})  # noqa: S102 - the project's own script
+    except SystemExit as e:  # sys.exit() or sys.exit(0) ends a script that finished; any other code is a failure
+        if e.code not in (None, 0):
+            raise SystemExit(f"{spec['file']} stopped: {e.code}") from None
 
 
 def make_blend(spec, root):
@@ -100,11 +104,12 @@ def make_mpfb(spec, root, install):
                                                          else AssetService.list_mhclo_assets(kind))})
             hint = f" (it has: {', '.join(have)})" if have else f"; {install}"
             raise SystemExit(f"MPFB has no {kind} named {name!r}{hint}")
-        licence = "CC0" if Path(path).is_relative_to(bundled) else licence_of(name, Path(path).parents[2])
+        packs = Path(path).parents[2] / "packs"  # <data>/<kind>/<name>/<file>: the packs installed in <data>
+        licence = "CC0" if Path(path).is_relative_to(bundled) else licence_of(name, packs)
         if licence != "CC0":
-            raise SystemExit(f"the {kind} {name!r} is {licence or 'of no licence on record'}, not CC0: manimvox "
-                             "uses only CC0 MakeHuman assets for a human; pick another (or make it with a script "
-                             "recipe stating its licence)")
+            said = licence or f"of no licence on record (no entry for {name!r} in {packs}/*.json)"
+            raise SystemExit(f"the {kind} {name!r} is {said}, not CC0: manimvox uses only CC0 MakeHuman assets "
+                             "for a human; pick another (or make it with a script recipe stating its licence)")
         return path
 
     body = spec["body"]
@@ -137,9 +142,10 @@ def make_mpfb(spec, root, install):
     return rig
 
 
-def licence_of(name, data):
-    """An asset's licence as the MakeHuman packs installed in `data` record it ("" when none does)."""
-    for pack in sorted((data / "packs").glob("*.json")):
+def licence_of(name, packs):
+    """An asset's licence as the MakeHuman packs installed in `packs` record it ("" when none does). A pack's JSON
+    maps each asset's name to its details, with its licence under "license" (makehuman_system_assets.json)."""
+    for pack in sorted(packs.glob("*.json")):
         try:
             entry = json.loads(pack.read_text(encoding="utf-8")).get(name)
         except (OSError, ValueError, AttributeError):
@@ -159,12 +165,18 @@ def save(out):
     meshes = [o for o in keep if o.type != "ARMATURE" and o.type != "EMPTY"]
     if not meshes:
         raise SystemExit("the recipe made nothing that renders (no mesh, curve or text in the scene)")
-    for o in bpy.context.scene.objects:
-        o.select_set(o in keep)
+    # it renders, so it is part of the model, even hidden in the viewport (which could not be selected)
+    for o in keep:
+        o.hide_viewport, o.hide_select = False, False
+        o.hide_set(False)
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in keep:
+        o.select_set(True)
     bpy.ops.export_scene.gltf(filepath=out, export_format="GLB", use_selection=True, export_apply=True,
                               export_animations=True, check_existing=False)
     bones = sum(len(o.data.bones) for o in keep if o.type == "ARMATURE")
-    say(event="made", meshes=len(meshes), bones=bones, animations=len(bpy.data.actions))
+    clips = {o.animation_data.action.name for o in keep if o.animation_data and o.animation_data.action}
+    say(event="made", meshes=len(meshes), bones=bones, animations=len(clips))
 
 
 def main():

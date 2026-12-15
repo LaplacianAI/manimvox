@@ -32,6 +32,9 @@ from pathlib import Path
 
 MODELS_DIR = "research/models"
 MAKER = Path(__file__).parent / "blender" / "make.py"
+# what a model is made by: raised when make.py changes what it makes, so models are built again then, not on every
+# change to the file
+MAKER_VERSION = 1
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MPFB_RIGS = ("cmu_mb", "mixamo", "mixamo_unity", "game_engine", "game_engine_with_breast", "default",
              "default_no_toes")
@@ -60,11 +63,12 @@ class Recipe:
     spec: dict  # the recipe, its files as paths relative to the project
     inputs: tuple[Path, ...]  # every file the model is built from, the recipe first
 
-    def digest(self) -> str:
-        """What the model is made from: the recipe, the files it reads and the maker. A change to any rebuilds it."""
-        h = hashlib.sha256()
-        for p in (*self.inputs, MAKER):
-            h.update(p.name.encode() + b"\0" + p.read_bytes() + b"\0")
+    def digest(self, root: Path) -> str:
+        """What the model is made from: the recipe, each file it reads (its place in the project and its bytes) and
+        the maker's version. A change to any rebuilds it."""
+        h = hashlib.sha256(f"maker {self.maker} {MAKER_VERSION}\0".encode())
+        for p in self.inputs:
+            h.update(p.relative_to(Path(root).resolve()).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
         return h.hexdigest()[:16]
 
 
@@ -236,10 +240,15 @@ def source(root: Path, url: str):
     if r.maker == "mpfb":
         return assets.Source(url=f"make:{name}", name=f"{name}.glb", page=MPFB_PAGE, licence="CC0-1.0",
                              title=name, credit=MPFB_CREDIT, site="MPFB in Blender", make=make,
-                             recipe=r.digest())
+                             recipe=r.digest(root), doing="Build a human with MPFB in Blender")
+    if r.maker == "script":  # the consent question says that code runs, and which
+        addons = f" with the add-ons {', '.join(r.spec['addons'])}" if r.spec["addons"] else ""
+        doing = f"Run the Python script {r.spec['file']} in Blender{addons} (it can do anything this user can)"
+    else:
+        doing = f"Open {r.spec['file']} in Blender"
     return assets.Source(url=f"make:{name}", name=f"{name}.glb", page=f"{MODELS_DIR}/{name}.json",
                          licence=r.spec["licence"], title=name, credit=r.spec["credit"], site="Blender", make=make,
-                         recipe=r.digest())
+                         recipe=r.digest(root), doing=doing)
 
 
 def build(root: Path, r: Recipe, dest: Path, timeout: float = 1800) -> list[dict]:

@@ -86,9 +86,11 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
 
     monkeypatch.setattr(makers, "build", fake_build)
     p = assets.plan(root, "make:gear")
-    assert p.question().startswith("Build make:gear with Blender and save it as research/assets/gear.glb? "
-                                   "Licence CC0-1.0, stated in research/models/gear.json. Credit: Made here")
-    with pytest.raises(assets.AssetError, match="not built: Build make:gear"):
+    assert p.question().startswith(  # the question says that code runs, and which
+        "Run the Python script research/models/thing.py in Blender (it can do anything this user can) to make "
+        "make:gear and save it as research/assets/gear.glb? Licence CC0-1.0, stated in research/models/gear.json. "
+        "Credit: Made here")
+    with pytest.raises(assets.AssetError, match="not built: Run the Python script research/models/thing.py in Blender"):
         assets.fetch(root, p, confirm=lambda q: False)
     assets.fetch(root, p, confirm=lambda q: True)
     assert built == ["gear"] and assets.plan(root, "make:gear").present  # unchanged: nothing to build
@@ -106,6 +108,24 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
     (root / "research" / "assets" / "gear.glb").write_bytes(b"changed by hand")  # never built over
     with pytest.raises(assets.AssetError, match="already exists and is not the model make:gear made"):
         assets.plan(root, "make:gear")
+
+
+def test_what_a_model_is_made_from_is_its_inputs_where_they_are_and_the_maker_version(tmp_path, monkeypatch):
+    root = _project(tmp_path, gear={**SCRIPT, "addons": ["add_mesh_extra_objects"]})
+    r = load_recipe(root, "gear")
+    first = r.digest(root)
+    monkeypatch.setattr(makers, "MAKER", tmp_path / "other_make.py")  # a new manimvox's make.py: no rebuild
+    assert r.digest(root) == first
+    monkeypatch.setattr(makers, "MAKER_VERSION", makers.MAKER_VERSION + 1)  # one that makes models otherwise: rebuild
+    assert r.digest(root) != first
+    monkeypatch.undo()
+    (root / "research" / "other").mkdir()
+    (root / "research" / "other" / "thing.py").write_bytes((root / "research/models/thing.py").read_bytes())
+    (root / "research" / "models" / "gear.json").write_text(json.dumps(
+        {**SCRIPT, "file": "research/other/thing.py", "addons": ["add_mesh_extra_objects"]}))
+    moved = load_recipe(root, "gear")
+    assert moved.digest(root) != first  # the same bytes elsewhere are another input
+    assert "with the add-ons add_mesh_extra_objects" in assets.plan(root, "make:gear").question()
 
 
 def test_a_script_model_needs_a_licence_and_a_human_is_cc0(tmp_path, monkeypatch):
@@ -146,11 +166,18 @@ def test_blender_makes_a_model_from_a_script_and_from_a_blend(tmp_path):
         "o.rotation_euler.z = 1\n"
         "o.keyframe_insert('rotation_euler', frame=24)\n"
         "o.animation_data.action.name = 'Spin'\n"
-        "bpy.ops.object.camera_add()\n")  # not a model: left out
+        "bpy.ops.mesh.primitive_cube_add(location=(3, 0, 0))\n"
+        "bpy.context.object.hide_set(True)\n"  # hidden in the viewport, still rendered: part of the model
+        "bpy.ops.object.camera_add()\n"  # not a model: left out
+        "import sys\n"
+        "sys.exit(0)\n")  # a script that ends so has finished
     (root / "research" / "models" / "gear.json").write_text(json.dumps({**SCRIPT, "file": "research/models/gear.py"}))
     makers.build(root, load_recipe(root, "gear"), root / "gear.glb")
     doc = gltf_json(root / "gear.glb")
-    assert [a["name"] for a in doc["animations"]] == ["Spin"] and len(doc["meshes"]) == 1  # its clip goes with it
+    assert [a["name"] for a in doc["animations"]] == ["Spin"] and len(doc["meshes"]) == 2  # its clip goes with it
+    (root / "research" / "models" / "gear.py").write_text("import sys\nsys.exit('no steel left')\n")
+    with pytest.raises(MakerError, match="research/models/gear.py stopped: no steel left"):
+        makers.build(root, load_recipe(root, "gear"), root / "none.glb")
 
     import subprocess
 

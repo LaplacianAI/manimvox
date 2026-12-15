@@ -150,6 +150,7 @@ class Source:
     folder: str = ""  # a folder of its own in research/assets/, for an asset of several files
     make: Callable[[Path], None] | None = field(default=None, compare=False, repr=False)  # writes it, not `url`
     recipe: str = ""  # for a model made from a recipe (make:NAME): what it is made from, so a change rebuilds it
+    doing: str = ""  # what making it does, for the question: "Run the Python script ... in Blender"
 
 
 def _json(url: str, service: str):
@@ -372,6 +373,7 @@ class Plan:
     make: Callable[[Path], None] | None = field(default=None, compare=False, repr=False)
     site: str = ""
     recipe: str = ""
+    doing: str = ""
     replace: bool = False  # a model made from a recipe that has changed since: built again over the last one
 
     def question(self) -> str:
@@ -380,7 +382,7 @@ class Plan:
         files = f" with {len(self.parts)} files it reads" if self.parts else ""
         if self.recipe:
             again = " again, as its recipe changed," if self.replace else ""
-            what = f"Build {self.url} with {self.site}{again} and save it as {self.file}?"
+            what = f"{self.doing} to make {self.url}{again} and save it as {self.file}?"
         elif self.site == "this machine":
             what = f"Copy {self.url.removeprefix('local:')}{files}{size} into the project as {self.file}?"
         elif self.make is not None:
@@ -483,7 +485,8 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
                 licence_detected=src.licence, licence_basis=basis,
                 credit=_one_line(credit) or src.credit or f"{src.page or url} ({lic.id})",
                 non_commercial=lic.kind == "nc", algo=src.algo, digest=src.digest, page=src.page, present=present,
-                parts=src.parts, make=src.make, site=src.site, recipe=src.recipe, replace=replace)
+                parts=src.parts, make=src.make, site=src.site, recipe=src.recipe, doing=src.doing,
+                replace=replace)
 
 
 def _same(path: Path, x: Part) -> bool:
