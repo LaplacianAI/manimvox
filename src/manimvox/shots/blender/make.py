@@ -63,10 +63,10 @@ def hidden_collections():
 
 def rendered(o, hidden):
     """Whether `o` is in the picture: in the view layer (not in an excluded collection), not hidden from renders,
-    and in no collection of `hidden` (hidden_collections())."""
+    and in a collection not in `hidden` (hidden_collections()): one linked in a hidden and a shown one renders."""
     if o.name not in bpy.context.view_layer.objects or o.hide_render:
         return False
-    return not any(c in hidden for c in o.users_collection)
+    return any(c not in hidden for c in o.users_collection)
 
 
 # ---- makers ---------------------------------------------------------------------------------------------------

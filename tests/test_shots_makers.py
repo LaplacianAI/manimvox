@@ -84,8 +84,11 @@ def test_the_modules_a_script_imports_count_as_what_it_is_made_from(tmp_path):
     (models / "parts" / "arm.py").write_text("from .joint import j\n")
     (models / "parts" / "joint.py").write_text("j = 1\n")
     (models / "local.py").write_text("x = 1\n")
+    (models / "thing.py").write_text("from parts.arm import build\nfrom . import local\nfrom shared import tools\n")
+    (models / "shared").mkdir()
+    (models / "shared" / "tools.py").write_text("t = 1\n")  # a plain folder, no __init__.py
     got = [p.relative_to(models).as_posix() for p in load_recipe(root, "gear").inputs[2:]]
-    assert sorted(got) == ["local.py", "parts/__init__.py", "parts/arm.py", "parts/joint.py"]
+    assert sorted(got) == ["local.py", "parts/__init__.py", "parts/arm.py", "parts/joint.py", "shared/tools.py"]
 
 
 def test_no_recipe_and_a_bad_name_say_so(tmp_path):
@@ -138,6 +141,10 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
     assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
     facts3 = (root / "FACTS.md").read_text()
     assert "- Our gear, `research/assets/gear.glb`" in facts3 and facts3.count("- [EXTERNAL] `research/assets/gear") == 1
+    (root / "research" / "models" / "thing.py").write_text("import bpy  # fourth\n")
+    assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
+    facts4 = (root / "FACTS.md").read_text()  # the line it added is its own: replaced, not added again
+    assert facts4.count("- [EXTERNAL] `research/assets/gear") == 1 and facts4 != facts3
 
     (root / "research" / "assets" / "gear.glb").write_bytes(b"changed by hand")  # never built over
     with pytest.raises(assets.AssetError, match="already exists and is not the model make:gear made .*: delete it"):
@@ -176,13 +183,31 @@ def test_a_rebuild_cut_short_is_built_again_not_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(assets.os, "replace", real_replace)
     assert (root / "FACTS.md").read_text() == facts and "pending" not in assets.load(root)[-1]  # put back
     old = assets.load(root)[-1]["sha256"]
-    assets._pending(root, "research/assets/gear.glb", "f" * 64)  # as if the power went just before the replace
+    assets._pending(root, "research/assets/gear.glb", "f" * 64, "r")  # as if the power went before the replace
     assert assets.load(root)[-1]["sha256"] == old  # the record never names a file that is not there
     again = assets.plan(root, "make:gear")  # the old file is still ours: built again
     assert again.replace
     assets.fetch(root, again, confirm=lambda q: True)
     assert b"changed" in (root / "research" / "assets" / "gear.glb").read_bytes()
     assert "pending" not in assets.load(root)[-1] and assets.plan(root, "make:gear").present
+
+
+def test_a_rebuild_cut_short_after_its_file_is_in_place_is_not_built_again(tmp_path, monkeypatch):
+    root = _project(tmp_path, gear=SCRIPT)
+    built = []
+    monkeypatch.setattr(makers, "build", lambda root, r, dest, timeout=0: built.append(1) or dest.write_bytes(
+        b"glTF" + (root / r.spec["file"]).read_bytes()))
+    assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
+    (root / "research" / "models" / "thing.py").write_text("import bpy  # changed\n")
+    real_record = assets.record
+    monkeypatch.setattr(assets, "record", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):  # the new file in place, its record not yet written
+        assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
+    monkeypatch.setattr(assets, "record", real_record)
+    p = assets.plan(root, "make:gear")
+    assert p.present and built == [1, 1]  # it is the model of this recipe: nothing to build again
+    assets.fetch(root, p, confirm=lambda q: False)
+    assert "pending" not in assets.load(root)[-1]
 
 
 def test_a_new_licence_or_credit_for_a_made_model_is_recorded_without_a_rebuild(tmp_path, monkeypatch):
@@ -340,6 +365,10 @@ def test_blender_leaves_out_what_does_not_render(tmp_path):
         "    if inner is not c: c.children.link(inner)\n"
         "    inner.objects.link(bpy.data.objects.new(name + '_mesh', bpy.data.meshes.new(name)))\n"
         "bpy.context.view_layer.layer_collection.children['excluded'].exclude = True\n"
+        "both = bpy.data.objects.new('Both', bpy.data.meshes.new('both'))\n"  # in a hidden and a shown collection
+        "bpy.data.collections['inner'].objects.link(both); bpy.context.scene.collection.objects.link(both)\n"
+        "bpy.ops.mesh.primitive_cube_add(size=0.1); both.data = bpy.context.object.data\n"
+        "bpy.data.objects.remove(bpy.context.object)\n"
         "bpy.ops.object.armature_add(location=(2, 0, 0)); rig = bpy.context.object; rig.name = 'Rig'\n"
         "rig.hide_render = True\n"  # a rig hidden from renders, as rigs often are: it still bends the mesh
         "bpy.ops.mesh.primitive_cube_add(location=(2, 0, 1)); body = bpy.context.object; body.name = 'Body'\n"
@@ -348,4 +377,4 @@ def test_blender_leaves_out_what_does_not_render(tmp_path):
     makers.build(root, load_recipe(root, "scene"), root / "scene.glb")  # an excluded collection does not stop it
     doc = gltf_json(root / "scene.glb")
     names = {n["name"] for n in doc["nodes"]}
-    assert {n["name"] for n in doc["nodes"] if "mesh" in n} == {"Cube", "Body"} and {"Rig", "Bone"} <= names
+    assert {n["name"] for n in doc["nodes"] if "mesh" in n} == {"Cube", "Body", "Both"} and {"Rig", "Bone"} <= names

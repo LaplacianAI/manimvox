@@ -136,9 +136,9 @@ def load_recipe(root: Path, name: str) -> Recipe:
             if not isinstance(v, str):
                 errors.append(f"{key} must be text, got {v!r}")
             spec[key] = v.strip() if isinstance(v, str) else ""
-    if maker == "script" and len(inputs) > 1:  # the project modules it imports count as files it reads
+    if maker == "script" and "file" in spec:  # the project modules it imports count as files it reads
         listed = set(inputs)
-        inputs += [m for m in imported(inputs[1], root) if m not in listed]
+        inputs += [m for m in imported(root / spec["file"], root) if m not in listed]
     if maker == "script":
         addons = raw.get("addons", [])
         if not isinstance(addons, list) or not all(isinstance(a, str) and re.fullmatch(r"[A-Za-z_][\w.]*", a)
@@ -173,10 +173,10 @@ def imported(script: Path, root: Path) -> list[Path]:
             elif (here / f"{part}.py").is_file():
                 out.append(here / f"{part}.py")
                 break
-            elif k == 0 or not (here / part).is_dir():  # a namespace folder goes on; anything else is not ours
-                break
-            else:
+            elif (here / part).is_dir() and k < len(parts) - 1:  # a folder with no __init__.py: a namespace, go on
                 here = here / part
+            else:  # not ours
+                break
         return out
 
     found: list[Path] = []

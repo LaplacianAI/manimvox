@@ -463,7 +463,9 @@ def plan(root: Path, url: str, licence: str = "", credit: str = "", name: str = 
             raise AssetError(f"{rel} already exists and is not the model {record_url} made (no record of it in "
                              f"{ASSETS_JSON}): delete it to build the model there, or pass --name to save it under "
                              "another name")
-        present = any(e.get("sha256") == digest and e.get("recipe") == src.recipe for e in ours)
+        # the file of this recipe: recorded, or put in place by a rebuild cut short before it was recorded
+        present = any((e.get("sha256"), e.get("recipe")) == (digest, src.recipe)
+                      or (e.get("pending"), e.get("pending_recipe")) == (digest, src.recipe) for e in ours)
         replace = not present
     elif dest.exists():
         digest = file_digest(dest)
@@ -573,7 +575,7 @@ def fetch(root: Path, p: Plan, confirm: Callable[[str], bool], download: Callabl
                     raise AssetError(f"{p.file} appeared while downloading; pass --name to save under another name")
                 before = (root / ASSETS_JSON).read_bytes() if p.replace else b""
                 if p.replace:  # the new file is pending in the record until it is in place: ours if a crash comes
-                    _pending(root, p.file, file_digest(part))
+                    _pending(root, p.file, file_digest(part), p.recipe)
                 try:
                     os.replace(part, dest)
                 except BaseException:
@@ -604,12 +606,12 @@ def load(root: Path) -> list[dict]:
         raise AssetError(f"{ASSETS_JSON} is not valid JSON; fix or remove it") from None
 
 
-def _pending(root: Path, rel: str, digest: str) -> None:
+def _pending(root: Path, rel: str, digest: str, recipe: str) -> None:
     """Mark the record of `rel` with the file about to replace it, keeping what it says of the file there now."""
     items = load(root)
     for e in items:
         if e.get("file") == rel:
-            e["pending"] = digest
+            e["pending"], e["pending_recipe"] = digest, recipe
     (root / ASSETS_JSON).write_text(json.dumps({"assets": items}, indent=2, ensure_ascii=False) + "\n",
                                     encoding="utf-8")
 
