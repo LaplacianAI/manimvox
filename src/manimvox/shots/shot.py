@@ -412,11 +412,15 @@ def _place(spec: dict, at: str, number, errors: list[str]) -> Place | None:
 
 def model_size(path: Path) -> float | None:
     """About how long the model's longest side is in its file's units (metres, in glTF), from its meshes' bounds
-    as the file records them, with node transforms left out; None when the file records none. A hint, not a
-    measure: enough to tell a model in millimetres from one in metres."""
+    as the file records them; None when the file records none, or scales a node (a model in millimetres often
+    scales its root to metres), as then its meshes' own units say nothing. A hint, not a measure: enough to tell a
+    model in millimetres from one in metres."""
     try:
         doc = gltf_json(path)
     except (OSError, ValueError):
+        return None
+    if any(isinstance(n, dict) and ("matrix" in n or n.get("scale", [1, 1, 1]) != [1, 1, 1])
+           for n in doc.get("nodes") or []):
         return None
     acc = doc.get("accessors") or []
     lo, hi = [math.inf] * 3, [-math.inf] * 3

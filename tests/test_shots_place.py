@@ -52,6 +52,12 @@ def test_shots_check_warns_when_two_models_are_likely_in_different_units(tmp_pat
     _mesh(root / "research" / "assets" / "ana.gltf", 1.7)  # metres
     assert model_size(root / "research" / "assets" / "gear.gltf") == 120
     assert model_size(root / "research" / "assets" / "m.gltf") is None  # no meshes: nothing to tell
+    scaled = root / "research" / "assets" / "scaled.gltf"
+    _mesh(scaled, 1700)
+    doc = json.loads(scaled.read_text())
+    doc["nodes"] = [{"mesh": 0, "scale": [0.001, 0.001, 0.001]}]  # millimetres, scaled to metres by its node
+    scaled.write_text(json.dumps(doc))
+    assert model_size(scaled) is None
     assert not [w for w in check_shot(root, "demo")[1] if "different units" in w]  # 71 times: under the line
     _mesh(root / "research" / "assets" / "gear.gltf", 1700)
     assert [w for w in check_shot(root, "demo")[1] if "different units" in w] == [
@@ -144,3 +150,72 @@ def test_blender_stands_models_made_apart_side_by_side_at_their_sizes(tmp_path):
     assert len(sized) == 2
     small, big = (b - a for a, b in sized)
     assert big > 2.5 * small  # four times the size, seen in perspective
+
+
+def _skinned_bar(path):
+    """A real skinned glTF: a bar along X skinned whole to a bone Hips, whose child LeftUpLeg stands 1 to its right
+    (as the test BVH's does), so Hips points along X like the BVH figure's."""
+    import base64
+    import struct
+
+    lo, hi = (-0.2, 0.8, -0.2), (1.2, 1.2, 0.2)
+    pos = [(x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+    tris = [0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3]
+
+    def inverse_bind(x, y):  # column-major: the inverse of a bone standing at (x, y, 0)
+        return struct.pack("<16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -x, -y, 0, 1)
+
+    chunks = [b"".join(struct.pack("<3f", *p) for p in pos), struct.pack(f"<{len(tris)}H", *tris),
+              bytes([0, 0, 0, 0] * 8), struct.pack("<32f", *[1, 0, 0, 0] * 8),
+              inverse_bind(0, 1) + inverse_bind(1, 1)]
+    views, blob = [], b""
+    for c in chunks:
+        blob += b"\0" * (-len(blob) % 4)
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(c)})
+        blob += c
+    accessors = [{"bufferView": 0, "componentType": 5126, "count": 8, "type": "VEC3", "min": list(lo), "max": list(hi)},
+                 {"bufferView": 1, "componentType": 5123, "count": len(tris), "type": "SCALAR"},
+                 {"bufferView": 2, "componentType": 5121, "count": 8, "type": "VEC4"},
+                 {"bufferView": 3, "componentType": 5126, "count": 8, "type": "VEC4"},
+                 {"bufferView": 4, "componentType": 5126, "count": 2, "type": "MAT4"}]
+    doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 2]}],
+           "nodes": [{"name": "Hips", "translation": [0, 1, 0], "children": [1]},
+                     {"name": "LeftUpLeg", "translation": [1, 0, 0]},
+                     {"name": "Bar", "mesh": 0, "skin": 0}],
+           "skins": [{"joints": [0, 1], "inverseBindMatrices": 4}],
+           "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 2, "WEIGHTS_0": 3}, "indices": 1}]}],
+           "buffers": [{"byteLength": len(blob),
+                        "uri": "data:application/octet-stream;base64," + base64.b64encode(blob).decode()}],
+           "bufferViews": views, "accessors": accessors}
+    path.write_text(json.dumps(doc))
+
+
+@pytest.mark.blender
+def test_blender_keeps_a_places_turn_under_a_motion_capture(tmp_path):
+    from PIL import Image
+
+    from manimvox.shots.render import render_shot
+
+    from .test_shots import _blender
+
+    _blender()
+    root = _project(tmp_path, {"assets": {}}, m={"clips": {}})
+    _skinned_bar(root / "research" / "assets" / "m.gltf")
+    bvh = {"asset": "bar", "bvh": "research/assets/walk.bvh", "from": "start", "to": "end"}
+
+    def width(turn, motion):
+        """How wide the bar is in the frame, as a share of the frame's width."""
+        shot = {"assets": {"bar": {"file": "research/assets/m.gltf", "turn": turn}}, "motion": motion,
+                "world": {"ground": False}, "camera": {"elevation": 0}}
+        (root / "shots" / "demo.json").write_text(json.dumps(shot))
+        im = Image.open(render_shot(root, "demo", "draft", engine="blender", length=0.5).path / "00001.png")
+        im = im.convert("L")
+        w, h = im.size
+        middle = sorted(im.getdata())[w * h // 2]
+        px = im.load()
+        cols = [x for x in range(w) if any(abs(px[x, y] - middle) > 30 for y in range(h))]
+        return (max(cols) - min(cols)) / w
+
+    turned, still = width(90, [bvh]), width(90, [])
+    assert abs(turned - still) < 0.25 * still, (turned, still)  # end on in both, not swung back across the frame
+    assert width(0, [bvh]) > 2 * turned  # side on, the bar is far wider: the test can tell the two apart

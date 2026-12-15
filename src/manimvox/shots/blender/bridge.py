@@ -94,6 +94,7 @@ def import_models(models, root, still=None, places=None, size=2.0):
         asset.parent = holder
         spot = bpy.data.objects.new(f"{aid} place", None)  # where the asset stands; its motion moves `asset`
         bpy.context.scene.collection.objects.link(spot)
+        SPOTS[aid] = spot
         spot.parent = asset
         for o in objs:
             if o.parent is None:
@@ -140,11 +141,28 @@ def place(spot, meshes, where, rel):
     spot.location += goal - Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
 
 
+def unplaced(bake, job):
+    """bake(job) with every model as its file stands it: a BVH is fitted to the skeleton in the world, so a place's
+    turn there would be undone limb by limb. The bake keys each part in its parent's frame, so the places, put back
+    after, carry the motion with them."""
+    kept = {aid: spot.matrix_basis.copy() for aid, spot in SPOTS.items()}
+    for spot in SPOTS.values():
+        spot.matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+    try:
+        return bake(job)
+    finally:
+        for aid, m in kept.items():
+            SPOTS[aid].matrix_basis = m
+        bpy.context.view_layer.update()
+
+
 def rendered(o):
     return (o.name in bpy.context.scene.objects and not o.hide_render and o.visible_get()
             and not any(c.hide_render for c in o.users_collection))
 
 
+SPOTS = {}  # asset id -> the empty that stands it where the shot places it
 ANIMS = {}  # asset id -> {"objects", "actions" (the ones its import made), "slots": {object: {action name: slot}}}
 
 
@@ -671,7 +689,7 @@ def main():
     world_hdri(hdri_file(job["hdri"], job["root"]), job.get("hdri_strength", 1.0), job.get("hdri_rotation", 0),
                job.get("background"))
     materials(parts, job.get("materials") or {})
-    poses = bake_motion(job)
+    poses = unplaced(bake_motion, job)
     bpy.context.scene.frame_set(1)  # the models as the shot starts: each one's middle, for its turn
     placed = place_assets(job, parts, radius)
     poses = [{**a, **b} for a, b in zip(poses, placed)] if poses and placed else poses or placed
