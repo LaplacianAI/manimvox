@@ -73,8 +73,18 @@ class Recipe:
         shape = {k: v for k, v in self.spec.items() if k not in ("licence", "credit")}
         h.update(json.dumps(shape, sort_keys=True).encode() + b"\0")
         for p in self.inputs[1:]:
-            h.update(p.relative_to(Path(root).resolve()).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
+            h.update(p.relative_to(Path(root).resolve()).as_posix().encode() + b"\0" + content(p) + b"\0")
         return h.hexdigest()[:16]
+
+
+TEXT = (".py", ".json", ".txt", ".csv", ".md")  # files whose line endings depend on the checkout, not the content
+
+
+def content(path: Path) -> bytes:
+    """What a file holds, for telling whether it changed: a text file with its line endings made "\\n", so a project
+    checked out on Windows (CRLF) makes the same models as on macOS or Linux."""
+    data = path.read_bytes()
+    return data.replace(b"\r\n", b"\n") if path.suffix.lower() in TEXT else data
 
 
 def recipe_path(root: Path, name: str) -> Path:

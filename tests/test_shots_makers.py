@@ -180,6 +180,14 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
         assets.plan(root, "make:gear")
 
 
+def test_a_script_checked_out_with_windows_line_endings_is_the_same_script(tmp_path):
+    root = _project(tmp_path, gear=SCRIPT)
+    first = load_recipe(root, "gear").digest(root)
+    script = root / "research" / "models" / "thing.py"
+    script.write_bytes(script.read_bytes().replace(b"\n", b"\r\n"))
+    assert load_recipe(root, "gear").digest(root) == first
+
+
 def test_what_a_model_is_made_from_is_its_inputs_where_they_are_and_the_maker_version(tmp_path, monkeypatch):
     root = _project(tmp_path, gear={**SCRIPT, "addons": ["add_mesh_extra_objects"]})
     r = load_recipe(root, "gear")
@@ -309,7 +317,7 @@ MAKE_PY_SHA = "9a5452c1d34a699f"
 def test_a_change_to_make_py_decides_whether_models_are_built_again():
     import hashlib
 
-    sha = hashlib.sha256((Path(makers.__file__).parent / "blender" / "make.py").read_bytes()).hexdigest()[:16]
+    sha = hashlib.sha256(makers.content(Path(makers.__file__).parent / "blender" / "make.py")).hexdigest()[:16]
     assert sha == MAKE_PY_SHA, (
         f"blender/make.py changed (now {sha}): if the change alters the models it makes, raise "
         f"makers.MAKER_VERSION (now {makers.MAKER_VERSION}) so they are built again; then set MAKE_PY_SHA to {sha}")
