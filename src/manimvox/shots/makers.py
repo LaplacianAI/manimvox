@@ -64,10 +64,13 @@ class Recipe:
     inputs: tuple[Path, ...]  # every file the model is built from, the recipe first
 
     def digest(self, root: Path) -> str:
-        """What the model is made from: the recipe, each file it reads (its place in the project and its bytes) and
-        the maker's version. A change to any rebuilds it."""
+        """What the model is made from: the recipe (but its licence and credit), each file it reads (its place in the
+        project and its bytes) and the maker's version. A change to any rebuilds it."""
         h = hashlib.sha256(f"maker {self.maker} {MAKER_VERSION}\0".encode())
-        for p in self.inputs:
+        # the recipe as what it makes: its licence and credit are recorded, not built, so a change to them is not
+        shape = {k: v for k, v in self.spec.items() if k not in ("licence", "credit")}
+        h.update(json.dumps(shape, sort_keys=True).encode() + b"\0")
+        for p in self.inputs[1:]:
             h.update(p.relative_to(Path(root).resolve()).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
         return h.hexdigest()[:16]
 

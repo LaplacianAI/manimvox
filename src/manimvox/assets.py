@@ -648,10 +648,12 @@ def _facts(root: Path, e: dict) -> None:
         old = re.compile(rf"^- \[EXTERNAL\] {re.escape(marker)} .*$", re.MULTILINE)
         if not e.get("recipe"):
             return
-        # a model built again: its line says what is there now, even one reworded by hand, so no stale line stays
-        mine = old if old.search(text) else re.compile(rf"^.*{re.escape(marker)}.*$", re.MULTILINE)
-        path.write_text(mine.sub(lambda _m: line, text, count=1), encoding="utf-8")
-        return
+        # a model built again: its own line says what is there now, even reworded by hand, as long as it is still
+        # an [EXTERNAL] line; other text that names the file is the user's, and a new line goes in below it
+        mine = old if old.search(text) else re.compile(rf"^- \[EXTERNAL\].*{re.escape(marker)}.*$", re.MULTILINE)
+        if mine.search(text):
+            path.write_text(mine.sub(lambda _m: line, text, count=1), encoding="utf-8")
+            return
     m = re.search(r"^## Assets\s*$", text, re.MULTILINE)
     if m is None:
         text = text.rstrip("\n") + "\n\n## Assets\n\n" + line + "\n"

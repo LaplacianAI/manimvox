@@ -141,15 +141,16 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
     assert built == ["gear", "gear"] and b"sphere" in (root / "research" / "assets" / "gear.glb").read_bytes()
     facts2 = (root / "FACTS.md").read_text()
     assert facts2.count("`research/assets/gear.glb`") == 1 and facts2 != facts  # its line says what is there now
-    (root / "FACTS.md").write_text(facts2.replace("- [EXTERNAL] `research", "- Our gear, `research"))  # reworded
+    (root / "FACTS.md").write_text(facts2.replace("- [EXTERNAL] `research", "- [EXTERNAL] Our gear, `research")
+                                   + "\n- [VERIFIED] the gear in `research/assets/gear.glb` has 24 teeth\n")
     (root / "research" / "models" / "thing.py").write_text("import bpy  # third\n")
     assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
     facts3 = (root / "FACTS.md").read_text()
-    assert "Our gear" not in facts3 and facts3.count("`research/assets/gear.glb`") == 1  # no stale line stays
+    assert "Our gear" not in facts3 and "[VERIFIED] the gear in `research/assets/gear.glb` has 24 teeth" in facts3
     (root / "research" / "models" / "thing.py").write_text("import bpy  # fourth\n")
     assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
-    facts4 = (root / "FACTS.md").read_text()  # the line it added is its own: replaced, not added again
-    assert facts4.count("- [EXTERNAL] `research/assets/gear") == 1 and facts4 != facts3
+    facts4 = (root / "FACTS.md").read_text()  # its own line replaced, not added again; the user's fact kept
+    assert facts4.count("- [EXTERNAL] `research/assets/gear") == 1 and facts4 != facts3 and "24 teeth" in facts4
 
     (root / "research" / "assets" / "gear.glb").write_bytes(b"changed by hand")  # never built over
     with pytest.raises(assets.AssetError, match="already exists and is not the model make:gear made .*: delete it"):
@@ -172,6 +173,17 @@ def test_what_a_model_is_made_from_is_its_inputs_where_they_are_and_the_maker_ve
     moved = load_recipe(root, "gear")
     assert moved.digest(root) != first  # the same bytes elsewhere are another input
     assert "with the add-ons add_mesh_extra_objects" in assets.plan(root, "make:gear").question()
+
+
+def test_a_new_licence_or_credit_in_the_recipe_is_recorded_without_a_rebuild(tmp_path, monkeypatch):
+    root = _project(tmp_path, gear=SCRIPT)
+    monkeypatch.setattr(makers, "build", lambda root, r, dest, timeout=0: dest.write_bytes(b"glTF"))
+    assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
+    (root / "research" / "models" / "gear.json").write_text(json.dumps({**SCRIPT, "credit": "Made here, by me"}))
+    p = assets.plan(root, "make:gear")
+    assert p.present and p.credit == "Made here, by me"  # nothing to run again
+    assets.fetch(root, p, confirm=lambda q: False)
+    assert assets.load(root)[-1]["credit"] == "Made here, by me"
 
 
 def test_a_rebuild_cut_short_is_built_again_not_refused(tmp_path, monkeypatch):
@@ -391,6 +403,11 @@ def test_blender_leaves_out_what_does_not_render(tmp_path):
         "bpy.data.collections['inner'].objects.link(both); bpy.context.scene.collection.objects.link(both)\n"
         "bpy.ops.mesh.primitive_cube_add(size=0.1); both.data = bpy.context.object.data\n"
         "bpy.data.objects.remove(bpy.context.object)\n"
+        "eye = bpy.data.collections.new('eye_off'); bpy.context.scene.collection.children.link(eye)\n"
+        "bpy.context.view_layer.layer_collection.children['eye_off'].hide_viewport = True\n"  # rendered, not shown
+        "eye.hide_viewport = True\n"
+        "bpy.ops.mesh.primitive_cube_add(location=(0, 3, 0)); unseen = bpy.context.object; unseen.name = 'Unseen'\n"
+        "[c.objects.unlink(unseen) for c in unseen.users_collection]; eye.objects.link(unseen)\n"
         "bpy.ops.object.armature_add(location=(2, 0, 0)); rig = bpy.context.object; rig.name = 'Rig'\n"
         "rig.hide_render = True\n"  # a rig hidden from renders, as rigs often are: it still bends the mesh
         "bpy.ops.mesh.primitive_cube_add(location=(2, 0, 1)); body = bpy.context.object; body.name = 'Body'\n"
@@ -399,4 +416,4 @@ def test_blender_leaves_out_what_does_not_render(tmp_path):
     makers.build(root, load_recipe(root, "scene"), root / "scene.glb")  # an excluded collection does not stop it
     doc = gltf_json(root / "scene.glb")
     names = {n["name"] for n in doc["nodes"]}
-    assert {n["name"] for n in doc["nodes"] if "mesh" in n} == {"Cube", "Body", "Both"} and {"Rig", "Bone"} <= names
+    assert {n["name"] for n in doc["nodes"] if "mesh" in n} == {"Cube", "Body", "Both", "Unseen"} and {"Rig", "Bone"} <= names

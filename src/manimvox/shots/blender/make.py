@@ -45,13 +45,18 @@ def job_from_argv():
 
 
 def enable(module):
-    """Turn an add-on or extension on for this run, or stop saying which one is missing."""
-    try:
-        mod = addon_utils.enable(module, default_set=True, handle_error=None)
-    except Exception as e:
-        raise SystemExit(f"the add-on {module} did not load: {type(e).__name__}: {e}") from e
-    if mod is None:
+    """Turn an add-on or extension on for this run, or stop saying which one is missing or why it did not load."""
+    if module not in {m.__name__ for m in addon_utils.modules()}:
         raise SystemExit(f"Blender has no add-on {module}; install it in Blender, or leave it out of addons")
+    failed = []
+    try:
+        mod = addon_utils.enable(module, default_set=True, handle_error=failed.append)
+    except Exception as e:  # noqa: BLE001 - an add-on's own failure to load, reported as one line
+        failed.append(e)
+        mod = None
+    if mod is None:
+        why = f": {type(failed[0]).__name__}: {failed[0]}" if failed else ""
+        raise SystemExit(f"the add-on {module} is installed but did not load{why}")
     return mod
 
 
@@ -155,7 +160,7 @@ def make_mpfb(spec, root, install):
                                      material_type="MAKESKIN")
     # the shape it was given, as plain geometry: no helper meshes, masks or shape keys left for the glTF
     ExportService.bake_modifiers_remove_helpers(human, bake_masks=True, bake_subdiv=False, remove_helpers=True)
-    for o in dict.fromkeys([human, *rig.children]):  # the body is a child of its rig too: once each
+    for o in bpy.context.scene.objects:  # the body, and its clothes and hair, wherever they hang
         if o.type == "MESH" and o.data.shape_keys is not None:  # the mix of its keys, applied to the mesh
             with bpy.context.temp_override(object=o, active_object=o, selected_objects=[o]):
                 bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
@@ -210,13 +215,25 @@ def save(out):
                     keep[h] = None
                 h = h.parent
     keep = list(keep)
-    # it renders, so it is part of the model, even hidden in the viewport (which could not be selected)
+    # it renders, so it is part of the model, even hidden in the viewport (which could not be selected): every
+    # collection is shown in the viewport too, as only what is shown can be selected and saved
+    def show(layer):
+        layer.hide_viewport = False
+        for child in layer.children:
+            show(child)
+
+    show(bpy.context.view_layer.layer_collection)
+    for c in bpy.data.collections:
+        c.hide_viewport = False
     for o in keep:
         o.hide_viewport, o.hide_select = False, False
         o.hide_set(False)
     bpy.ops.object.select_all(action="DESELECT")
     for o in keep:
         o.select_set(True)
+    missed = [o.name for o in keep if not o.select_get()]
+    if missed:
+        raise SystemExit(f"could not select {', '.join(missed)} to save it, though it renders")
     bpy.ops.export_scene.gltf(filepath=out, export_format="GLB", use_selection=True, export_apply=True,
                               export_animations=True, check_existing=False)
     bones = sum(len(o.data.bones) for o in keep if o.type == "ARMATURE")
