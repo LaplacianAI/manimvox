@@ -638,7 +638,10 @@ def _facts(root: Path, e: dict) -> None:
         old = re.compile(rf"^- \[EXTERNAL\] {re.escape(marker)} .*$", re.MULTILINE)
         if e.get("recipe") and old.search(text):  # a model built again: its line says what is there now
             path.write_text(old.sub(lambda _m: line, text, count=1), encoding="utf-8")
-        return
+            return
+        if not e.get("recipe"):
+            return
+        # a model built again whose line was reworded by hand: the line for what is there now goes below it
     m = re.search(r"^## Assets\s*$", text, re.MULTILINE)
     if m is None:
         text = text.rstrip("\n") + "\n\n## Assets\n\n" + line + "\n"

@@ -59,6 +59,13 @@ def test_a_recipe_says_everything_wrong_with_it(tmp_path, recipe, match):
     assert re.search(match, msg), msg
 
 
+def test_a_script_reads_any_project_file_even_one_with_no_extension(tmp_path):
+    root = _project(tmp_path, gear={**SCRIPT, "reads": ["README", 5]})
+    (root / "README").write_text("notes")
+    msg = _errors(root, "gear")
+    assert "reads[1] must be a file path relative to the project, got 5" in msg and "reads[0]" not in msg
+
+
 def test_no_recipe_and_a_bad_name_say_so(tmp_path):
     root = _project(tmp_path)
     assert "no recipe research/models/none.json; write one naming its maker" in _errors(root, "none")
@@ -104,6 +111,11 @@ def test_a_model_is_built_once_and_again_only_when_its_recipe_changes(tmp_path, 
     assert built == ["gear", "gear"] and b"sphere" in (root / "research" / "assets" / "gear.glb").read_bytes()
     facts2 = (root / "FACTS.md").read_text()
     assert facts2.count("`research/assets/gear.glb`") == 1 and facts2 != facts  # its line says what is there now
+    (root / "FACTS.md").write_text(facts2.replace("- [EXTERNAL] `research", "- Our gear, `research"))  # reworded
+    (root / "research" / "models" / "thing.py").write_text("import bpy  # third\n")
+    assets.fetch(root, assets.plan(root, "make:gear"), confirm=lambda q: True)
+    facts3 = (root / "FACTS.md").read_text()
+    assert "- Our gear, `research/assets/gear.glb`" in facts3 and facts3.count("- [EXTERNAL] `research/assets/gear") == 1
 
     (root / "research" / "assets" / "gear.glb").write_bytes(b"changed by hand")  # never built over
     with pytest.raises(assets.AssetError, match="already exists and is not the model make:gear made"):
@@ -286,3 +298,26 @@ def test_blender_makes_a_human_with_mpfb_whose_bones_take_cmu_motion(tmp_path):
     with pytest.raises(MakerError, match="MPFB has no clothes named 'cape'"):
         (root / "research" / "models" / "ana.json").write_text(json.dumps({"maker": "mpfb", "clothes": ["cape"]}))
         makers.build(root, load_recipe(root, "ana"), root / "cape.glb")
+
+
+@pytest.mark.blender
+def test_blender_leaves_out_what_does_not_render(tmp_path):
+    from manimvox.shots.shot import gltf_json
+
+    from .test_shots import _blender
+
+    _blender()
+    root = _project(tmp_path)
+    (root / "research" / "models" / "scene.py").write_text(
+        "import bpy\n"
+        "bpy.ops.mesh.primitive_cube_add()\n"  # the model
+        "for name, hide_render in (('excluded', False), ('parent', True)):\n"
+        "    c = bpy.data.collections.new(name); bpy.context.scene.collection.children.link(c)\n"
+        "    c.hide_render = hide_render\n"
+        "    inner = c if name == 'excluded' else bpy.data.collections.new('inner')\n"
+        "    if inner is not c: c.children.link(inner)\n"
+        "    inner.objects.link(bpy.data.objects.new(name + '_mesh', bpy.data.meshes.new(name)))\n"
+        "bpy.context.view_layer.layer_collection.children['excluded'].exclude = True\n")
+    (root / "research" / "models" / "scene.json").write_text(json.dumps({**SCRIPT, "file": "research/models/scene.py"}))
+    makers.build(root, load_recipe(root, "scene"), root / "scene.glb")  # an excluded collection does not stop it
+    assert [n["name"] for n in gltf_json(root / "scene.glb")["nodes"]] == ["Cube"]

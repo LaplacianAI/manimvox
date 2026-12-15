@@ -17,7 +17,8 @@
 `script` runs a Blender Python script of the project in an empty scene, with the add-ons it names enabled; `blend`
 appends one collection of a .blend; `mpfb` builds a human with MPFB from its settings and MakeHuman's assets,
 refusing an asset whose licence is not CC0. Then everything that renders (meshes, their armatures and the empties
-that hold them) is saved as one .glb at `out`, with its animations and its modifiers applied. Events are printed as
+that hold them) is saved as one .glb at `out`, with its animations and its modifiers applied (except on a mesh with
+shape keys, which glTF keeps as morph targets: Blender's exporter leaves its modifiers out). Events are printed as
 `MANIMVOX {json}`, as the bridge does."""
 import json
 import os
@@ -55,8 +56,13 @@ def enable(module):
 
 
 def rendered(o):
-    return (o.name in bpy.context.scene.objects and not o.hide_render
-            and not any(c.hide_render for c in o.users_collection))
+    """Whether `o` is in the picture: in the view layer (not in an excluded collection), not hidden from renders,
+    and in no collection hidden from renders, directly or through a parent collection."""
+    if o.name not in bpy.context.view_layer.objects or o.hide_render:
+        return False
+    hidden = {c for c in bpy.data.collections if c.hide_render}
+    hidden |= {child for c in hidden for child in c.children_recursive}
+    return not any(c in hidden for c in o.users_collection)
 
 
 # ---- makers ---------------------------------------------------------------------------------------------------
@@ -172,6 +178,7 @@ def licence_of(name, packs):
 
 def save(out):
     """Everything that renders, with what holds it (armatures, empties), as one .glb."""
+    bpy.context.view_layer.update()  # the view layer's objects as the recipe left them (linked, excluded)
     keep = [o for o in bpy.context.scene.objects if rendered(o) and o.type in ("MESH", "CURVE", "SURFACE", "META",
                                                                                "FONT", "ARMATURE", "EMPTY")]
     meshes = [o for o in keep if o.type != "ARMATURE" and o.type != "EMPTY"]
