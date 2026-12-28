@@ -425,12 +425,14 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
             continue
         if target is not None:
             errors.append(f"{at}: only rack_focus takes focus")
-        shake = mv.get("shake", shakes.DEFAULT) if kind == "handheld" else None
-        if kind != "handheld" and "shake" in mv:
+        shake = mv.get("shake")
+        if kind == "handheld":
+            shake = shakes.DEFAULT if shake is None else shake
+            if not isinstance(shake, str) or shake not in shakes.SHAKES:
+                errors.append(f"{at}.shake must be one of {', '.join(shakes.SHAKES)}, got {shake!r}")
+                continue
+        elif shake is not None:
             errors.append(f"{at}: only handheld takes shake")
-        elif kind == "handheld" and (not isinstance(shake, str) or shake not in shakes.SHAKES):
-            errors.append(f"{at}.shake must be one of {', '.join(shakes.SHAKES)}, got {shake!r}")
-            continue
         _, default, (lo, hi) = MOVES[kind]
         moves.append(Move(ends[0], ends[1], kind, number(mv.get("amount"), f"{at}.amount", lo, hi, default),
                           shake=shake))

@@ -60,12 +60,26 @@ def test_a_shot_without_handheld_keeps_its_data_and_job(tmp_path):
 @pytest.mark.parametrize(("move", "match"), [
     ({"move": "handheld", "shake": "earthquake"}, r"moves\[0\].shake must be one of faint, .*bike, got 'earthquake'"),
     ({"move": "handheld", "shake": ["walk"]}, r"shake must be one of"),
+    ({"move": "handheld", "shake": ""}, r"shake must be one of"),
     ({"move": "orbit", "shake": "walk"}, r"moves\[0\]: only handheld takes shake"),
     ({"move": "handheld", "amount": 2.5}, r"amount must be a number from 0 to 2"),
 ])
 def test_a_shake_says_what_is_wrong_with_it(tmp_path, move, match):
     with pytest.raises(ShotError, match=match):
         _shot(tmp_path, move)
+
+
+def test_a_null_shake_is_the_default_as_a_null_amount_is(tmp_path):
+    _, shot = _shot(tmp_path, {"move": "handheld", "shake": None, "amount": None}, {"move": "orbit", "shake": None})
+    assert [(m.shake, m.amount) for m in shot.moves] == [("closeup", 1.0), (None, 90.0)]
+
+
+def test_the_fake_engine_shows_a_shake_too(tmp_path):
+    from manimvox.shots.render import render_shot
+
+    root, _ = _shot(tmp_path, {"move": "handheld", "shake": "bike"})
+    d = render_shot(root, "demo", "draft", engine="fake", length=2.0)
+    assert len({p.read_bytes() for p in d.path.glob("0*.png")}) > d.frames / 2
 
 
 def test_the_shakes_are_listed_and_checked(tmp_path, monkeypatch, capsys):
@@ -85,8 +99,9 @@ def test_the_shakes_are_listed_and_checked(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.blender
-def test_blender_rolls_the_camera_and_moves_it_off_its_aim(tmp_path, monkeypatch):
-    """The bridge draws the shake it is given: a push to the right moves the cube left, and a roll tilts it."""
+def test_blender_moves_and_turns_the_camera_each_way_a_shake_does(tmp_path, monkeypatch):
+    """The bridge draws the shake it is given: the cube goes the other way from each shift and turn of the camera,
+    gets smaller as the camera backs off, and tilts as it rolls."""
     from PIL import Image, ImageChops
 
     from manimvox.shots import engines as eng
@@ -105,8 +120,19 @@ def test_blender_rolls_the_camera_and_moves_it_off_its_aim(tmp_path, monkeypatch
         plain = Image.new("L", im.size, im.getpixel((0, 0)))
         return ImageChops.difference(im, plain).point(lambda v: 255 if v > 8 else 0).getbbox()
 
-    still, right, rolled = box([0.0] * 6), box([0.1, 0, 0, 0, 0, 0]), box([0, 0, 0, 0, 0, 30.0])
-    w = still[2] - still[0]
-    assert right[0] < still[0] - 10 and abs((right[2] - right[0]) - w) < 0.2 * w, (still, right)
-    assert rolled[2] - rolled[0] > 1.15 * w, (still, rolled)  # a square on its corner is wider
-    assert abs(rolled[0] + rolled[2] - still[0] - still[2]) < 0.2 * w, (still, rolled)  # and stays in the middle
+    def moved(axis, by):
+        """How far the cube's middle goes (to the right, down) and how much wider it is, in widths of the cube."""
+        x0, y0, x1, y1 = box([by if k == axis else 0.0 for k in range(6)])
+        return ((x0 + x1 - sx) / 2 / w, (y0 + y1 - sy) / 2 / w, (x1 - x0) / w)
+
+    x0, y0, x1, y1 = box([0.0] * 6)
+    sx, sy, w = x0 + x1, y0 + y1, x1 - x0
+    near = lambda v, goal=0.0: abs(v - goal) < 0.1
+    right, up, back = moved(0, 0.05), moved(1, 0.05), moved(2, 0.5)
+    assert right[0] < -0.1 and near(right[1]) and near(right[2], 1), right
+    assert up[1] > 0.1 and near(up[0]) and near(up[2], 1), up
+    assert back[2] < 0.8 and near(back[0]), back
+    tilt, pan, roll = moved(3, 4.0), moved(4, 4.0), moved(5, 30.0)
+    assert tilt[1] > 0.1 and near(tilt[0]), tilt  # it looks up, so the cube goes down
+    assert pan[0] > 0.1 and near(pan[1]), pan  # it looks left, so the cube goes right
+    assert roll[2] > 1.15 and near(roll[0]), roll  # a square on its corner is wider, and stays in the middle
