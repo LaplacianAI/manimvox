@@ -20,7 +20,9 @@ frame of the shot (from 1), the camera's [azimuth in degrees, distance as a mult
 models whole, elevation in degrees, slide to its right in model radii]. `materials` maps an asset id to the
 Principled BSDF inputs that replace its materials (or {"kind": "xray", ...}); `background` is what the camera sees
 behind the models (linear RGB, or null for the HDRI); `lamps` are lamps aimed at the models; `focus_track` holds,
-for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. `motion` maps an asset id to its
+for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. `shake` (only with a handheld
+move) holds, for every frame, how far the camera is off its aimed place: right, up and back as shares of its distance,
+then its turns about those axes in degrees. `motion` maps an asset id to its
 clips (one of its glTF animations by index, or a BVH file with its joints paired to the model's bones) and, for every
 frame, [which clip, the clip's time in seconds]; `effects` lists effect tracks: {"asset", "kind" (xray or cut),
 "parts" (glTF node names, [] for the whole asset), "side" and "fill" (cut) or "color" and "strength" (xray), "track"
@@ -784,7 +786,8 @@ def ground(z, center, radius):
 
 def camera(center, radius, parts, job):
     """A camera on a pivot at the middle of the models, keyed on every frame from the track: the pivot turns for
-    the azimuth, and the camera moves on the pivot for the distance and the elevation."""
+    the azimuth, and a mount on it moves for the distance and the elevation and aims at the pivot. The camera sits on
+    the mount, so a shake moves and turns it freely once it is aimed."""
     cam = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
     bpy.context.scene.collection.objects.link(cam)
     bpy.context.scene.camera = cam
@@ -792,7 +795,9 @@ def camera(center, radius, parts, job):
     pivot = bpy.data.objects.new("pivot", None)
     bpy.context.scene.collection.objects.link(pivot)
     pivot.location = center
-    cam.parent = pivot
+    mount = bpy.data.objects.new("mount", None)
+    bpy.context.scene.collection.objects.link(mount)
+    mount.parent, cam.parent = pivot, mount
     # far enough that the models' bounding sphere fits the frame's narrower side. Blender fits the sensor width to
     # the frame's longer side (sensor_fit AUTO), so the narrower side sees the sensor scaled by short / long.
     w, h = job["size"]
@@ -805,7 +810,7 @@ def camera(center, radius, parts, job):
     # clipping follows the models' size and the camera's nearest and farthest points, so nothing is cut away
     cam.data.clip_start = max(1e-4, max(near - radius, near * 0.05) / 100)
     cam.data.clip_end = (far + radius) * 50
-    aim = cam.constraints.new("TRACK_TO")
+    aim = mount.constraints.new("TRACK_TO")
     aim.target, aim.track_axis, aim.up_axis = pivot, "TRACK_NEGATIVE_Z", "UP_Y"
     for n, (azimuth, distance, elevation, slide) in enumerate(track, start=1):
         d, e, a = distance * whole, math.radians(elevation), math.radians(azimuth)
@@ -814,8 +819,14 @@ def camera(center, radius, parts, job):
         # a slide moves the camera and its aim together, along the camera's right
         pivot.location = center + Vector((math.cos(a), math.sin(a), 0)) * slide * radius
         pivot.keyframe_insert("location", frame=n)
-        cam.location = (0, -d * math.cos(e), d * math.sin(e))
-        cam.keyframe_insert("location", frame=n)
+        mount.location = (0, -d * math.cos(e), d * math.sin(e))
+        mount.keyframe_insert("location", frame=n)
+        if job.get("shake"):
+            shake = job["shake"][n - 1]
+            cam.location = Vector(shake[:3]) * d
+            cam.rotation_euler = [math.radians(v) for v in shake[3:]]
+            cam.keyframe_insert("location", frame=n)
+            cam.keyframe_insert("rotation_euler", frame=n)
     dof = job.get("dof")
     if dof:
         target = bpy.data.objects.new("focus", None)

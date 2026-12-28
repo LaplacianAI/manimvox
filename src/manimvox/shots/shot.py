@@ -40,7 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote
 
-from .presets import FILE_FAULT, HANDHELD, HANDHELD_SCALE, MOVES, hex_linear, project_presets
+from . import shakes
+from .presets import FILE_FAULT, MOVES, hex_linear, project_presets
 
 VERSION = 1
 FOLDER = "shots"  # in the project: shots/<name>.json
@@ -59,7 +60,7 @@ KEYS = {
     "world": {"light", "hdri", "strength", "rotation", "ground"},
     "camera": {"lens", "elevation", "dof", "moves"},
     "dof": {"focus", "fstop"},
-    "move": {"from", "to", "move", "amount", "focus"},
+    "move": {"from", "to", "move", "amount", "focus", "shake"},
     "motion": {"asset", "from", "to", "play", "speed", "loop", "bvh", "bones", "face", "turn", "move", "scale"},
     "effect": {"asset", "parts", "from", "to", "xray", "color", "cut", "amount", "fill"},
 }
@@ -100,6 +101,11 @@ class Move:
     kind: str  # a key of MOVES
     amount: float
     focus: str | None = None  # rack_focus: the asset the focus moves to
+    shake: str | None = None  # handheld: the recording, a key of shakes.SHAKES
+
+    def text(self) -> str:
+        """The move in a few words, such as "handheld walk open->close"."""
+        return f"{self.kind}{f' {self.shake}' if self.shake else ''} {self.start}->{self.end}"
 
 
 @dataclass(frozen=True)
@@ -207,7 +213,8 @@ class Shot:
                 "hdri": self.hdri if self.hdri in BUILTIN_HDRIS else rel(self.hdri), "strength": self.strength,
                 "rotation": self.rotation, "ground": self.ground, "lens": self.lens, "elevation": self.elevation,
                 "focus": self.focus, "fstop": self.fstop, "marks": list(self.marks),
-                "moves": [[m.start, m.end, m.kind, m.amount, m.focus] for m in self.moves],
+                "moves": [[m.start, m.end, m.kind, m.amount, m.focus, *([m.shake] if m.shake else [])]
+                          for m in self.moves],
                 "materials": dict(sorted(self.materials.items())), "light": self.light,
                 "motion": [_motion_data(m, rel) for m in self.motion],
                 # only when some asset is placed: a shot that places none has the data it had before places
@@ -418,8 +425,15 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
             continue
         if target is not None:
             errors.append(f"{at}: only rack_focus takes focus")
+        shake = mv.get("shake", shakes.DEFAULT) if kind == "handheld" else None
+        if kind != "handheld" and "shake" in mv:
+            errors.append(f"{at}: only handheld takes shake")
+        elif kind == "handheld" and (not isinstance(shake, str) or shake not in shakes.SHAKES):
+            errors.append(f"{at}.shake must be one of {', '.join(shakes.SHAKES)}, got {shake!r}")
+            continue
         _, default, (lo, hi) = MOVES[kind]
-        moves.append(Move(ends[0], ends[1], kind, number(mv.get("amount"), f"{at}.amount", lo, hi, default)))
+        moves.append(Move(ends[0], ends[1], kind, number(mv.get("amount"), f"{at}.amount", lo, hi, default),
+                          shake=shake))
     motion = _motions(top.get("motion", []), assets, known, root, number, inside, obj, errors)
     effects = _effects(top.get("effects", []), assets, known, number, obj, errors)
     strength = number(world.get("strength"), "world.strength", 0, 100, preset["strength"])
@@ -1097,19 +1111,11 @@ HANDHELD_RAMP = 0.5  # seconds a handheld shake takes to grow and to settle
 
 def view(shot: Shot, when: Timing, t: float) -> View:
     """The camera at `t` seconds: every move adds its change, eased, between its two marks; moves may overlap. A
-    handheld shake grows and settles over HANDHELD_RAMP seconds at its ends and is the same on every render."""
+    handheld move is not here but in shaken: it moves the camera itself, once it is aimed."""
     az, dist, elev, slide = 0.0, 1.0, shot.elevation, 0.0
     for m in shot.moves:
         a, b = when.times[m.start], when.times[m.end]
         k = (1.0 if t >= a else 0.0) if b <= a else ease((t - a) / (b - a))  # two marks at one time: a cut
-        if m.kind == "handheld":
-            if a < t < b:
-                env = min(ease((t - a) / HANDHELD_RAMP), ease((b - t) / HANDHELD_RAMP))
-                shake = [sum(math.sin(2 * math.pi * f * t + ph) for f, ph in axis) / len(axis) for axis in HANDHELD]
-                az += shake[0] * HANDHELD_SCALE[0] * m.amount * env
-                elev += shake[1] * HANDHELD_SCALE[1] * m.amount * env
-                slide += shake[2] * HANDHELD_SCALE[2] * m.amount * env
-            continue
         if m.kind == "orbit":
             az += m.amount * k
         elif m.kind == "push_in":
@@ -1121,6 +1127,19 @@ def view(shot: Shot, when: Timing, t: float) -> View:
         elif m.kind == "dolly":
             slide += m.amount * k
     return View(round(az, 6), round(dist, 6), round(max(-85.0, min(85.0, elev)), 6), round(slide, 6))
+
+
+def shaken(shot: Shot, when: Timing, t: float) -> list[float]:
+    """How far the handheld moves take the camera from where `view` puts it, as shakes.shake_at gives it: each plays
+    its recording from its first mark, growing and settling over HANDHELD_RAMP seconds at its ends, the same on every
+    render; moves that overlap add up."""
+    out = [0.0] * 6
+    for m in shot.moves:
+        a, b = when.times[m.start], when.times[m.end]
+        if m.kind == "handheld" and a < t < b:
+            size = m.amount * min(ease((t - a) / HANDHELD_RAMP), ease((b - t) / HANDHELD_RAMP))
+            out = [v + size * s for v, s in zip(out, shakes.shake_at(m.shake, t - a))]
+    return [round(v, 6) for v in out]
 
 
 def focus_at(shot: Shot, when: Timing, t: float) -> tuple[str, str, float] | None:

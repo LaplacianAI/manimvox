@@ -70,7 +70,8 @@ Presets are optional: they name a look so you do not tune numbers. `manimvox sho
 
 - **Material**, per asset: `"assets": {"heart": {"file": "...", "material": "muscle", "color": "#a52a2a"}}`. `skin`, `bone`, `muscle`, `blood`, `metal`, `glass`, `plastic`, `xray`; `color` tints it. Without one, the model keeps the materials in its file.
 - **Light**: `"world": {"light": "clinical"}`. `studio`, `clinical`, `dramatic`, `sunset`, `night`: each picks an HDRI, its strength, the background the camera sees and lamps around the subject. `hdri` and `strength` given beside it win. Without one, the HDRI alone lights the shot.
-- **Camera moves** (in `camera.moves`, between two marks): `orbit`, `push_in`, `pull_out`, `crane`, `dolly` (slide sideways, `amount` in subject radii), `handheld` (a gentle shake, `amount` 0 to 1), and `rack_focus`, which moves the depth of field's focus to another asset (`"focus": "valve"`; needs `camera.dof`, and shows in a final only).
+- **Camera moves** (in `camera.moves`, between two marks): `orbit`, `push_in`, `pull_out`, `crane`, `dolly` (slide sideways, `amount` in subject radii), `handheld` (a recorded shake of a real camera), and `rack_focus`, which moves the depth of field's focus to another asset (`"focus": "valve"`; needs `camera.dof`, and shows in a final only).
+- **Handheld** plays the recording `shake` names, gentlest first: `faint`, `wedding`, `closeup` (the default), `spaceship`, `car`, `walk`, `run`, `investigation`, `bike`. `amount` 1 (the default) is as recorded, 0 still, 2 the most. It adds to other moves, so a `push_in` can be handheld. For an explainer keep to the first three; the strong ones can shake the subject partly out of the picture, so preview a few marks.
 - **The project's own**: `shots/presets.json` adds materials and lights, each starting from a built-in with `like` and changing a few values. A name may not be a built-in's.
 
 ```json

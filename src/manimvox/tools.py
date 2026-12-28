@@ -921,7 +921,7 @@ def check_shot(project: str, name: str) -> ShotCheckResult:
     require("shots", root)
     shot, warnings = check(root, name)
     return ShotCheckResult(shot.name, {k: v.relative_to(root).as_posix() for k, v in shot.assets.items()},
-                           list(shot.marks), [f"{m.kind} {m.start}->{m.end} {m.amount:g}" for m in shot.moves],
+                           list(shot.marks), [f"{m.text()} {m.amount:g}" for m in shot.moves],
                            warnings, [m.text() for m in shot.motion],
                            [p.text(aid) for aid, p in sorted(shot.places.items())], [e.text() for e in shot.effects])
 
@@ -939,19 +939,22 @@ class PresetsResult:
     lights: list[PresetInfo]
     moves: list[PresetInfo]  # camera moves: what each one's amount means
     faults: list[str] = field(default_factory=list)  # shots/presets.json's faults: those presets are left out
+    shakes: list[PresetInfo] = field(default_factory=list)  # what a handheld move's `shake` can name, gentlest first
 
 
 @_tool
 def list_presets(project: str) -> PresetsResult:
-    """EXPERIMENTAL: the materials (assets.<id>.material), lights (world.light) and camera moves a shot can name,
-    with the project's own materials and lights from shots/presets.json. Presets are optional: with no material a
-    model keeps its own; with no light the HDRI alone lights it. Needs the experimental feature "shots".
+    """EXPERIMENTAL: the materials (assets.<id>.material), lights (world.light), camera moves and handheld shakes
+    a shot can name, with the project's own materials and lights from shots/presets.json. Presets are optional: with
+    no material a model keeps its own; with no light the HDRI alone lights it. Needs the experimental feature
+    "shots".
 
     Args:
         project: The project folder.
     """
     from .experimental import require
     from .shots import presets as ps
+    from .shots import shakes
     from .shots.shot import FOLDER, hdri_in
 
     root = _open(project).root
@@ -963,7 +966,8 @@ def list_presets(project: str) -> PresetsResult:
         [PresetInfo(n, ps.DESCRIBE_LIGHTS.get(n) or "the project's own", n not in ps.LIGHTS) for n in lights],
         [PresetInfo(n, f"amount: {d}" + (f" (default {dflt:g})" if n != "rack_focus" else ""))
          for n, (d, dflt, _) in ps.MOVES.items()],
-        [f for fs in faults.values() for f in fs])  # every fault, though a shot reports only those it names
+        [f for fs in faults.values() for f in fs],  # every fault, though a shot reports only those it names
+        [PresetInfo(n, d + (" (the default)" if n == shakes.DEFAULT else "")) for n, d in shakes.SHAKES.items()])
 
 
 @dataclass

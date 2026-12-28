@@ -109,14 +109,8 @@ MOVES = {
     "crane": ("degrees the camera rises (negative sinks), seen from the side", 20.0, (-80.0, 80.0)),
     "dolly": ("how far the camera slides sideways, in subject radii (positive to its right)", 0.5, (-3.0, 3.0)),
     "rack_focus": ("unused: the focus moves to the asset named by `focus` (needs camera.dof)", 0.0, (0.0, 0.0)),
-    "handheld": ("how much the camera shakes, from 0 (still) to 1 (a nervous hand)", 0.3, (0.0, 1.0)),
+    "handheld": ("how much of the recording named by `shake`: 0 is still, 1 is as recorded", 1.0, (0.0, 2.0)),
 }
-HANDHELD = (  # (frequency Hz, phase) per axis: a few incommensurate sines read as a hand, not a vibration
-    ((0.37, 0.0), (0.91, 1.3), (1.73, 2.1)),
-    ((0.29, 0.7), (0.83, 2.6), (1.51, 0.4)),
-    ((0.23, 1.9), (0.67, 0.2), (1.37, 2.9)),
-)
-HANDHELD_SCALE = (1.2, 0.8, 0.08)  # at amount 1: degrees of azimuth, degrees of elevation, radii of slide
 
 # ---- a project's own presets (shots/presets.json) --------------------------------------------------------------
 PROJECT_FILE = "presets.json"  # in the project's shots/ folder

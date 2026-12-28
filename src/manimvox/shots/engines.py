@@ -15,7 +15,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .presets import MATERIALS
-from .shot import BUILTIN_HDRIS, Shot, Timing, clip_at, clips_of, effect_at, first_clip, focus_at, placed_at, view
+from .shot import (
+    BUILTIN_HDRIS,
+    Shot,
+    Timing,
+    clip_at,
+    clips_of,
+    effect_at,
+    first_clip,
+    focus_at,
+    placed_at,
+    shaken,
+    view,
+)
 
 
 class UnknownEngine(ValueError):
@@ -274,6 +286,8 @@ class BlenderEngine(RenderEngine):
         }
         if shot.places:  # only when some asset is placed: a shot that places none has the job it had before
             data["places"] = {aid: p.data() for aid, p in sorted(shot.places.items())}
+        if any(m.kind == "handheld" for m in shot.moves):
+            data["shake"] = [shaken(shot, when, t) for t in times]
         if shot.effects:
             data["effects"] = _effects(shot, when, times)
         return Job(self.name, quality, list(times), data, shot.depends())
