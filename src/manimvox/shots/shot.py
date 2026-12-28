@@ -412,7 +412,9 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
         if known.index(ends[1]) <= known.index(ends[0]):
             errors.append(f"{at}: 'to' ({ends[1]}) must come after 'from' ({ends[0]}) in the marks")
             continue
-        target = mv.get("focus")
+        target, shake = mv.get("focus"), mv.get("shake")
+        if shake is not None and kind != "handheld":
+            errors.append(f"{at}: only handheld takes shake")
         if kind == "rack_focus":
             ids = raw_assets if isinstance(raw_assets, dict) else {}
             if "amount" in mv:
@@ -426,14 +428,11 @@ def parse_shot(raw: object, root: Path, name: str, where: str = "the shot") -> S
             continue
         if target is not None:
             errors.append(f"{at}: only rack_focus takes focus")
-        shake = mv.get("shake")
         if kind == "handheld":
             shake = shakes.DEFAULT if shake is None else shake
             if not isinstance(shake, str) or shake not in shakes.SHAKES:
                 errors.append(f"{at}.shake must be one of {', '.join(shakes.SHAKES)}, got {shake!r}")
                 continue
-        elif shake is not None:
-            errors.append(f"{at}: only handheld takes shake")
         _, default, (lo, hi) = MOVES[kind]
         moves.append(Move(ends[0], ends[1], kind, number(mv.get("amount"), f"{at}.amount", lo, hi, default),
                           shake=shake))

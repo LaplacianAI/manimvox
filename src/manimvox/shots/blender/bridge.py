@@ -784,7 +784,7 @@ def ground(z, center, radius):
     plane.data.materials.append(mat)
 
 
-ABOVE = 0.02  # subject radii over the ground: as low as a shake may take the camera
+CLEAR = 0.02  # subject radii: as near the ground as a shake may take the camera
 
 
 def camera(center, radius, parts, job, floor=None):
@@ -830,8 +830,10 @@ def camera(center, radius, parts, job, floor=None):
             shift = Vector(shake[:3]) * d
             if floor is not None:
                 over = Vector((0, math.cos(e), math.sin(e)))  # straight up, as the mount sees it
-                height = center.z + d * math.sin(e)  # unshaken
-                shift += over * max(0.0, min(height, floor + ABOVE * radius) - (height + shift.dot(over)))
+                height = center.z + d * math.sin(e) - floor  # unshaken, over the ground
+                side = 1 if height >= 0 else -1  # it stays on the side of the ground the moves put it
+                near = side * (height + shift.dot(over))
+                shift += over * side * max(0.0, min(side * height, CLEAR * radius) - near)
             cam.location = shift
             cam.rotation_euler = [math.radians(v) for v in shake[3:]]
             cam.keyframe_insert("location", frame=n)

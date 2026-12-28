@@ -62,6 +62,7 @@ def test_a_shot_without_handheld_keeps_its_data_and_job(tmp_path):
     ({"move": "handheld", "shake": ["walk"]}, r"shake must be one of"),
     ({"move": "handheld", "shake": ""}, r"shake must be one of"),
     ({"move": "orbit", "shake": "walk"}, r"moves\[0\]: only handheld takes shake"),
+    ({"move": "rack_focus", "focus": "thing", "shake": "walk"}, r"moves\[0\]: only handheld takes shake"),
     ({"move": "handheld", "amount": 2.5}, r"amount must be a number from 0 to 2"),
 ])
 def test_a_shake_says_what_is_wrong_with_it(tmp_path, move, match):
@@ -149,8 +150,9 @@ def test_blender_moves_and_turns_the_camera_each_way_a_shake_does(tmp_path, monk
 
 
 @pytest.mark.blender
-def test_blender_keeps_a_shaken_camera_above_the_ground(tmp_path, monkeypatch):
-    """A flat model seen level: a shake down stops just over the ground, however far down it would go."""
+def test_blender_never_shakes_the_camera_through_the_ground(tmp_path, monkeypatch):
+    """A flat model seen level: a shake down stops just over the ground, however far down it would go; from under the
+    ground a shake up stops just below it."""
     from PIL import Image, ImageChops, ImageStat
 
     from manimvox.shots import engines as eng
@@ -178,7 +180,7 @@ def test_blender_keeps_a_shaken_camera_above_the_ground(tmp_path, monkeypatch):
 
     held = apart(look(-0.1), look(-0.3))  # both stop at the same height
     free = apart(look(-0.1, ground=False), look(-0.3, ground=False))  # with no ground nothing stops them
-    # below the ground by its own elevation: it stays there, only a little nearer (up through it changes 3 or more)
-    below = apart(look(None, elevation=-10), look(-0.05, elevation=-10))
+    # put just under the ground by its own elevation, it stays there (up through it changes 25 or more)
+    under = apart(look(None, elevation=-1), look(0.1, elevation=-1))
     high = apart(look(None, elevation=30), look(-0.05, elevation=30))  # high up, the shake is free
-    assert held < 0.05 and free > 0.2 and below < 1 and high > 1, (held, free, below, high)
+    assert held < 0.05 and free > 0.2 and under < 1 and high > 1, (held, free, under, high)
