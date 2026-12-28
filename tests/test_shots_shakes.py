@@ -74,12 +74,21 @@ def test_a_null_shake_is_the_default_as_a_null_amount_is(tmp_path):
     assert [(m.shake, m.amount) for m in shot.moves] == [("closeup", 1.0), (None, 90.0)]
 
 
-def test_the_fake_engine_shows_a_shake_too(tmp_path):
-    from manimvox.shots.render import render_shot
+def test_the_fake_engine_shows_a_shake_too(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from manimvox.shots.render import preview_shot, render_shot
 
     root, _ = _shot(tmp_path, {"move": "handheld", "shake": "bike"})
     d = render_shot(root, "demo", "draft", engine="fake", length=2.0)
     assert len({p.read_bytes() for p in d.path.glob("0*.png")}) > d.frames / 2
+
+    def bar(tilt, pan):  # its left and top edges
+        monkeypatch.setattr(engines, "shaken", lambda *_: [0, 0, 0, tilt, pan, 0])
+        im = Image.open(preview_shot(root, "demo", "start", engine="fake").path).convert("L")
+        return im.point(lambda v: 255 if v == 240 else 0).getbbox()[:2]
+    (x, y), (panned, _), (_, tilted) = bar(0, 0), bar(0, 10), bar(10, 0)
+    assert panned > x and tilted > y  # as in Blender: right as the camera pans left, down as it tilts up
 
 
 def test_the_shakes_are_listed_and_checked(tmp_path, monkeypatch, capsys):

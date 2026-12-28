@@ -196,9 +196,9 @@ class FakeEngine(RenderEngine):
         out.mkdir(parents=True, exist_ok=True)
         for n in frames:
             az, dist, elev, _slide = job.input["track"][n - 1]
-            if "shake" in job.input:  # its tilt and pan move the bar as the camera's own turns do
-                tilt, pan = job.input["shake"][n - 1][3:5]
-                az, elev = az + pan, elev + tilt
+            if "shake" in job.input:  # the bar goes where the subject does: right as the camera pans left, down as
+                tilt, pan = job.input["shake"][n - 1][3:5]  # it tilts up
+                az, elev = az + pan, elev - tilt
             img = Image.new("RGB", (w, h), tuple(base[:3]))
             x = int((az % 360) / 360 * w)
             bar = max(2, int(w / 8 / dist))
