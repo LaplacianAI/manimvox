@@ -181,7 +181,7 @@ class FakeEngine(RenderEngine):
         return EngineStatus(True, "built in")
 
     def fingerprint(self) -> str:
-        return "fake 1"
+        return "fake 2"
 
     def compile(self, shot, when, quality, times, root) -> Job:
         return Job(self.name, quality, list(times), {"shot": shot.data(root), "size": list(quality.size),
@@ -200,8 +200,8 @@ class FakeEngine(RenderEngine):
                 tilt, pan = job.input["shake"][n - 1][3:5]  # it tilts up
                 az, elev = az + pan, elev - tilt
             img = Image.new("RGB", (w, h), tuple(base[:3]))
-            x = int((az % 360) / 360 * w)
             bar = max(2, int(w / 8 / dist))
+            x = int((az + 180) % 360 / 360 * w - bar / 2)  # in the middle at 0, so a small turn either way moves it
             ImageDraw.Draw(img).rectangle([x, int(h * (0.5 - elev / 200)), x + bar, h - 1], fill=(240, 240, 240))
             write_atomic(out / frame_name(n), lambda p, img=img: img.save(p, format="PNG"))
             progress(f"frame {n}")

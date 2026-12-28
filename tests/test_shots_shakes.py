@@ -87,8 +87,9 @@ def test_the_fake_engine_shows_a_shake_too(tmp_path, monkeypatch):
         monkeypatch.setattr(engines, "shaken", lambda *_: [0, 0, 0, tilt, pan, 0])
         im = Image.open(preview_shot(root, "demo", "start", engine="fake").path).convert("L")
         return im.point(lambda v: 255 if v == 240 else 0).getbbox()[:2]
-    (x, y), (panned, _), (_, tilted) = bar(0, 0), bar(0, 10), bar(10, 0)
-    assert panned > x and tilted > y  # as in Blender: right as the camera pans left, down as it tilts up
+    (x, y), (left, _), (right, _), (_, tilted) = bar(0, 0), bar(0, 1), bar(0, -1), bar(10, 0)
+    assert x < right + 5 < x + 5 < left + 5 < x + 10  # a small pan moves it a little: right as the camera pans left
+    assert tilted > y  # and down as it tilts up, as in Blender
 
 
 def test_the_shakes_are_listed_and_checked(tmp_path, monkeypatch, capsys):
