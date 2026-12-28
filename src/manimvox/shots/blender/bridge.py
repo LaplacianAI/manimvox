@@ -784,10 +784,14 @@ def ground(z, center, radius):
     plane.data.materials.append(mat)
 
 
-def camera(center, radius, parts, job):
+ABOVE = 0.02  # subject radii over the ground: as low as a shake may take the camera
+
+
+def camera(center, radius, parts, job, floor=None):
     """A camera on a pivot at the middle of the models, keyed on every frame from the track: the pivot turns for
     the azimuth, and a mount on it moves for the distance and the elevation and aims at the pivot. The camera sits on
-    the mount, so a shake moves and turns it freely once it is aimed."""
+    the mount, so a shake moves and turns it freely once it is aimed, but never through the ground at `floor` (None
+    without one); where the moves alone take the camera is the shot's own choice."""
     cam = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
     bpy.context.scene.collection.objects.link(cam)
     bpy.context.scene.camera = cam
@@ -823,7 +827,12 @@ def camera(center, radius, parts, job):
         mount.keyframe_insert("location", frame=n)
         if job.get("shake"):
             shake = job["shake"][n - 1]
-            cam.location = Vector(shake[:3]) * d
+            shift = Vector(shake[:3]) * d
+            if floor is not None:
+                over = Vector((0, math.cos(e), math.sin(e)))  # straight up, as the mount sees it
+                height = center.z + d * math.sin(e)  # unshaken
+                shift += over * max(0.0, min(height, floor + ABOVE * radius) - (height + shift.dot(over)))
+            cam.location = shift
             cam.rotation_euler = [math.radians(v) for v in shake[3:]]
             cam.keyframe_insert("location", frame=n)
             cam.keyframe_insert("rotation_euler", frame=n)
@@ -912,9 +921,10 @@ def main():
     # the camera, the lamps and the ground all hold every place the models go
     view, reach, low = framed(center, radius, parts, poses)
     lamps(view, reach, job.get("lamps") or [])
-    if job.get("ground", True):  # under the models wherever they go: a model that moves down is not buried
-        ground(floor if low is None else min(floor, low), view, reach)
-    camera(view, reach, parts, job)
+    floor = (floor if low is None else min(floor, low)) if job.get("ground", True) else None
+    if floor is not None:  # under the models wherever they go: a model that moves down is not buried
+        ground(floor, view, reach)
+    camera(view, reach, parts, job, floor)
     effects(job, parts)  # after the framing and the focus, which take the whole models
     device = use_engine(job)
     say(event="ready", ms=round((time.perf_counter() - t_start) * 1000), device=device,

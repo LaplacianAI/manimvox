@@ -14,12 +14,13 @@ A shot is `shots/<name>.json` in a project:
     }
 
 Times are marks, never seconds: the episode places them on the narration (phase 2). Until then a render takes
-their times from `Timing`, which spaces them evenly unless told otherwise. `start` and `end` are marks every shot
-has. The assets are framed together: the camera looks at the middle of all of them, from far enough away to see
-them whole, and each move changes that view between two marks. Each model stands where its own file places it, so
-parts exported from one scene line up, unless the asset places it: `size` scales it so its longest side is that many
-metres, `turn` turns it about the vertical, and `at` stands it with the middle of its underside at [right, up,
-toward the camera] in metres. Models made apart are placed side by side this way.
+their times from `Timing`, which spaces them evenly unless told otherwise. `start` and `end` are marks every shot has.
+The assets are framed together: the camera looks at the middle of all of them, from far enough away to see them whole,
+and each move changes that view between two marks; a `handheld` move instead shakes the camera as the recording its
+`shake` names did (shakes.SHAKES, `closeup` by default), `amount` (0 to 2) times as much. Each model stands where its
+own file places it, so parts exported from one scene line up, unless the asset places it: `size` scales it so its
+longest side is that many metres, `turn` turns it about the vertical, and `at` stands it with the middle of its
+underside at [right, up, toward the camera] in metres. Models made apart are placed side by side this way.
 
 `motion` moves any asset between two marks (phase 5a): `play` runs one of its model's own animations (a gear, a
 beating heart, a walking figure), `bvh` puts a motion-capture file on its skeleton, and `turn`, `move` and `scale`

@@ -146,3 +146,39 @@ def test_blender_moves_and_turns_the_camera_each_way_a_shake_does(tmp_path, monk
     assert tilt[1] > 0.1 and near(tilt[0]), tilt  # it looks up, so the cube goes down
     assert pan[0] > 0.1 and near(pan[1]), pan  # it looks left, so the cube goes right
     assert roll[2] > 1.15 and near(roll[0]), roll  # a square on its corner is wider, and stays in the middle
+
+
+@pytest.mark.blender
+def test_blender_keeps_a_shaken_camera_above_the_ground(tmp_path, monkeypatch):
+    """A flat model seen level: a shake down stops just over the ground, however far down it would go."""
+    from PIL import Image, ImageChops, ImageStat
+
+    from manimvox.shots import engines as eng
+    from manimvox.shots.render import preview_shot
+
+    from .test_shots import _blender
+    from .test_shots_effects import _boxes
+
+    _blender()
+    root, _ = _shot(tmp_path, {"move": "handheld"})
+    path = _boxes(root / "research" / "assets" / "m.gltf")
+    doc = json.loads(path.read_text())
+    doc["nodes"][0]["scale"] = [1, 0.05, 1]
+    path.write_text(json.dumps(doc))
+
+    def look(up, ground=True, elevation=0):  # up: the shake's shift, None for no handheld move
+        (root / "shots" / "demo.json").write_text(json.dumps({
+            "assets": MODEL, "world": {"ground": ground}, "camera": {"elevation": elevation, "moves": [
+                {"from": "start", "to": "end", "move": "handheld"}] if up is not None else []}}))
+        monkeypatch.setattr(eng, "shaken", lambda *_: [0, up, 0, 0, 0, 0])
+        return Image.open(preview_shot(root, "demo", "start").path).convert("L")
+
+    def apart(a, b):
+        return ImageStat.Stat(ImageChops.difference(a, b)).mean[0]
+
+    held = apart(look(-0.1), look(-0.3))  # both stop at the same height
+    free = apart(look(-0.1, ground=False), look(-0.3, ground=False))  # with no ground nothing stops them
+    # below the ground by its own elevation: it stays there, only a little nearer (up through it changes 3 or more)
+    below = apart(look(None, elevation=-10), look(-0.05, elevation=-10))
+    high = apart(look(None, elevation=30), look(-0.05, elevation=30))  # high up, the shake is free
+    assert held < 0.05 and free > 0.2 and below < 1 and high > 1, (held, free, below, high)
