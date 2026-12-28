@@ -76,6 +76,19 @@ def _still(root, effects):
     return get_engine("blender").compile(shot, timing(shot), QUALITIES["draft"], [1.0], root).input
 
 
+def test_an_emit_is_told_how_far_the_cuts_on_its_asset_have_come(tmp_path):
+    fx = [{"asset": "box", "emit": "sparks", "from": "start", "to": "end"}]
+    root, shot = _shot(tmp_path, [*fx, {"asset": "box", "parts": ["skin"], "cut": "front", "amount": 0.5,
+                                        "from": "open", "to": "close"}])
+    one, many = _jobs(root, shot, [3.0])[-1], _jobs(root, shot, [0.0, 3.0])[-1]
+    (cut,) = one["cuts"]
+    assert cut["parts"] == ["skin"] and cut["side"] == "front" and one["cuts"] == many["cuts"]
+    at = dict(zip(cut["times"], cut["track"]))
+    assert at[0.0] == at[2.0] == 0 and at[3.0] == pytest.approx(0.25) and at[4.0] == at[6.0] == 0.5
+    root, shot = _shot(tmp_path / "whole", fx)  # a cut on another asset, or none, is nothing to it
+    assert "cuts" not in _jobs(root, shot, [3.0])[0]
+
+
 def test_a_long_emit_gives_off_no_more_than_the_most(tmp_path):
     root, shot = _shot(tmp_path, [{"asset": "box", "emit": "sparks", "amount": 4, "from": "open", "to": "end"}])
     (fx,) = _jobs(root, shot, [3.0], length=500.0)
@@ -245,3 +258,100 @@ def test_blender_keeps_a_bone_where_the_last_clip_left_it_in_a_frame_drawn_alone
     many = _look(root, [], [0.0, 0.5, 1.0, 1.5, 3.0], tmp_path / "many", **more)
     (alone,) = _look(root, [], [3.0], tmp_path / "alone", **more)
     assert _apart(alone, many[4]) < 0.05 and _apart(many[0], many[4]) > 0.5
+
+
+PROBE = """
+import json, sys
+bridge, job = sys.argv[-2:]
+source = open(bridge).read()
+sys.argv = [sys.argv[0], "--", job]
+g = {"__name__": "bridge"}
+exec(compile(source[:source.rindex("\\ntry:\\n    main()")], bridge, "exec"), g)
+seen, drift, pose_as = {"poses": 0, "born": [], "lands": [], "life": [], "low": 0.0}, g["drift"], g["pose_as"]
+
+def posed(pose):
+    seen["poses"] += 1
+    pose_as(pose)
+
+def drifted(fx, radius, floor, start, speed, birth, life, size, phase):
+    asset = g["bpy"].data.objects[fx["asset"]].matrix_world.inverted()
+    seen["born"] = [[b, *(asset @ g["Vector"](p))] for b, p in zip(birth.tolist(), start.tolist())]
+    drift(fx, radius, floor, start, speed, birth, life, size, phase)
+    o = g["bpy"].data.objects["particles"]
+    each = len(o.data.vertices) // len(life)
+    seen["lands"] = [v.value for v in o.data.attributes["lands"].data][::each]
+    seen["life"], seen["floor"] = life.tolist(), floor
+    for n in range(1, len(fx["clock"]) + 1):
+        g["bpy"].context.scene.frame_set(n)
+        seen["low"] = min(seen["low"], float(g["points"]([o])[:, 2].min()) - floor)
+
+def ready(job):  # all but the drawing
+    print("PROBE " + json.dumps(seen), flush=True)
+    raise SystemExit
+
+g.update(pose_as=posed, drift=drifted, use_engine=ready)
+g["main"]()
+"""
+
+
+def _probe(tmp_path, effects, times, frames, **more):
+    """What the bridge makes of a 6 s shot's particles when it draws only `frames`: how many poses it stood the model
+    in, each one's birth and where on the asset it was, when each lands, its life, and how far under the ground any
+    goes."""
+    import subprocess
+
+    from manimvox.shots.blender_app import BRIDGE
+
+    root, shot = _shot(tmp_path, effects, **more)
+    engine = get_engine("blender")
+    job = engine.compile(shot, timing(shot, length=6.0), QUALITIES["draft"], times, root)
+    (tmp_path / "probe.py").write_text(PROBE)
+    (tmp_path / "job.json").write_text(json.dumps({**job.input, "root": str(root), "out": str(tmp_path / "out"),
+                                                   "frames": frames}))
+    ran = subprocess.run([str(engine._app()), "-b", "--factory-startup", "--python", str(tmp_path / "probe.py"), "--",
+                          str(BRIDGE), str(tmp_path / "job.json")], check=False, capture_output=True, text=True,
+                         timeout=300)
+    (line,) = [k for k in ran.stdout.splitlines() if k.startswith("PROBE ")] or [ran.stdout + ran.stderr]
+    return json.loads(line.removeprefix("PROBE "))
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize("kind", ["bubbles", "dust"])
+def test_blender_what_rises_never_stops_on_the_ground_nor_goes_into_it(tmp_path, kind):
+    from .test_shots import _blender
+
+    _blender()
+    got = _probe(tmp_path, [{"asset": "box", "emit": kind, "amount": 4, "from": "start", "to": "end"}],
+                 [k / 5 for k in range(31)], list(range(1, 32)))
+    assert len(got["life"]) > 100 and all(a > b for a, b in zip(got["lands"], got["life"]))
+    assert got["low"] > -1e-4
+
+
+@pytest.mark.blender
+def test_blender_reads_a_moving_model_only_when_the_particles_it_draws_are_born(tmp_path):
+    from .test_shots import _blender
+
+    _blender()
+    times = [k / 10 for k in range(61)]
+    fx = [{"asset": "box", "emit": "sparks", "from": "start", "to": "end"}]
+    motion = [{"asset": "box", "turn": 360, "from": "start", "to": "end"}]
+    every = _probe(tmp_path / "all", fx, times, list(range(1, 62)), motion=motion)
+    few = _probe(tmp_path / "few", fx, times, [31, 32], motion=motion)
+    assert few["poses"] < every["poses"] / 2
+    # and those it makes are the very ones the whole render has then
+    whole = {round(b, 6): at for b, *at in every["born"]}
+    assert 100 < len(few["born"]) < len(whole) / 2
+    assert all(whole[round(b, 6)] == pytest.approx(at, abs=1e-5) for b, *at in few["born"])
+
+
+@pytest.mark.blender
+def test_blender_gives_nothing_off_what_a_cut_has_taken_away(tmp_path):
+    from .test_shots import _blender
+
+    _blender()
+    fx = [{"asset": "box", "emit": "sparks", "parts": ["skin"], "from": "start", "to": "end"},
+          {"asset": "box", "parts": ["skin"], "cut": "front", "amount": 0.5, "from": "open", "to": "open2"}]
+    got = _probe(tmp_path, fx, [k / 10 for k in range(61)], list(range(1, 62)), marks=["open", "open2"])
+    before, after = [[y for b, _, y, _ in got["born"] if when(b)] for when in (lambda b: b < 2, lambda b: b > 4)]
+    assert min(before) < -0.9 and max(before) > 0.9  # off its front and its back
+    assert len(after) > 100 and min(after) > -0.05 and max(after) > 0.9  # off what is left only

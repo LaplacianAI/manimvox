@@ -646,8 +646,9 @@ def effects(job, parts, radius, poses, born, floor):
     for fx in every:
         if fx["kind"] == "emit":
             moving = fx["asset"] in {**(job.get("motion") or {}), **(job.get("placed") or {})}
+            cuts = [(chosen(fx["asset"], c["parts"], parts), c) for c in fx.get("cuts") or []]
             emit(fx, chosen(fx["asset"], fx["parts"], parts), radius,
-                 (poses[0], born, job["births"]) if moving and born else ({}, [], []), floor)
+                 (poses[0], born, job["births"]) if moving and born else ({}, [], []), floor, job["frames"], cuts)
     for fx in every:
         if fx["kind"] == "emit":
             continue
@@ -674,9 +675,10 @@ def chosen(aid, names, parts):
     return out
 
 
-def emit(fx, meshes, radius, poses, floor):
+def emit(fx, meshes, radius, poses, floor, frames, cuts):
     """Give off particles from the meshes. Where one is follows from its age alone (see drift), so any frame can be
-    drawn by itself: it leaves the place the surface had when it was born (see surface, for `poses`)."""
+    drawn by itself: it leaves the place the surface had when it was born (see surface, for `poses` and `cuts`).
+    Only those that show on `frames`, the ones this Blender draws, are made."""
     look, (a, b) = fx["look"], fx["window"]
     n = int(look["rate"] * (b - a))
     if n < 1:
@@ -691,7 +693,7 @@ def emit(fx, meshes, radius, poses, floor):
     force, pick, uv = rng.uniform(0.4, 1.0, (n, 1)), rng.random(n), rng.random((n, 2))
     # only those in the air on some frame drawn, a little either way for motion blur; left out only now, so which
     # frames are drawn changes nothing about the rest
-    clock = numpy.sort(numpy.array(fx["clock"], dtype=float))
+    clock = numpy.sort(numpy.array([fx["clock"][n - 1] for n in frames], dtype=float))
     near = clock[numpy.minimum(numpy.searchsorted(clock, birth - 0.1), len(clock) - 1)]
     seen = (near >= birth - 0.1) & (near <= birth + life + 0.1)
     if not seen.any():
@@ -707,7 +709,10 @@ def emit(fx, meshes, radius, poses, floor):
         start = numpy.column_stack([middle[:, :2] + (uv * 2 - 1) * reach, low + pick * (top - low)])
         off = numpy.zeros_like(start)
     else:
-        start, off = surface(meshes, poses, birth, pick, uv)
+        kept, start, off = surface(meshes, poses, birth, pick, uv, fx["asset"], cuts)
+        if not kept.any():
+            return
+        birth, life, size, phase, way, force = (v[kept] for v in (birth, life, size, phase, way, force))
     speed = (off * look["speed"] + way * look["spread"] + numpy.array([0, 0, look["lift"]])) * force * radius
     drift(fx, radius, floor, start, speed, birth, life, size, phase)
 
@@ -726,8 +731,11 @@ def follow(meshes, poses, birth, read):
     opening, born, times = poses
     times = numpy.array(times)
     after = numpy.clip(numpy.searchsorted(times, birth, side="right"), 1, max(len(times) - 1, 1))
+    wanted = {*after.tolist(), *(after - 1).tolist()}  # only the poses either side of a birth: a heavy one is slow
     out = before = None
     for k, pose in enumerate(born or [opening]):  # two at a time: all of them may not fit in memory
+        if k not in wanted:
+            continue
         pose_as(pose)
         now = read(points(meshes))
         if out is None:
@@ -742,16 +750,19 @@ def follow(meshes, poses, birth, read):
     return out
 
 
-def surface(meshes, poses, birth, pick, uv):
+def surface(meshes, poses, birth, pick, uv, aid, cuts):
     """A place on the meshes for each particle as it is born, and the way straight off it there: `pick` chooses a
-    triangle, larger ones more often, and `uv` a point in it."""
-    graph, tris, sides, base = bpy.context.evaluated_depsgraph_get(), [], [], 0
-    for o in meshes:
+    triangle, larger ones more often, and `uv` a point in it. First, which particles there are: none come off what
+    one of the `cuts` has taken away by then. That goes by how the model stands as the shot opens, so for one a clip
+    moves it is close rather than exact."""
+    graph, tris, sides, whose, base = bpy.context.evaluated_depsgraph_get(), [], [], [], 0
+    for k, o in enumerate(meshes):
         shown = o.evaluated_get(graph)
         mesh = shown.to_mesh()
         mesh.calc_loop_triangles()
         # a mirrored part's triangles run the other way round
         sides += [-1.0 if shown.matrix_world.determinant() < 0 else 1.0] * len(mesh.loop_triangles)
+        whose += [k] * len(mesh.loop_triangles)
         t = numpy.empty(len(mesh.loop_triangles) * 3, dtype=numpy.int32)
         mesh.loop_triangles.foreach_get("vertices", t)
         tris.append(t.reshape(-1, 3) + base)
@@ -765,12 +776,28 @@ def surface(meshes, poses, birth, pick, uv):
     if not len(area) or area[-1] <= 0:
         raise SystemExit("emit: the asset has no surface to give particles off")
     those = numpy.minimum(numpy.searchsorted(area, pick * area[-1]), len(tris) - 1)
+    u, v = numpy.where(uv.sum(axis=1, keepdims=True) > 1, 1 - uv, uv).T[..., None]
+    kept = numpy.ones(len(birth), dtype=bool)
+    if cuts:
+        asset, whose = bpy.data.objects[aid], numpy.array(whose)[those]
+        a, b, c = in_asset(asset, meshes)[tris[those]].transpose(1, 0, 2)
+        spot = a + (b - a) * u + (c - a) * v
+        for others, cut_ in cuts:
+            axis, sign = SIDES[cut_["side"]]
+            at = in_asset(asset, others)
+            low, high = at.min(axis=0), at.max(axis=0)
+            eps = float(max(high - low)) * 1e-3  # as in cut: all the way through takes the far face too
+            edge = cut_at(numpy.interp(birth, cut_["times"], cut_["track"]), low[axis] - eps, high[axis] + eps, sign)
+            past = (edge - spot[:, axis]) * -sign > 0
+            kept &= ~(past & numpy.isin(whose, [k for k, o in enumerate(meshes) if o in others]))
+        those, birth, u, v = (x[kept] for x in (those, birth, u, v))
+        if not len(birth):
+            return kept, None, None
     mine, side = tris[those], numpy.array(sides)[those][:, None]
     c = follow(meshes, poses, birth, lambda at: at[mine].reshape(len(mine), 9)).reshape(-1, 3, 3)
-    u, v = numpy.where(uv.sum(axis=1, keepdims=True) > 1, 1 - uv, uv).T[..., None]
     off = numpy.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) * side
     off /= numpy.maximum(numpy.linalg.norm(off, axis=1, keepdims=True), 1e-12)
-    return c[:, 0] + (c[:, 1] - c[:, 0]) * u + (c[:, 2] - c[:, 0]) * v, off
+    return kept, c[:, 0] + (c[:, 1] - c[:, 0]) * u + (c[:, 2] - c[:, 0]) * v, off
 
 
 def landing(z, up, fall, drag, low, life):
@@ -837,8 +864,9 @@ def drift(fx, radius, floor, start, speed, birth, life, size, phase):
     time is keyed on every frame, so motion blur sees the moments between frames too."""
     look, count = fx["look"], len(start)
     lands = life * 2  # never
-    if floor is not None:  # it comes to rest where it reaches the ground
+    if floor is not None:
         start[:, 2] = numpy.maximum(start[:, 2], floor + size)
+    if floor is not None and look["fall"] < 0:  # it comes to rest where it reaches the ground
         lands = landing(start[:, 2], speed[:, 2], look["fall"] * radius, look["drag"], floor + size, life)
     bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=look["sides"], radius=1)
     ball = bpy.context.object
@@ -893,6 +921,8 @@ def drift(fx, radius, floor, start, speed, birth, life, size, phase):
         side = [s.math("MULTIPLY", s.math("SINE", s.math("ADD", s.math("MULTIPLY", flown, rate), s.math(
             "MULTIPLY", turn, by))), sway) for rate, by in ((1.7, 1.0), (2.3, 2.0))]
         at = s.vec("ADD", at, s.node("ShaderNodeCombineXYZ", *side, 0.0))
+    if floor is not None:  # one that rises may first sink a little, never into the ground
+        at = s.vec("MAXIMUM", at, s.node("ShaderNodeCombineXYZ", -1e9, -1e9, s.math("ADD", big, floor)))
     form_ = s.named("form", "FLOAT_VECTOR")
     ball = s.scale(form_, big)
     if look["streak"]:
@@ -1016,8 +1046,7 @@ def cut(fx, meshes, moving=False):
     size = float(max(above - below)) or 1.0
     eps = size * 1e-3
     low, high = float(below[axis]) - eps, float(above[axis]) + eps
-    edge = [float(m[axis]) + (low + v * (high - low) if sign < 0 else high - v * (high - low))
-            for v, m in zip(fx["track"], middles)]
+    edge = [float(m[axis]) + cut_at(v, low, high, sign) for v, m in zip(fx["track"], middles)]
     if fx.get("fill"):
         filled(fx, meshes, asset, middles, size * 2, axis, sign, edge)
         return
@@ -1041,6 +1070,11 @@ def cut(fx, meshes, moving=False):
         return nodes.new("ShaderNodeBsdfTransparent").outputs["BSDF"]
     wrap(meshes, clear)
     bpy.context.scene.frame_set(1)
+
+
+def cut_at(v, low, high, sign):
+    """Where along its axis a cut of `v` stands, on something that reaches from `low` to `high`."""
+    return low + v * (high - low) if sign < 0 else high - v * (high - low)
 
 
 def in_asset(asset, meshes):

@@ -207,10 +207,10 @@ def _effects(shot: Shot, when: Timing, times: list[float]) -> list[dict]:
             color = next((e.color for e in items if e.color), None)
             track.update(color=list(color or xray["Color"]), strength=xray["Strength"])
         out.append(track)
-    return out + [_emit(e, k, when, times) for k, e in enumerate(e for e in shot.effects if e.kind == "emit")]
+    return out + [_emit(shot, e, k, when, times) for k, e in enumerate(e for e in shot.effects if e.kind == "emit")]
 
 
-def _emit(e, seed: int, when: Timing, times: list[float]) -> dict:
+def _emit(shot: Shot, e, seed: int, when: Timing, times: list[float]) -> dict:
     """An `emit` for the bridge: what it gives off (presets.PARTICLES), when, and the time of every frame. All of it
     follows from the whole shot, so a frame drawn alone has the particles it has in the render."""
     look = {**PARTICLES[e.emit], "lives": list(PARTICLES_LIVES), **({"color": list(e.color)} if e.color else {})}
@@ -218,8 +218,15 @@ def _emit(e, seed: int, when: Timing, times: list[float]) -> dict:
     if a <= 0:  # from the shot's start: already in the air as it opens
         a -= look["life"] * PARTICLES_LIVES[1]
     look["rate"] = min(look["rate"] * e.amount, PARTICLES_MOST / max(b - a, 1e-6))
-    return {"asset": e.asset, "kind": "emit", "parts": list(e.parts), "look": look, "window": [a, b], "seed": seed,
-            "clock": list(times)}
+    out = {"asset": e.asset, "kind": "emit", "parts": list(e.parts), "look": look, "window": [a, b], "seed": seed,
+           "clock": list(times)}
+    # how far each cut on the asset has come while it gives off: nothing comes off what is cut away
+    sides = {c.group(): c.side for c in shot.effects if c.kind == "cut" and c.asset == e.asset}
+    if sides:
+        grid = [k / BIRTHS for k in range(int(max(a, 0) * BIRTHS), int(max(b, 0) * BIRTHS) + 2)]
+        out["cuts"] = [{"parts": list(group[2]), "side": side, "times": grid,
+                        "track": [effect_at(shot, when, group, t) for t in grid]} for group, side in sides.items()]
+    return out
 
 
 class FakeEngine(RenderEngine):
