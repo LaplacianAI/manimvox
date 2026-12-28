@@ -14,7 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .shot import BUILTIN_HDRIS, Shot, Timing, clip_at, clips_of, first_clip, focus_at, placed_at, view
+from .presets import MATERIALS
+from .shot import BUILTIN_HDRIS, Shot, Timing, clip_at, clips_of, effect_at, first_clip, focus_at, placed_at, view
 
 
 class UnknownEngine(ValueError):
@@ -128,6 +129,25 @@ def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, di
         if any(m.asset == aid and not m.clip for m in shot.motion):
             placed[aid] = [placed_at(shot, when, aid, t) for t in times]
     return clips, placed, still
+
+
+def _effects(shot: Shot, when: Timing, times: list[float]) -> list[dict]:
+    """Each effect track: the asset, its kind, the parts it is on, the cut's side or the glow's colour and
+    strength, and its value on every frame."""
+    xray = MATERIALS["xray"]
+    out = []
+    for group in dict.fromkeys(e.group() for e in shot.effects):
+        items = [e for e in shot.effects if e.group() == group]
+        aid, kind, parts = group
+        track = {"asset": aid, "kind": kind, "parts": list(parts),
+                 "track": [effect_at(shot, when, group, t) for t in times]}
+        if kind == "cut":
+            track.update(side=items[0].side, fill=items[0].fill)
+        else:
+            color = next((e.color for e in items if e.color), None)
+            track.update(color=list(color or xray["Color"]), strength=xray["Strength"])
+        out.append(track)
+    return out
 
 
 class FakeEngine(RenderEngine):
@@ -254,6 +274,8 @@ class BlenderEngine(RenderEngine):
         }
         if shot.places:  # only when some asset is placed: a shot that places none has the job it had before
             data["places"] = {aid: p.data() for aid, p in sorted(shot.places.items())}
+        if shot.effects:
+            data["effects"] = _effects(shot, when, times)
         return Job(self.name, quality, list(times), data, shot.depends())
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:

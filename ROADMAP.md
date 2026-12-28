@@ -117,8 +117,10 @@ Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issu
 - [ ] **4c, more cloud targets, help wanted:** RunPod ([#99](https://github.com/LaplacianAI/manimvox/issues/99)) and Vast.ai ([#100](https://github.com/LaplacianAI/manimvox/issues/100)). Neither is built yet.
 - [x] **5a, motion:** a shot's `motion` plays a model's own animation, puts a BVH motion capture on its skeleton, or turns, moves and scales any model.
 - [x] **5b, models made in Blender:** `assets add make:NAME` builds a model from a recipe: a Blender script, a `.blend` collection, or a human made with MPFB.
-- [ ] **Placing assets, in progress:** each asset says where it stands, which way it faces and how big it is, so models made apart stand side by side.
-- [ ] **Then:** effects (X-ray and cutaway, particles, smoke and fire, rigid-body physics), skills, docs and a gallery video of a realistic shot, and a second engine (Unreal) to prove the plug point.
+- [x] **Placing assets:** each asset says where it stands, which way it faces and how big it is, so models made apart stand side by side.
+- [ ] **6a, X-ray and cutaway, in progress:** see inside any asset, or the parts of it named, between two marks.
+- [ ] **6b, particles, smoke and fire,** then **6c, rigid-body physics.**
+- [ ] **Then:** skills, docs and a gallery video of a realistic shot, and a second engine (Unreal) to prove the plug point.
 
 ## Next
 

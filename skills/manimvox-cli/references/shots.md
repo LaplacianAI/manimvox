@@ -32,6 +32,20 @@ With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` 
 - **`turn`** (degrees about the vertical, through the model's middle), **`move`** (`[right, up, toward the camera]` as the camera starts, in subject radii) and **`scale`** (a factor) move the whole model, eased between the two marks (a scale grows at an even rate); several may overlap, and they add up (scales multiply). They work on any model, animated or not.
 - The camera frames every place the models go during the shot, whether a clip walks them there or `turn`, `move` and `scale` take them, so nothing leaves the picture, and the ground and lamps cover all of it; a model that travels far is framed smaller all through the shot. To follow it close instead, move the camera with it (`dolly`, `pull_out`). Preview a few marks to check.
 
+## Effects
+
+`effects` show the inside of any asset between two marks: a body under its skin, the gears inside a gearbox, the core of a part.
+
+```json
+"effects": [{"asset": "body", "parts": ["skin"], "cut": "front", "amount": 0.6, "from": "open", "to": "close"},
+            {"asset": "body", "parts": ["ribs"], "xray": 1, "color": "#66ccff", "from": "close", "to": "end"}]
+```
+
+- **`xray`** fades the asset to a see-through glow, bright at its edges: 0 is solid, 1 is all glow. `color` (#rrggbb) tints the glow.
+- **`cut`** cuts away `amount` of the asset (0 to 1) from one side: `front` (the side facing the camera as the shot starts), `back`, `left`, `right`, `top` or `bottom`. The cut moves with the asset when it turns or moves. It is open, so what is inside shows, and it works on any model, a scan or a walking figure too. With `"fill": true` it closes the cut face instead, a solid section like an engineering drawing's; that needs a closed (watertight) mesh.
+- **`parts`** (optional) names nodes of the model's glTF, each with what is under it: cut the skin to show the organs, or X-ray the ribs to show the heart. `shots check` lists the parts a model has when you name another. A skinned mesh (one a skeleton moves, as a figure's clothes) is named itself, not a node above it, since Blender moves it under its skeleton. Without `parts` the effect is on the whole asset.
+- Each item takes its effect from where the last one of its kind left it to its own value, eased between its marks, so `xray` 1 and then `xray` 0 fades it out and back. Two items on the same parts may follow each other but not overlap; cuts on the same parts come from one side, filled or not alike.
+
 ## Models made in Blender
 
 A model that no file has can be made in Blender from a recipe, `research/models/NAME.json`; `manimvox assets add make:NAME` (tool `fetch_asset`, url `make:NAME`) runs Blender once, saves `research/assets/NAME.glb` and records its licence and credit. Running it again rebuilds it only when the recipe or a file it reads changed; a file changed by hand is never built over. The recipe names its `maker`:
