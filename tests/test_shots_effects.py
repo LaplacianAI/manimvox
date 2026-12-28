@@ -272,3 +272,57 @@ def test_blender_cut_rides_along_with_what_a_clip_carries(tmp_path):
     middle = sorted(im.getdata())[w * h // 2]
     shown = sum(abs(v - middle) > 30 for v in im.getdata()) / (w * h)
     assert shown > 0.002, f"the risen cube is cut away whole ({shown:.2%} of the frame shows it)"
+
+
+@pytest.mark.blender
+def test_blender_filled_cut_reaches_what_a_clip_carries_far(tmp_path):
+    from PIL import Image, ImageChops
+
+    from manimvox.shots.render import render_shot
+
+    from .test_shots import _blender
+    from .test_shots_motion import _animated_cube
+
+    _blender()
+    root = _project(tmp_path, {"assets": {}}, m={"clips": {}})
+    _animated_cube(root / "research" / "assets" / "m.gltf", lift=16)  # many times its own size
+
+    def wide(effects):
+        """How many pixels wide the risen cube is on the last frame."""
+        (root / "shots" / "demo.json").write_text(json.dumps({
+            "assets": {"cube": {"file": "research/assets/m.gltf"}}, "world": {"ground": False, "light": "clinical"},
+            "motion": [{"asset": "cube", "play": "Rise", "from": "start", "to": "end"}], "effects": effects}))
+        d = render_shot(root, "demo", "draft", engine="blender", length=1.0)
+        im = Image.open(d.path / f"{d.frames:05d}.png").convert("L")
+        plain = Image.new("L", im.size, im.getpixel((0, 0)))  # the light's one background colour
+        box = ImageChops.difference(im, plain).point(lambda v: 255 if v > 8 else 0).getbbox()
+        return box[2] - box[0] if box else 0
+
+    whole = wide([])
+    cut = wide([{"asset": "cube", "cut": "left", "fill": True, "amount": 0.5, "from": "start", "to": "end"}])
+    assert whole > 10 and 0 < cut < 0.75 * whole, (whole, cut)
+
+
+@pytest.mark.blender
+def test_blender_tells_an_asset_called_subject_from_the_scenes_own_objects(tmp_path):
+    from PIL import Image, ImageChops, ImageStat
+
+    from manimvox.shots.render import render_shot
+
+    from .test_shots import _blender
+
+    _blender()
+    root = _project(tmp_path, {"assets": MODEL}, m={"clips": {}})
+    _boxes(root / "research" / "assets" / "m.gltf")
+
+    def last(aid):
+        (root / "shots" / "demo.json").write_text(json.dumps({
+            "assets": {aid: {**MODEL["box"], "at": [-2, 0, 0]}, "other": {**MODEL["box"], "at": [2, 0, 0]}},
+            "world": {"ground": False},
+            "motion": [{"asset": aid, "turn": 40, "move": [0, 0.5, 0], "from": "start", "to": "end"}],
+            "effects": [{"asset": aid, "cut": "left", "amount": 0.4, "from": "start", "to": "end"}]}))
+        d = render_shot(root, "demo", "draft", engine="blender", length=0.5)
+        return Image.open(d.path / f"{d.frames:05d}.png").convert("L")
+
+    apart = ImageStat.Stat(ImageChops.difference(last("subject"), last("box"))).mean[0]
+    assert apart < 0.5, apart  # the same picture whatever the asset is called, but for noise

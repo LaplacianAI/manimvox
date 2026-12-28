@@ -22,9 +22,9 @@ Principled BSDF inputs that replace its materials (or {"kind": "xray", ...}); `b
 behind the models (linear RGB, or null for the HDRI); `lamps` are lamps aimed at the models; `focus_track` holds,
 for every frame, [from asset, to asset, 0..1] where the depth of field's focus is. `motion` maps an asset id to its
 clips (one of its glTF animations by index, or a BVH file with its joints paired to the model's bones) and, for every
-frame, [which clip, the clip's time in seconds]; `effects` lists effect tracks: {"asset", "kind" (xray or cut), "parts" (glTF node names, [] for the whole asset),
-"side" and "fill" (cut) or "color" and "strength" (xray), "track" (its value on every frame, 0 to 1)}. `still` names each
-model's first animation, whose first pose it
+frame, [which clip, the clip's time in seconds]; `effects` lists effect tracks: {"asset", "kind" (xray or cut),
+"parts" (glTF node names, [] for the whole asset), "side" and "fill" (cut) or "color" and "strength" (xray), "track"
+(its value on every frame, 0 to 1)}; `still` names each model's first animation, whose first pose it
 stands in when no clip plays; `placed` maps an asset id to, for every frame, [turn in degrees,
 right, up, toward the camera in subject radii, scale]. Only the frames listed in
 `frames` (or given after the job as --frames 1-10,12) are rendered, each to a temporary name and then moved into
@@ -74,12 +74,15 @@ def clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
+HOLDER = "all assets"  # the empty every asset hangs from; no asset id has a space, so none is taken for it
+
+
 def import_models(models, root, still=None, places=None, size=2.0):
     """Import each glTF under an empty named after its asset id (which its motion moves), through a second empty
     that stands it where `places` says, all under one holder scaled so that together their bounding sphere has radius
     `size`, resting on the ground: one scale whatever their units (mm, m, km), so lights, shadows and clipping
     behave. Returns the middle, the radius, the floor and each asset's meshes."""
-    holder = bpy.data.objects.new("subject", None)
+    holder = bpy.data.objects.new(HOLDER, None)
     bpy.context.scene.collection.objects.link(holder)
     parts = {}
     for aid, rel in models.items():
@@ -422,7 +425,7 @@ def place_assets(job, parts, radius):
     """Turn, move and scale each asset whose `placed` track says so, about the middle of its own meshes: the turn
     about the vertical, the move along the camera's first right, up and toward, in subject radii. Like bake_motion,
     keys the frames' entries and returns the framing ones."""
-    holder = bpy.data.objects["subject"]
+    holder = bpy.data.objects[HOLDER]
     to_holder = holder.matrix_world.inverted()
     framing = []
     for aid, track in sorted((job.get("placed") or {}).items()):
@@ -688,19 +691,17 @@ def cut(fx, meshes, moving=False):
     Blender's exact boolean, which closes the cut face of a closed mesh (a solid section)."""
     asset = bpy.data.objects[fx["asset"]]
     bpy.context.scene.frame_set(1)
-    local = in_asset(asset, meshes)
-    lo, hi = local.min(axis=0), local.max(axis=0)
     axis, sign = SIDES[fx["side"]]
-    size = float(max(hi - lo)) or 1.0
     # a model a clip carries (a walk) takes its cut along: the plane rides with its middle, and sweeps as far as
     # any frame's limbs reach
-    middles, below, above = riding(asset, meshes, axis, len(fx["track"]), moving)
+    middles, below, above = riding(asset, meshes, len(fx["track"]), moving)
+    size = float(max(above - below)) or 1.0
     eps = size * 1e-3
-    span = above - below + 2 * eps
-    edge = [m + below - eps + v * span if sign < 0 else m + above + eps - v * span
+    low, high = float(below[axis]) - eps, float(above[axis]) + eps
+    edge = [float(m[axis]) + (low + v * (high - low) if sign < 0 else high - v * (high - low))
             for v, m in zip(fx["track"], middles)]
     if fx.get("fill"):
-        filled(fx, meshes, asset, (lo + hi) / 2, size * 4, axis, sign, edge)
+        filled(fx, meshes, asset, middles, size * 2, axis, sign, edge)
         return
     plane = bpy.data.objects.new(f"{fx['asset']} cut", None)
     bpy.context.scene.collection.objects.link(plane)
@@ -731,29 +732,31 @@ def in_asset(asset, meshes):
     return points(meshes) @ m[:3, :3].T + m[:3, 3]
 
 
-def riding(asset, meshes, axis, frames, moving):
-    """Where the meshes are along `axis` on each frame, in the asset's space: their middle (the mean of their
-    vertices, which a swinging arm hardly moves) on each frame, and how far below and above it they reach on any
+def riding(asset, meshes, frames, moving):
+    """Where the meshes are on each frame, in the asset's space: their middle (the mean of their vertices, which a
+    swinging arm hardly moves) on each frame, and how far below and above it they reach along each axis on any
     frame. A model no clip carries is where it is on the first frame throughout."""
-    middles, below, above = [], 0.0, 0.0
+    middles, below, above = [], numpy.zeros(3), numpy.zeros(3)
     for n in range(1, (frames if moving else 1) + 1):
         bpy.context.scene.frame_set(n)
-        at = in_asset(asset, meshes)[:, axis]
-        middle = float(at.mean())
+        at = in_asset(asset, meshes)
+        middle = at.mean(axis=0)
         middles.append(middle)
-        below, above = min(below, float(at.min()) - middle), max(above, float(at.max()) - middle)
+        below, above = numpy.minimum(below, at.min(axis=0) - middle), numpy.maximum(above, at.max(axis=0) - middle)
     bpy.context.scene.frame_set(1)
     return middles + [middles[-1]] * (frames - len(middles)), below, above
 
 
-def filled(fx, meshes, asset, middle, big, axis, sign, edge):
+def filled(fx, meshes, asset, middles, big, axis, sign, edge):
+    """Cut the meshes with a box whose face is the cut's plane: it rides with their middle, and `big` (half its
+    side) is more than they reach from it on any frame, so it covers them wherever a clip carries them."""
     bpy.ops.mesh.primitive_cube_add(size=2)
     box = bpy.context.object
     box.name = f"{fx['asset']} cut"
     box.hide_render, box.display_type = True, "WIRE"
     box.parent = asset
     box.scale = (big,) * 3
-    for n, e in enumerate(edge, start=1):
+    for n, (e, middle) in enumerate(zip(edge, middles), start=1):
         where = Vector(middle.tolist())
         where[axis] = e - big if sign < 0 else e + big
         box.location = where
