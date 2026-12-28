@@ -31,7 +31,7 @@ uv run python -m manimvox.skills manifest --write          # after editing a ski
 uv run python -m manimvox.blocks preview --write NAME      # after editing a block
 ```
 
-CI runs the same checks on Linux, macOS and Windows with Python 3.11 and 3.13, and builds the documentation site. To preview the site:
+CI runs the same checks on every pull request, on Linux, macOS and Windows with Python 3.11 and 3.13, and builds the documentation site. The macOS checks do not block a merge, as GitHub is often short of macOS runners; look at them before a release. To preview the site:
 
 ```bash
 uv run python -m manimvox.blocks docs
@@ -46,7 +46,7 @@ uv run --extra docs zensical serve
 - **Consent is not optional.** The skills ask before installing anything, downloading a model, fetching from the web or using an online voice; with no way to ask, the answer is no.
 - **Every claim a video makes has a source** in its project's `FACTS.md`. Gallery videos follow the same rule.
 - **Versions** in the manifests equal `manimvox.__version__`.
-- **Dependencies** are tested twice: every push against `uv.lock`, and every Monday against the newest versions `pyproject.toml` allows (`.github/workflows/latest-deps.yml`). When the weekly run fails, it opens an issue listing what changed since the lock. Fix manimvox, or cap the package in `pyproject.toml` with a comment saying why, then refresh the lock with `uv lock --upgrade-package NAME`.
+- **Dependencies** are tested twice: every pull request against `uv.lock`, and every Monday against the newest versions `pyproject.toml` allows (`.github/workflows/latest-deps.yml`). When the weekly run fails, it opens an issue listing what changed since the lock. Fix manimvox, or cap the package in `pyproject.toml` with a comment saying why, then refresh the lock with `uv lock --upgrade-package NAME`.
 - `docs/specs` and `docs/plans` are local working notes: never commit them.
 
 ## Pull requests
