@@ -221,9 +221,14 @@ def _emit(shot: Shot, e, seed: int, when: Timing, times: list[float]) -> dict:
     out = {"asset": e.asset, "kind": "emit", "parts": list(e.parts), "look": look, "window": [a, b], "seed": seed,
            "clock": list(times)}
     # how far each cut on the asset has come while it gives off: nothing comes off what is cut away
-    sides = {c.group(): c.side for c in shot.effects if c.kind == "cut" and c.asset == e.asset}
+    cuts = [c for c in shot.effects if c.kind == "cut" and c.asset == e.asset]
+    sides = {c.group(): c.side for c in cuts}
     if sides:
-        grid = [k / BIRTHS for k in range(int(max(a, 0) * BIRTHS), int(max(b, 0) * BIRTHS) + 2)]
+        # just either side of the cuts' marks too, so one that is made at once is not spread out
+        marks = {when.times[m] + by for c in cuts for m in (c.start, c.end) for by in (-1e-4, 1e-4)}
+        first, last = int(max(a, 0) * BIRTHS), int(max(b, 0) * BIRTHS) + 1
+        grid = sorted({k / BIRTHS for k in range(first, last + 1)}
+                      | {t for t in marks if first / BIRTHS < t < last / BIRTHS})
         out["cuts"] = [{"parts": list(group[2]), "side": side, "times": grid,
                         "track": [effect_at(shot, when, group, t) for t in grid]} for group, side in sides.items()]
     return out

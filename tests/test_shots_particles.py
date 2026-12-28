@@ -85,6 +85,10 @@ def test_an_emit_is_told_how_far_the_cuts_on_its_asset_have_come(tmp_path):
     assert cut["parts"] == ["skin"] and cut["side"] == "front" and one["cuts"] == many["cuts"]
     at = dict(zip(cut["times"], cut["track"]))
     assert at[0.0] == at[2.0] == 0 and at[3.0] == pytest.approx(0.25) and at[4.0] == at[6.0] == 0.5
+    # one made at once, between two marks at one time, is made at once for the particles too
+    when = timing(shot, times={"open": 2.03, "close": 2.03}, length=6.0)
+    (cut,) = get_engine("blender").compile(shot, when, QUALITIES["draft"], [3.0], root).input["effects"][-1]["cuts"]
+    assert [round(v, 6) for t, v in zip(cut["times"], cut["track"]) if 2.0 < t < 2.06] == [0, 0.5]
     root, shot = _shot(tmp_path / "whole", fx)  # a cut on another asset, or none, is nothing to it
     assert "cuts" not in _jobs(root, shot, [3.0])[0]
 
@@ -267,7 +271,7 @@ source = open(bridge).read()
 sys.argv = [sys.argv[0], "--", job]
 g = {"__name__": "bridge"}
 exec(compile(source[:source.rindex("\\ntry:\\n    main()")], bridge, "exec"), g)
-seen, drift, pose_as = {"poses": 0, "born": [], "lands": [], "life": [], "low": 0.0}, g["drift"], g["pose_as"]
+seen, drift, pose_as = {"poses": 0, "born": [], "lands": [], "life": [], "low": 0.0, "plane": []}, g["drift"], g["pose_as"]
 
 def posed(pose):
     seen["poses"] += 1
@@ -286,6 +290,10 @@ def drifted(fx, radius, floor, start, speed, birth, life, size, phase):
         seen["low"] = min(seen["low"], float(g["points"]([o])[:, 2].min()) - floor)
 
 def ready(job):  # all but the drawing
+    plane = g["bpy"].data.objects.get("box cut")
+    for n in range(1, len(job["track"]) + 1 if plane else 0):
+        g["bpy"].context.scene.frame_set(n)
+        seen["plane"].append(list(plane.location))
     print("PROBE " + json.dumps(seen), flush=True)
     raise SystemExit
 
@@ -294,15 +302,19 @@ g["main"]()
 """
 
 
-def _probe(tmp_path, effects, times, frames, **more):
+def _probe(tmp_path, effects, times, frames, model=_boxes, **more):
     """What the bridge makes of a 6 s shot's particles when it draws only `frames`: how many poses it stood the model
-    in, each one's birth and where on the asset it was, when each lands, its life, and how far under the ground any
-    goes."""
+    in, each one's birth and where on the asset it was, when each lands, its life, how far under the ground any
+    goes, and where an open cut's plane is on the asset on each frame. `model` writes the
+    model."""
     import subprocess
 
     from manimvox.shots.blender_app import BRIDGE
 
-    root, shot = _shot(tmp_path, effects, **more)
+    root = _project(tmp_path, {"assets": MODEL, "marks": ["open", "close"], "effects": effects, **more},
+                    m={"clips": {}})
+    model(root / "research" / "assets" / "m.gltf")
+    shot = load_shot(root, "demo")
     engine = get_engine("blender")
     job = engine.compile(shot, timing(shot, length=6.0), QUALITIES["draft"], times, root)
     (tmp_path / "probe.py").write_text(PROBE)
@@ -355,3 +367,28 @@ def test_blender_gives_nothing_off_what_a_cut_has_taken_away(tmp_path):
     before, after = [[y for b, _, y, _ in got["born"] if when(b)] for when in (lambda b: b < 2, lambda b: b > 4)]
     assert min(before) < -0.9 and max(before) > 0.9  # off its front and its back
     assert len(after) > 100 and min(after) > -0.05 and max(after) > 0.9  # off what is left only
+
+
+@pytest.mark.blender
+def test_blender_a_cut_on_a_model_a_clip_moves_takes_the_particles_off_the_very_part_it_removes(tmp_path):
+    from .test_shots import _blender
+    from .test_shots_motion import _animated_cube
+
+    _blender()
+
+    def lifted(path):  # two cubes, one of which a clip lifts by a cube's height and more
+        _animated_cube(path, xs=(0.0, 2.0), clips=(("One", 0),), lift=2)
+    times, all_ = [k / 30 for k in range(181)], list(range(1, 182))
+    fx = [{"asset": "box", "emit": "sparks", "from": "start", "to": "end"}]
+    cut = {"asset": "box", "cut": "top", "amount": 0.5, "from": "start", "to": "open"}
+    more = {"model": lifted, "motion": [{"asset": "box", "play": "One", "from": "start", "to": "end"}]}
+    bare = _probe(tmp_path / "bare", fx, times, all_, **more)
+    got = _probe(tmp_path / "cut", [*fx, cut], times, all_, **more)
+    kept = {round(b, 6) for b, *_ in got["born"]}
+    wrong, removed, whole = 0, 0, [p for p in bare["born"] if p[0] > 0]
+    for b, _, _, z in whole:
+        k = min(int(b * 30), len(got["plane"]) - 2)
+        edge = got["plane"][k][2] + (got["plane"][k + 1][2] - got["plane"][k][2]) * (b * 30 - k)
+        removed += z > edge
+        wrong += abs(z - edge) > 0.05 and (z > edge) == (round(b, 6) in kept)
+    assert len(whole) > 500 and 0.2 < removed / len(whole) < 0.8 and wrong <= len(whole) * 0.01

@@ -643,10 +643,16 @@ def effects(job, parts, radius, poses, born, floor):
     """Key each effect track on the frames: an X-ray fade or a cut, on an asset or the parts of it named. Emitters
     come first: they read the models' surfaces before a cut changes them."""
     every = job.get("effects") or []
+    rides = {}  # each cut's meshes and where they go, for the cut and for what is given off them
+    for fx in every:
+        if fx["kind"] == "cut":
+            meshes, clip = chosen(fx["asset"], fx["parts"], parts), fx["asset"] in (job.get("motion") or {})
+            rides[(fx["asset"], *fx["parts"])] = \
+                meshes, clip, riding(bpy.data.objects[fx["asset"]], meshes, len(fx["track"]), clip)
     for fx in every:
         if fx["kind"] == "emit":
             moving = fx["asset"] in {**(job.get("motion") or {}), **(job.get("placed") or {})}
-            cuts = [(chosen(fx["asset"], c["parts"], parts), c) for c in fx.get("cuts") or []]
+            cuts = [(c, *rides[(fx["asset"], *c["parts"])]) for c in fx.get("cuts") or []]
             emit(fx, chosen(fx["asset"], fx["parts"], parts), radius,
                  (poses[0], born, job["births"]) if moving and born else ({}, [], []), floor, job["frames"], cuts)
     for fx in every:
@@ -656,7 +662,7 @@ def effects(job, parts, radius, poses, born, floor):
         if fx["kind"] == "xray":
             fade(fx, meshes)
         else:
-            cut(fx, meshes, fx["asset"] in (job.get("motion") or {}))
+            cut(fx, meshes, rides[(fx["asset"], *fx["parts"])][2])
 
 
 def chosen(aid, names, parts):
@@ -753,8 +759,7 @@ def follow(meshes, poses, birth, read):
 def surface(meshes, poses, birth, pick, uv, aid, cuts):
     """A place on the meshes for each particle as it is born, and the way straight off it there: `pick` chooses a
     triangle, larger ones more often, and `uv` a point in it. First, which particles there are: none come off what
-    one of the `cuts` has taken away by then. That goes by how the model stands as the shot opens, so for one a clip
-    moves it is close rather than exact."""
+    one of the `cuts` has taken away by then."""
     graph, tris, sides, whose, base = bpy.context.evaluated_depsgraph_get(), [], [], [], 0
     for k, o in enumerate(meshes):
         shown = o.evaluated_get(graph)
@@ -777,27 +782,34 @@ def surface(meshes, poses, birth, pick, uv, aid, cuts):
         raise SystemExit("emit: the asset has no surface to give particles off")
     those = numpy.minimum(numpy.searchsorted(area, pick * area[-1]), len(tris) - 1)
     u, v = numpy.where(uv.sum(axis=1, keepdims=True) > 1, 1 - uv, uv).T[..., None]
-    kept = numpy.ones(len(birth), dtype=bool)
-    if cuts:
-        asset, whose = bpy.data.objects[aid], numpy.array(whose)[those]
-        a, b, c = in_asset(asset, meshes)[tris[those]].transpose(1, 0, 2)
-        spot = a + (b - a) * u + (c - a) * v
-        for others, cut_ in cuts:
-            axis, sign = SIDES[cut_["side"]]
-            at = in_asset(asset, others)
-            low, high = at.min(axis=0), at.max(axis=0)
-            eps = float(max(high - low)) * 1e-3  # as in cut: all the way through takes the far face too
-            edge = cut_at(numpy.interp(birth, cut_["times"], cut_["track"]), low[axis] - eps, high[axis] + eps, sign)
-            past = (edge - spot[:, axis]) * -sign > 0
-            kept &= ~(past & numpy.isin(whose, [k for k, o in enumerate(meshes) if o in others]))
-        those, birth, u, v = (x[kept] for x in (those, birth, u, v))
-        if not len(birth):
-            return kept, None, None
-    mine, side = tris[those], numpy.array(sides)[those][:, None]
-    c = follow(meshes, poses, birth, lambda at: at[mine].reshape(len(mine), 9)).reshape(-1, 3, 3)
+    mine, side, whose = tris[those], numpy.array(sides)[those][:, None], numpy.array(whose)[those]
+    asset = bpy.data.objects[aid]
+
+    def spot(c):
+        return c[:, 0] + (c[:, 1] - c[:, 0]) * u + (c[:, 2] - c[:, 0]) * v
+
+    def read(at):
+        """The corners of each one's triangle, and how far along each cut's axis it is from the middle the cut rides
+        with (see cut)."""
+        out = [at[mine].reshape(len(mine), 9)]
+        if cuts:
+            m = numpy.array(asset.matrix_world.inverted())
+            own = spot(at[mine]) @ m[:3, :3].T + m[:3, 3]
+        for cut_, others, clip, (middles, *_) in cuts:
+            axis = SIDES[cut_["side"]][0]
+            middle = in_asset(asset, others).mean(axis=0) if clip else middles[0]
+            out.append(own[:, [axis]] - middle[axis])
+        return numpy.hstack(out)
+    got = follow(meshes, poses, birth, read)
+    c, kept = got[:, :9].reshape(-1, 3, 3), numpy.ones(len(birth), dtype=bool)
+    for along, (cut_, others, _, (_, low, high)) in zip(got[:, 9:].T, cuts):
+        axis, sign = SIDES[cut_["side"]]
+        edge = cut_at(numpy.interp(birth, cut_["times"], cut_["track"]), low[axis], high[axis], sign)
+        past = along < edge if sign < 0 else along > edge
+        kept &= ~(past & numpy.isin(whose, [k for k, o in enumerate(meshes) if o in others]))
     off = numpy.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) * side
     off /= numpy.maximum(numpy.linalg.norm(off, axis=1, keepdims=True), 1e-12)
-    return kept, c[:, 0] + (c[:, 1] - c[:, 0]) * u + (c[:, 2] - c[:, 0]) * v, off
+    return kept, spot(c)[kept], off[kept]
 
 
 def landing(z, up, fall, drag, low, life):
@@ -1032,23 +1044,20 @@ def mixed(mat, other):
     return m
 
 
-def cut(fx, meshes, moving=False):
+def cut(fx, meshes, ride):
     """Cut the meshes at a plane that moves in from the side named, on the asset so the cut moves with it: at 0 it
-    stands just outside the meshes, at 1 it has passed them all, and it rides along with what a clip carries. An
-    open cut hides what is past the plane in the materials, so what is inside shows; a filled one cuts with
-    Blender's exact boolean, which closes the cut face of a closed mesh (a solid section)."""
+    stands just outside the meshes, at 1 it has passed them all, and it rides along with what a clip carries (`ride`,
+    from riding). An open cut hides what is past the plane in the materials, so what is inside shows; a filled one
+    cuts with Blender's exact boolean, which closes the cut face of a closed mesh (a solid section)."""
     asset = bpy.data.objects[fx["asset"]]
     bpy.context.scene.frame_set(1)
     axis, sign = SIDES[fx["side"]]
     # a model a clip carries (a walk) takes its cut along: the plane rides with its middle, and sweeps as far as
     # any frame's limbs reach
-    middles, below, above = riding(asset, meshes, len(fx["track"]), moving)
-    size = float(max(above - below)) or 1.0
-    eps = size * 1e-3
-    low, high = float(below[axis]) - eps, float(above[axis]) + eps
-    edge = [float(m[axis]) + cut_at(v, low, high, sign) for v, m in zip(fx["track"], middles)]
+    middles, low, high = ride
+    edge = [float(m[axis] + cut_at(v, low[axis], high[axis], sign)) for v, m in zip(fx["track"], middles)]
     if fx.get("fill"):
-        filled(fx, meshes, asset, middles, size * 2, axis, sign, edge)
+        filled(fx, meshes, asset, middles, float(max(high - low)) * 2, axis, sign, edge)
         return
     plane = bpy.data.objects.new(f"{fx['asset']} cut", None)
     bpy.context.scene.collection.objects.link(plane)
@@ -1087,7 +1096,7 @@ def in_asset(asset, meshes):
 def riding(asset, meshes, frames, moving):
     """Where the meshes are on each frame, in the asset's space: their middle (the mean of their vertices, which a
     swinging arm hardly moves) on each frame, and how far below and above it they reach along each axis on any
-    frame. A model no clip carries is where it is on the first frame throughout."""
+    frame, with a little to spare. A model no clip carries is where it is on the first frame throughout."""
     middles, below, above = [], numpy.zeros(3), numpy.zeros(3)
     for n in range(1, (frames if moving else 1) + 1):
         bpy.context.scene.frame_set(n)
@@ -1096,7 +1105,8 @@ def riding(asset, meshes, frames, moving):
         middles.append(middle)
         below, above = numpy.minimum(below, at.min(axis=0) - middle), numpy.maximum(above, at.max(axis=0) - middle)
     bpy.context.scene.frame_set(1)
-    return middles + [middles[-1]] * (frames - len(middles)), below, above
+    spare = (float(max(above - below)) or 1.0) * 1e-3
+    return middles + [middles[-1]] * (frames - len(middles)), below - spare, above + spare
 
 
 def filled(fx, meshes, asset, middles, big, axis, sign, edge):
