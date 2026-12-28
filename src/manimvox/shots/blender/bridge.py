@@ -28,7 +28,8 @@ frame, [which clip, the clip's time in seconds]; `effects` lists effect tracks: 
 "parts" (glTF node names, [] for the whole asset), "side" and "fill" (cut) or "color" and "strength" (xray), "track"
 (its value on every frame, 0 to 1)}, and emitters: {"asset", "kind": "emit", "parts", "look" (presets.PARTICLES on the
 MIT side, and "lives", the shortest and longest life), "window" (the seconds it gives off particles between), "clock"
-(the time of every frame), "seed"}; `births` are times whose entries end each track of `motion` and `placed`, after the
+(the time of every frame), "seed", and "cuts" when the asset has any: for each its "parts", its "side", and its value
+in "track" at each of "times"}; `births` are times whose entries end each track of `motion` and `placed`, after the
 framing ones: when a moving model that gives off particles is read; `still` names each model's first animation, whose first pose it
 stands in when no clip plays; `placed` maps an asset id to, for every frame, [turn in degrees,
 right, up, toward the camera in subject radii, scale]. Only the frames listed in
@@ -648,7 +649,7 @@ def effects(job, parts, radius, poses, born, floor):
         if fx["kind"] == "cut":
             meshes, clip = chosen(fx["asset"], fx["parts"], parts), fx["asset"] in (job.get("motion") or {})
             rides[(fx["asset"], *fx["parts"])] = \
-                meshes, clip, riding(bpy.data.objects[fx["asset"]], meshes, len(fx["track"]), clip)
+                meshes, clip, riding(bpy.data.objects[fx["asset"]], meshes, len(fx["track"]), poses if clip else [])
     for fx in every:
         if fx["kind"] == "emit":
             moving = fx["asset"] in {**(job.get("motion") or {}), **(job.get("placed") or {})}
@@ -1053,7 +1054,7 @@ def cut(fx, meshes, ride):
     bpy.context.scene.frame_set(1)
     axis, sign = SIDES[fx["side"]]
     # a model a clip carries (a walk) takes its cut along: the plane rides with its middle, and sweeps as far as
-    # any frame's limbs reach
+    # its limbs reach over the shot
     middles, low, high = ride
     edge = [float(m[axis] + cut_at(v, low[axis], high[axis], sign)) for v, m in zip(fx["track"], middles)]
     if fx.get("fill"):
@@ -1082,7 +1083,9 @@ def cut(fx, meshes, ride):
 
 
 def cut_at(v, low, high, sign):
-    """Where along its axis a cut of `v` stands, on something that reaches from `low` to `high`."""
+    """Where along its axis a cut of `v` stands, on something that reaches from `low` to `high`: well clear of it at
+    0 and at 1, so that a limb that for a moment reaches further (see riding) is whole at 0 and gone at 1."""
+    v = numpy.where(numpy.asarray(v) <= 0, -0.5, numpy.where(numpy.asarray(v) >= 1, 1.5, v))
     return low + v * (high - low) if sign < 0 else high - v * (high - low)
 
 
@@ -1093,18 +1096,26 @@ def in_asset(asset, meshes):
     return points(meshes) @ m[:3, :3].T + m[:3, 3]
 
 
-def riding(asset, meshes, frames, moving):
-    """Where the meshes are on each frame, in the asset's space: their middle (the mean of their vertices, which a
-    swinging arm hardly moves) on each frame, and how far below and above it they reach along each axis on any
-    frame, with a little to spare. A model no clip carries is where it is on the first frame throughout."""
-    middles, below, above = [], numpy.zeros(3), numpy.zeros(3)
-    for n in range(1, (frames if moving else 1) + 1):
-        bpy.context.scene.frame_set(n)
+def riding(asset, meshes, frames, poses):
+    """Where the meshes are, in the asset's space: their middle (the mean of their vertices, which a swinging arm
+    hardly moves) on each frame, and how far below and above it they reach along each axis, with a little to spare.
+    For a model a clip carries that is over `poses`, those at the framing times: the same whichever frames are drawn,
+    so a preview cuts where the render does. With none, it is where it is on the first frame throughout."""
+    def spans():  # its middle, and how far it reaches below and above it
         at = in_asset(asset, meshes)
         middle = at.mean(axis=0)
-        middles.append(middle)
-        below, above = numpy.minimum(below, at.min(axis=0) - middle), numpy.maximum(above, at.max(axis=0) - middle)
+        return middle, at.min(axis=0) - middle, at.max(axis=0) - middle
+    drawn, seen = [], []
+    for n in range(1, (frames if poses else 1) + 1):
+        bpy.context.scene.frame_set(n)
+        drawn.append(spans())
+    for pose in poses:
+        pose_as(pose)
+        seen.append(spans())
     bpy.context.scene.frame_set(1)
+    middles = [middle for middle, _, _ in drawn]
+    below, above = (numpy.array([s[k] for s in seen or drawn]) for k in (1, 2))
+    below, above = below.min(axis=0), above.max(axis=0)
     spare = (float(max(above - below)) or 1.0) * 1e-3
     return middles + [middles[-1]] * (frames - len(middles)), below - spare, above + spare
 

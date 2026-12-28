@@ -392,3 +392,21 @@ def test_blender_a_cut_on_a_model_a_clip_moves_takes_the_particles_off_the_very_
         removed += z > edge
         wrong += abs(z - edge) > 0.05 and (z > edge) == (round(b, 6) in kept)
     assert len(whole) > 500 and 0.2 < removed / len(whole) < 0.8 and wrong <= len(whole) * 0.01
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize("at", [1.0, 3.5])  # before the cut starts, and half way through it
+def test_blender_a_preview_cuts_a_model_a_clip_moves_and_its_particles_as_the_render_does(tmp_path, at):
+    from .test_shots import _blender
+    from .test_shots_motion import _animated_cube
+
+    _blender()
+    fx = [{"asset": "box", "emit": "sparks", "from": "start", "to": "end"},
+          {"asset": "box", "cut": "top", "amount": 0.8, "from": "open", "to": "close"}]
+    more = {"motion": [{"asset": "box", "play": "One", "loop": True, "from": "start", "to": "end"}],
+            "model": lambda path: _animated_cube(path, xs=(0.0, 2.0), clips=(("One", 0),), lift=2)}
+    times = [k / 10 for k in range(61)]
+    render = _probe(tmp_path / "render", fx, times, [times.index(at) + 1], **more)
+    preview = _probe(tmp_path / "preview", fx, [at], [1], **more)
+    assert preview["plane"][0] == pytest.approx(render["plane"][times.index(at)], abs=1e-5)
+    assert len(preview["born"]) > 100 and preview["born"] == render["born"]
