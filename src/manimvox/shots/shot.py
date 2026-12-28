@@ -30,7 +30,9 @@ move the whole model, animated or not. An asset with animations that no `play` r
 see-through glow (0 solid, 1 all glow), and `cut` cuts away `amount` of it (0 to 1) from one side (`front` faces the
 camera as the shot starts), the cut moving with the asset: open, so what is inside shows, or with `fill` closed
 like a solid section. Each item takes its effect from where it was to its own
-value, eased between its marks."""
+value, eased between its marks. `emit` gives off particles from the asset (or the `parts` named) from one mark to the
+other: presets.PARTICLES, such as sparks or snow, `amount` (0 to 4) times as many as usual. They live on for a while
+after the second mark, and from `start` they are already in the air as the shot opens."""
 from __future__ import annotations
 
 import functools
@@ -42,7 +44,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote
 
 from . import shakes
-from .presets import FILE_FAULT, MOVES, hex_linear, project_presets
+from .presets import FILE_FAULT, MOVES, PARTICLES, hex_linear, project_presets
 
 VERSION = 1
 FOLDER = "shots"  # in the project: shots/<name>.json
@@ -63,9 +65,9 @@ KEYS = {
     "dof": {"focus", "fstop"},
     "move": {"from", "to", "move", "amount", "focus", "shake"},
     "motion": {"asset", "from", "to", "play", "speed", "loop", "bvh", "bones", "face", "turn", "move", "scale"},
-    "effect": {"asset", "parts", "from", "to", "xray", "color", "cut", "amount", "fill"},
+    "effect": {"asset", "parts", "from", "to", "xray", "color", "cut", "amount", "fill", "emit"},
 }
-EFFECTS = ("xray", "cut")
+EFFECTS = ("xray", "cut", "emit")
 SIDES = ("front", "back", "left", "right", "top", "bottom")  # as the camera sees the asset when the shot starts
 CLIPS = ("play", "bvh")  # what a motion plays on the model; one at a time on each asset
 MOVES_OF_ASSET = ("turn", "move", "scale")  # what moves the whole model; any number at once, added together
@@ -158,11 +160,12 @@ class Effect:
     start: str
     end: str
     kind: str  # one of EFFECTS
-    amount: float  # xray: 0 solid to 1 all glow; cut: the share of the asset cut away, 0 to 1
+    amount: float  # xray: 0 solid to 1 all glow; cut: the share of the asset cut away, 0 to 1; emit: how many, 1 usual
     parts: tuple[str, ...] = ()  # () for the whole asset
     side: str | None = None  # cut: the side cut from, one of SIDES
-    color: tuple[float, ...] | None = None  # xray: the glow's colour, linear RGB; None for the preset's
+    color: tuple[float, ...] | None = None  # xray: the glow's colour, emit: the particles'; None for the preset's
     fill: bool = False  # cut: close the cut face of a closed mesh (a solid section), rather than show inside it
+    emit: str | None = None  # emit: what it gives off, a key of presets.PARTICLES
 
     def group(self) -> tuple:
         """What one track of values drives: an asset's kind of effect on one set of parts."""
@@ -170,7 +173,8 @@ class Effect:
 
     def text(self) -> str:
         """The effect in a few words, such as "body cut front 0.5 [skin] open->close"."""
-        what = f"{self.kind}{f' {self.side}' if self.side else ''} {self.amount:g}{' filled' if self.fill else ''}"
+        of = self.side or self.emit
+        what = f"{self.kind}{f' {of}' if of else ''} {self.amount:g}{' filled' if self.fill else ''}"
         parts = f" [{', '.join(self.parts)}]" if self.parts else ""
         return f"{self.asset} {what}{parts} {self.start}->{self.end}"
 
@@ -221,7 +225,8 @@ class Shot:
                 # only when some asset is placed: a shot that places none has the data it had before places
                 **({"places": {k: v.data() for k, v in sorted(self.places.items())}} if self.places else {}),
                 **({"effects": [[e.asset, e.start, e.end, e.kind, e.amount, list(e.parts), e.side,
-                                 list(e.color) if e.color else None, e.fill] for e in self.effects]}
+                                 list(e.color) if e.color else None, e.fill, *([e.emit] if e.emit else [])]
+                                for e in self.effects]}
                    if self.effects else {})}
 
 
@@ -523,24 +528,33 @@ def _effects(raw, assets: dict[str, Path], known: list[str], number, obj, errors
             continue
         kinds = [k for k in EFFECTS if k in item]
         if len(kinds) != 1:
-            errors.append(f"{at} must do one thing: xray (0 solid to 1 all glow) or cut (a side, with amount)")
+            errors.append(f"{at} must do one thing: xray (0 solid to 1 all glow), cut (a side, with amount) or emit "
+                          f"({', '.join(PARTICLES)})")
             continue
-        loose = [k for k in ("color",) if k in item and kinds != ["xray"]] + \
-            [k for k in ("amount", "fill") if k in item and kinds != ["cut"]]
+        loose = [f"{k} is only for {' and '.join(of)}" for k, of in (
+            ("color", ("xray", "emit")), ("amount", ("cut", "emit")), ("fill", ("cut",)))
+            if k in item and kinds[0] not in of]
         if loose:
-            errors.append(f"{at}: {', '.join(loose)} {'is' if len(loose) == 1 else 'are'} only for "
-                          f"{'xray' if loose == ['color'] else 'cut'}")
+            errors.append(f"{at}: {'; '.join(loose)}")
             continue
         parts = _parts_of(assets[aid], item.get("parts"), f"{at}.parts", errors)
         if parts is None:
             continue
+        color = item.get("color")
+        if color is not None and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+            errors.append(f"{at}.color must be #rrggbb, such as #66ccff, got {color!r}")
+            color = None
+        color = tuple(hex_linear(color)) if color else None
         if kinds == ["xray"]:
-            color = item.get("color")
-            if color is not None and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
-                errors.append(f"{at}.color must be #rrggbb, such as #66ccff, got {color!r}")
-                color = None
             out.append(Effect(aid, ends[0], ends[1], "xray", number(item["xray"], f"{at}.xray", 0, 1, 1.0), parts,
-                              color=tuple(hex_linear(color)) if color else None))
+                              color=color))
+        elif kinds == ["emit"]:
+            what = item["emit"]
+            if not isinstance(what, str) or what not in PARTICLES:
+                errors.append(f"{at}.emit must be one of {', '.join(PARTICLES)}, got {what!r}")
+                continue
+            out.append(Effect(aid, ends[0], ends[1], "emit", number(item.get("amount"), f"{at}.amount", 0, 4, 1.0),
+                              parts, color=color, emit=what))
         else:
             side = item["cut"]
             if side not in SIDES:
@@ -558,7 +572,7 @@ def _effects(raw, assets: dict[str, Path], known: list[str], number, obj, errors
     order = {m: k for k, m in enumerate(known)}
     for k, a in enumerate(out):
         for b in out[k + 1:]:
-            if a.asset != b.asset or a.kind != b.kind:
+            if a.asset != b.asset or a.kind != b.kind or a.kind == "emit":  # sparks and dust go together
                 continue
             if a.parts != b.parts and _overlap(assets[a.asset], a.parts, b.parts):
                 errors.append(f"effects: {a.kind} on {a.asset} names parts that share meshes "
@@ -1176,7 +1190,12 @@ def clip_at(shot: Shot, when: Timing, asset: str, t: float) -> tuple[int, float]
     if not clips:
         return None
     k = max([n for n, m in enumerate(clips) if when.times[m.start] <= t], default=0)
-    m = clips[k]
+    return k, clip_time(clips[k], when, t)
+
+
+def clip_time(m: Motion, when: Timing, t: float) -> float:
+    """The own time, in seconds, that the clip `m` plays is at when the shot is at `t`: its first pose before it
+    starts, and after it ends the pose it ended in."""
     a, b = when.times[m.start], when.times[m.end]
     played = (min(max(t, a), b) - a) * m.speed
     length = m.clip.length
@@ -1188,7 +1207,7 @@ def clip_at(shot: Shot, when: Timing, asset: str, t: float) -> tuple[int, float]
             local = length
     else:
         local = min(played, length)
-    return k, round(m.clip.start + local, 6)
+    return round(m.clip.start + local, 6)
 
 
 def placed_at(shot: Shot, when: Timing, asset: str, t: float) -> list[float]:

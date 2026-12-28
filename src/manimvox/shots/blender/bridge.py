@@ -26,7 +26,10 @@ then its turns about those axes in degrees. `motion` maps an asset id to its
 clips (one of its glTF animations by index, or a BVH file with its joints paired to the model's bones) and, for every
 frame, [which clip, the clip's time in seconds]; `effects` lists effect tracks: {"asset", "kind" (xray or cut),
 "parts" (glTF node names, [] for the whole asset), "side" and "fill" (cut) or "color" and "strength" (xray), "track"
-(its value on every frame, 0 to 1)}; `still` names each model's first animation, whose first pose it
+(its value on every frame, 0 to 1)}, and emitters: {"asset", "kind": "emit", "parts", "look" (presets.PARTICLES on the
+MIT side, and "lives", the shortest and longest life), "window" (the seconds it gives off particles between), "clock"
+(the time of every frame), "seed"}; `births` are times whose entries end each track of `motion` and `placed`, after the
+framing ones: when a moving model that gives off particles is read; `still` names each model's first animation, whose first pose it
 stands in when no clip plays; `placed` maps an asset id to, for every frame, [turn in degrees,
 right, up, toward the camera in subject radii, scale]. Only the frames listed in
 `frames` (or given after the job as --frames 1-10,12) are rendered, each to a temporary name and then moved into
@@ -251,6 +254,18 @@ def pose_from(aid, clip, seconds):
     return movers
 
 
+def moved_by(aid, clip):
+    """What the glTF animation has channels for: objects by name, and bones as (armature, bone)."""
+    action, slots, out = clip_action(aid, clip), ANIMS[aid]["slots"], set()
+    for name, mine in slots.items():
+        slot = mine.get(action.name)
+        bags = [s.channelbag(slot) for layer in action.layers for s in layer.strips] if slot is not None else []
+        for curve in (c for bag in bags if bag for c in bag.fcurves):
+            bone = re.match(r'pose\.bones\["((?:[^"\\]|\\.)*)"\]', curve.data_path)
+            out.add((name, bpy.utils.unescape_identifier(bone[1])) if bone else name)
+    return out
+
+
 MOTION_BLENDER = (4, 4)  # its glTF importer makes one action per animation, named after it, with a slot per object
 
 
@@ -384,16 +399,24 @@ def target(key):
 def bake_motion(job):
     """Play each asset's clips on the shot's frames: for every frame, pose the model from the clip at its time,
     note the pose, then key the notes as the model's own animation (linear, the clip already gives the motion).
-    Entries from `framing_from` on are the framing times (see framed): noted, not keyed, and returned, one
-    {target: matrix} for each."""
+    Entries from `framing_from` on are the framing times (see framed), then the births (see emit): noted, not keyed,
+    and returned, one {target: matrix} for each."""
     framing = []
     for aid, spec in sorted((job.get("motion") or {}).items()):
-        notes, extra, bvh = [], [], {}
+        extra, bvh, mine = [], {}, {}
+        # as the model came in: each pose starts from here, so it holds nothing of the one worked out before it
+        came = {o.name: o.matrix_basis.copy() for o in ANIMS[aid]["objects"]}
+        came.update({(o.name, p.name): p.matrix_basis.copy() for o in ANIMS[aid]["objects"] if o.type == "ARMATURE"
+                     for p in o.pose.bones})
         for k, clip in enumerate(spec["clips"]):
             if "bvh" in clip:
                 figure, bvh[k] = retargeter(aid, clip, job["root"])
                 extra.append(figure)
-        for k, seconds in spec["track"]:
+            else:
+                mine[k] = moved_by(aid, clip)
+
+        def noted(k, seconds, aid=aid, spec=spec, bvh=bvh, mine=mine, came=came):
+            """The pose the clip gives at that time, for each object and bone it moves."""
             clip, note = spec["clips"][k], {}
             if k in bvh:
                 set_frame(1 + seconds / clip["frame_time"])
@@ -401,19 +424,24 @@ def bake_motion(job):
                 for arm, bones in bvh[k]().items():
                     note.update({(arm, name): m for name, m in bones.items()})
             else:
-                for o in pose_from(aid, clip, seconds):
-                    note[o.name] = o.matrix_basis.copy()
-                    if o.type == "ARMATURE":
-                        note.update({(o.name, p.name): p.matrix_basis.copy() for p in o.pose.bones})
-            notes.append(note)
+                for key, m in came.items():
+                    target(key).matrix_basis = m
+                pose_from(aid, clip, seconds)
+                note.update({key: target(key).matrix_basis.copy() for key in mine[k]})
+            return note
+        notes = [noted(k, seconds) for k, seconds in spec["track"]]
+        # every object or bone any clip moves is keyed on every frame: where the clip playing leaves it alone it
+        # keeps the pose the last clip to move it left it in (or, before one first does, that one's first), so it
+        # never drifts between clips; worked out from the clips, so a frame drawn alone has it too
+        if len(spec["clips"]) > 1:
+            ends = [[noted(k, s) for s in both] for k, both in enumerate(spec["ends"])]
+            for (k, _), note in zip(spec["track"], notes):
+                for first, _ in reversed(ends[k + 1:]):
+                    note.update({key: m for key, m in first.items() if key not in ends[k][0]})
+                for _, last in ends[:k]:
+                    note.update({key: m for key, m in last.items() if key not in ends[k][0]})
         for o in extra:
             bpy.data.objects.remove(o)
-        # every object or bone any clip moves is keyed on every frame: where the clip playing leaves it alone it
-        # keeps its last pose (or, before a clip first moves it, its first), so it never drifts between clips
-        for key in dict.fromkeys(k for note in notes for k in note):
-            last = next(note[key] for note in notes if key in note)
-            for note in notes:
-                last = note.setdefault(key, last)
         drawn = job.get("framing_from", len(notes))
         prev = {}
         for n, note in enumerate(notes[:drawn], start=1):
@@ -463,9 +491,7 @@ def framed(center, radius, parts, poses):
     meshes = [m for ms in parts.values() for m in ms]
     seen = [points(meshes)]
     for pose in poses:
-        for key, m in pose.items():
-            target(key).matrix_basis = m
-        bpy.context.view_layer.update()
+        pose_as(pose)
         seen.append(points(meshes))
     bpy.context.scene.frame_set(1)  # the keyed poses again
     every = numpy.concatenate(seen)
@@ -613,9 +639,18 @@ def xray_shader(nodes, links, color, strength):
 SIDES = {"front": (1, -1), "back": (1, 1), "left": (0, -1), "right": (0, 1), "top": (2, 1), "bottom": (2, -1)}
 
 
-def effects(job, parts):
-    """Key each effect track on the frames: an X-ray fade or a cut, on an asset or the parts of it named."""
-    for fx in job.get("effects") or []:
+def effects(job, parts, radius, poses, born, floor):
+    """Key each effect track on the frames: an X-ray fade or a cut, on an asset or the parts of it named. Emitters
+    come first: they read the models' surfaces before a cut changes them."""
+    every = job.get("effects") or []
+    for fx in every:
+        if fx["kind"] == "emit":
+            moving = fx["asset"] in {**(job.get("motion") or {}), **(job.get("placed") or {})}
+            emit(fx, chosen(fx["asset"], fx["parts"], parts), radius,
+                 (poses[0], born, job["births"]) if moving and born else ({}, [], []), floor)
+    for fx in every:
+        if fx["kind"] == "emit":
+            continue
         meshes = chosen(fx["asset"], fx["parts"], parts)
         if fx["kind"] == "xray":
             fade(fx, meshes)
@@ -637,6 +672,287 @@ def chosen(aid, names, parts):
             raise SystemExit(f"{aid}: no drawn mesh is at or under the part {name}")
         out += [m for m in found if m not in out]
     return out
+
+
+def emit(fx, meshes, radius, poses, floor):
+    """Give off particles from the meshes. Where one is follows from its age alone (see drift), so any frame can be
+    drawn by itself: it leaves the place the surface had when it was born (see surface, for `poses`)."""
+    look, (a, b) = fx["look"], fx["window"]
+    n = int(look["rate"] * (b - a))
+    if n < 1:
+        return
+    rng = numpy.random.default_rng(fx["seed"])
+    birth = a + (numpy.arange(n) + rng.random(n)) * (b - a) / n
+    life = look["life"] * rng.uniform(*look["lives"], n)
+    size = look["size"] * radius * rng.uniform(0.6, 1.4, n)
+    phase = rng.uniform(0, 2 * math.pi, n)
+    way = rng.normal(size=(n, 3))
+    way /= numpy.linalg.norm(way, axis=1, keepdims=True)
+    force, pick, uv = rng.uniform(0.4, 1.0, (n, 1)), rng.random(n), rng.random((n, 2))
+    # only those in the air on some frame drawn, a little either way for motion blur; left out only now, so which
+    # frames are drawn changes nothing about the rest
+    clock = numpy.sort(numpy.array(fx["clock"], dtype=float))
+    near = clock[numpy.minimum(numpy.searchsorted(clock, birth - 0.1), len(clock) - 1)]
+    seen = (near >= birth - 0.1) & (near <= birth + life + 0.1)
+    if not seen.any():
+        return
+    birth, life, size, phase, way, force, pick, uv = (v[seen] for v in (birth, life, size, phase, way, force, pick, uv))
+    if look["above"]:
+        def around(at):
+            lo, hi = at.min(axis=0), at.max(axis=0)
+            return numpy.append((lo + hi) / 2, lo[2])[None]
+        middle, reach = follow(meshes, poses, birth, around), look["above"] * radius
+        # at any height, not all from the top, so it shows as soon as it begins
+        low, top = middle[:, 3], middle[:, 2] + reach
+        start = numpy.column_stack([middle[:, :2] + (uv * 2 - 1) * reach, low + pick * (top - low)])
+        off = numpy.zeros_like(start)
+    else:
+        start, off = surface(meshes, poses, birth, pick, uv)
+    speed = (off * look["speed"] + way * look["spread"] + numpy.array([0, 0, look["lift"]])) * force * radius
+    drift(fx, radius, floor, start, speed, birth, life, size, phase)
+
+
+def pose_as(pose):
+    """Stand the models in one of the poses bake_motion and place_assets return."""
+    for key, m in pose.items():
+        target(key).matrix_basis = m
+    bpy.context.view_layer.update()
+
+
+def follow(meshes, poses, birth, read):
+    """What `read` makes of the meshes' vertices as each particle is born, between the poses either side of it: a
+    row for each. `read` returns a row for each particle, or one for all; `poses` is the pose the shot opens in, those
+    at the births' times, and these times (see engines._births; none for a model that never moves)."""
+    opening, born, times = poses
+    times = numpy.array(times)
+    after = numpy.clip(numpy.searchsorted(times, birth, side="right"), 1, max(len(times) - 1, 1))
+    out = before = None
+    for k, pose in enumerate(born or [opening]):  # two at a time: all of them may not fit in memory
+        pose_as(pose)
+        now = read(points(meshes))
+        if out is None:
+            out = numpy.array(numpy.broadcast_to(now, (len(birth), now.shape[1])))
+        else:
+            here = numpy.flatnonzero(after == k)
+            share = numpy.clip((birth[here] - times[k - 1]) / (times[k] - times[k - 1]), 0, 1)[:, None]
+            old, new = (v[here] if len(v) > 1 else v for v in (before, now))
+            out[here] = old * (1 - share) + new * share
+        before = now
+    bpy.context.scene.frame_set(1)  # the keyed poses again
+    return out
+
+
+def surface(meshes, poses, birth, pick, uv):
+    """A place on the meshes for each particle as it is born, and the way straight off it there: `pick` chooses a
+    triangle, larger ones more often, and `uv` a point in it."""
+    graph, tris, sides, base = bpy.context.evaluated_depsgraph_get(), [], [], 0
+    for o in meshes:
+        shown = o.evaluated_get(graph)
+        mesh = shown.to_mesh()
+        mesh.calc_loop_triangles()
+        # a mirrored part's triangles run the other way round
+        sides += [-1.0 if shown.matrix_world.determinant() < 0 else 1.0] * len(mesh.loop_triangles)
+        t = numpy.empty(len(mesh.loop_triangles) * 3, dtype=numpy.int32)
+        mesh.loop_triangles.foreach_get("vertices", t)
+        tris.append(t.reshape(-1, 3) + base)
+        base += len(mesh.vertices)
+        shown.to_mesh_clear()
+    tris = numpy.concatenate(tris)
+    pose_as(poses[0])  # not the frame drawn, whose triangles may be stretched otherwise
+    at = points(meshes)
+    p, q, r = (at[tris[:, k]] for k in range(3))
+    area = numpy.cumsum(numpy.linalg.norm(numpy.cross(q - p, r - p), axis=1))
+    if not len(area) or area[-1] <= 0:
+        raise SystemExit("emit: the asset has no surface to give particles off")
+    those = numpy.minimum(numpy.searchsorted(area, pick * area[-1]), len(tris) - 1)
+    mine, side = tris[those], numpy.array(sides)[those][:, None]
+    c = follow(meshes, poses, birth, lambda at: at[mine].reshape(len(mine), 9)).reshape(-1, 3, 3)
+    u, v = numpy.where(uv.sum(axis=1, keepdims=True) > 1, 1 - uv, uv).T[..., None]
+    off = numpy.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) * side
+    off /= numpy.maximum(numpy.linalg.norm(off, axis=1, keepdims=True), 1e-12)
+    return c[:, 0] + (c[:, 1] - c[:, 0]) * u + (c[:, 2] - c[:, 0]) * v, off
+
+
+def landing(z, up, fall, drag, low, life):
+    """The age at which each particle comes down to the height `low`, or past its life if it never does."""
+    def height(age):
+        return z[:, None] + fall * age + (up[:, None] - fall) * (1 - numpy.exp(-drag * age)) / drag - low[:, None]
+    ages = numpy.linspace(0, 1, 97)[None] * life[:, None]
+    under = height(ages) <= 0
+    under[:, 0] = False
+    first = numpy.argmax(under, axis=1)
+    lands = first > 0
+    row = numpy.arange(len(z))
+    a, b = ages[row, numpy.maximum(first - 1, 0)], ages[row, first]
+    for _ in range(20):
+        m = (a + b) / 2
+        down = height(m[:, None])[:, 0] <= 0
+        a, b = numpy.where(down, a, m), numpy.where(down, m, b)
+    return numpy.where(lands, b, life * 2)
+
+
+class Sums:
+    """Geometry nodes written as sums: each method adds a node and returns its output."""
+
+    def __init__(self, tree):
+        self.tree = tree
+
+    def node(self, kind, *inputs, out=0, **settings):
+        n = self.tree.nodes.new(kind)
+        for k, v in settings.items():
+            setattr(n, k, v)
+        for k, v in enumerate(inputs):
+            if isinstance(v, bpy.types.NodeSocket):
+                self.tree.links.new(v, n.inputs[k])
+            elif v is not None:
+                n.inputs[k].default_value = v
+        return n.outputs[out]
+
+    def math(self, op, *v):
+        return self.node("ShaderNodeMath", *v, operation=op)
+
+    def vec(self, op, *v):
+        return self.node("ShaderNodeVectorMath", *v, operation=op, out=1 if op in ("DOT_PRODUCT", "LENGTH") else 0)
+
+    def scale(self, v, by):
+        n = self.tree.nodes.new("ShaderNodeVectorMath")
+        n.operation = "SCALE"
+        self.tree.links.new(v, n.inputs[0])
+        if isinstance(by, bpy.types.NodeSocket):
+            self.tree.links.new(by, n.inputs["Scale"])
+        else:
+            n.inputs["Scale"].default_value = by
+        return n.outputs[0]
+
+    def named(self, name, kind):
+        n = self.tree.nodes.new("GeometryNodeInputNamedAttribute")
+        n.data_type = kind
+        n.inputs[0].default_value = name
+        return next(o for o in n.outputs if o.enabled)
+
+
+def drift(fx, radius, floor, start, speed, birth, life, size, phase):
+    """One mesh of every particle, a small ball each, that geometry nodes put in place from the time: with drag k and
+    a steady fall f, a particle that left p at speed v is at p + f t + (v - f) (1 - e^-kt) / k after t seconds. The
+    time is keyed on every frame, so motion blur sees the moments between frames too."""
+    look, count = fx["look"], len(start)
+    lands = life * 2  # never
+    if floor is not None:  # it comes to rest where it reaches the ground
+        start[:, 2] = numpy.maximum(start[:, 2], floor + size)
+        lands = landing(start[:, 2], speed[:, 2], look["fall"] * radius, look["drag"], floor + size, life)
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=look["sides"], radius=1)
+    ball = bpy.context.object
+    form = numpy.array([v.co for v in ball.data.vertices])
+    faces = numpy.array([p.vertices for p in ball.data.polygons])
+    bpy.data.objects.remove(ball)
+    mesh = bpy.data.meshes.new("particles")
+    ids = (faces[None] + numpy.arange(count)[:, None, None] * len(form)).reshape(-1, 3)
+    mesh.vertices.add(count * len(form))
+    mesh.loops.add(ids.size)
+    mesh.polygons.add(len(ids))
+    mesh.loops.foreach_set("vertex_index", ids.ravel())
+    mesh.polygons.foreach_set("loop_start", numpy.arange(0, ids.size, 3))
+    mesh.polygons.foreach_set("use_smooth", numpy.ones(len(ids), dtype=bool))
+    mesh.vertices.foreach_set("co", numpy.repeat(start, len(form), axis=0).ravel())
+    for name, v in {"speed": speed, "birth": birth, "life": life, "size": size, "phase": phase,
+                    "lands": lands}.items():
+        kind, field = ("FLOAT_VECTOR", "vector") if v.ndim == 2 else ("FLOAT", "value")
+        mesh.attributes.new(name, kind, "POINT").data.foreach_set(field, numpy.repeat(v, len(form), axis=0)
+                                                                  .astype(numpy.float32).ravel())
+    mesh.attributes.new("form", "FLOAT_VECTOR", "POINT").data.foreach_set(
+        "vector", numpy.tile(form, (count, 1)).astype(numpy.float32).ravel())
+    mesh.update(calc_edges=True)
+    o = bpy.data.objects.new("particles", mesh)
+    bpy.context.scene.collection.objects.link(o)
+    o.visible_shadow = False  # specks this small only speckle what is behind them
+
+    tree = bpy.data.node_groups.new("particles", "GeometryNodeTree")
+    for way in ("INPUT", "OUTPUT"):
+        tree.interface.new_socket("Geometry", in_out=way, socket_type="NodeSocketGeometry")
+    s = Sums(tree)
+    now = tree.nodes.new("ShaderNodeValue").outputs[0]
+    for frame, t in enumerate(fx["clock"], start=1):
+        now.default_value = t
+        now.keyframe_insert("default_value", frame=frame)
+    lasts, big = s.named("life", "FLOAT"), s.named("size", "FLOAT")
+    age = s.math("MINIMUM", s.math("MAXIMUM", s.math("SUBTRACT", now, s.named("birth", "FLOAT")), 0.0), lasts)
+    share = s.math("DIVIDE", age, lasts)
+    # it grows from nothing as it is born and shrinks to nothing as it ends
+    there = s.math("MINIMUM", s.math("MINIMUM", s.math("MULTIPLY", share, 12.0), 1.0),
+                   s.math("MULTIPLY", s.math("SUBTRACT", 1.0, share), 5.0))
+    flown = s.math("MINIMUM", age, s.named("lands", "FLOAT"))
+    fall = (0.0, 0.0, look["fall"] * radius)
+    over = s.vec("SUBTRACT", s.named("speed", "FLOAT_VECTOR"), fall)  # its speed over the steady one
+    left = s.math("EXPONENT", s.math("MULTIPLY", flown, -look["drag"]))
+    going = s.scale(s.vec("ADD", s.scale(over, left), fall), s.math("LESS_THAN", age, s.named("lands", "FLOAT")))
+    at = s.vec("ADD", s.node("GeometryNodeInputPosition"), s.node("ShaderNodeCombineXYZ", 0.0, 0.0,
+                                                                  s.math("MULTIPLY", flown, fall[2])))
+    at = s.vec("ADD", at, s.scale(over, s.math("DIVIDE", s.math("SUBTRACT", 1.0, left), look["drag"])))
+    if look["wobble"]:
+        turn, sway = s.named("phase", "FLOAT"), s.math("MULTIPLY", s.math("MINIMUM", flown, 1.0), look["wobble"] * radius)
+        side = [s.math("MULTIPLY", s.math("SINE", s.math("ADD", s.math("MULTIPLY", flown, rate), s.math(
+            "MULTIPLY", turn, by))), sway) for rate, by in ((1.7, 1.0), (2.3, 2.0))]
+        at = s.vec("ADD", at, s.node("ShaderNodeCombineXYZ", *side, 0.0))
+    form_ = s.named("form", "FLOAT_VECTOR")
+    ball = s.scale(form_, big)
+    if look["streak"]:
+        along = s.vec("DOT_PRODUCT", form_, s.vec("NORMALIZE", going))
+        ball = s.vec("ADD", ball, s.scale(going, s.math("MULTIPLY", along, look["streak"])))
+    at = s.vec("ADD", at, s.scale(ball, there))
+    put = tree.nodes.new("GeometryNodeSetPosition")
+    tree.links.new(tree.nodes.new("NodeGroupInput").outputs[0], put.inputs["Geometry"])
+    tree.links.new(at, put.inputs["Position"])
+    note = tree.nodes.new("GeometryNodeStoreNamedAttribute")
+    note.data_type, note.domain = "FLOAT", "POINT"
+    note.inputs["Name"].default_value = "share"
+    tree.links.new(put.outputs[0], note.inputs["Geometry"])
+    tree.links.new(share, next(i for i in note.inputs if i.name == "Value" and i.enabled))
+    tree.links.new(note.outputs[0], tree.nodes.new("NodeGroupOutput").inputs[0])
+    o.modifiers.new("particles", "NODES").node_group = tree
+    mesh.materials.append(particle_material(look))
+
+
+def particle_material(look):
+    """How a particle is shaded: glow (white hot, then its colour, then dark, by its age), matte, or bubble (clear, a
+    reflection at its edge)."""
+    mat = bpy.data.materials.new(look["look"])
+    mat.use_nodes = True
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    color = (*look["color"], 1)
+    if look["look"] == "matte":
+        bsdf = nodes["Principled BSDF"]
+        bsdf.inputs["Base Color"].default_value = color
+        bsdf.inputs["Roughness"].default_value = 0.9
+        bsdf.inputs["Emission Color"].default_value = color  # light passes through a flake: its far side is not dark
+        bsdf.inputs["Emission Strength"].default_value = look["strength"]
+        return mat
+    nodes.clear()
+    out = nodes.new("ShaderNodeOutputMaterial")
+    if look["look"] == "glow":
+        aged = nodes.new("ShaderNodeAttribute")
+        aged.attribute_name = "share"
+        ramp = nodes.new("ShaderNodeValToRGB")
+        stops = ramp.color_ramp.elements
+        stops[0].color = tuple(0.6 + 0.4 * c for c in look["color"]) + (1,)
+        stops[1].position, stops[1].color = 1.0, tuple(0.02 * c for c in look["color"]) + (1,)
+        stops.new(0.35).color = color
+        light = nodes.new("ShaderNodeEmission")
+        light.inputs["Strength"].default_value = look["strength"]
+        links.new(aged.outputs["Fac"], ramp.inputs[0])
+        links.new(ramp.outputs[0], light.inputs["Color"])
+        links.new(light.outputs[0], out.inputs["Surface"])
+        return mat
+    facing = nodes.new("ShaderNodeLayerWeight")
+    facing.inputs["Blend"].default_value = 0.25
+    shine = nodes.new("ShaderNodeBsdfGlossy")
+    shine.inputs["Color"].default_value = color
+    shine.inputs["Roughness"].default_value = 0.02
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(facing.outputs["Facing"], mix.inputs["Fac"])
+    links.new(nodes.new("ShaderNodeBsdfTransparent").outputs[0], mix.inputs[1])
+    links.new(shine.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], out.inputs["Surface"])
+    return mat
 
 
 def fade(fx, meshes):
@@ -917,17 +1233,21 @@ def main():
                job.get("background"))
     materials(parts, job.get("materials") or {})
     poses = unplaced(bake_motion, job)
-    bpy.context.scene.frame_set(1)  # the models as the shot starts: each one's middle, for its turn
+    bpy.context.scene.frame_set(1)
+    if poses:  # as the shot opens, whatever frame is drawn first: each one's middle, for its turn
+        pose_as(poses[0])
     placed = place_assets(job, parts, radius)
     poses = [{**a, **b} for a, b in zip(poses, placed)] if poses and placed else poses or placed
     # the camera, the lamps and the ground all hold every place the models go
+    born = poses[len(poses) - len(job["births"]):] if job.get("births") else []  # the last ones: see emit
+    poses = poses[:len(poses) - len(born)]
     view, reach, low = framed(center, radius, parts, poses)
     lamps(view, reach, job.get("lamps") or [])
     floor = (floor if low is None else min(floor, low)) if job.get("ground", True) else None
     if floor is not None:  # under the models wherever they go: a model that moves down is not buried
         ground(floor, view, reach)
     camera(view, reach, parts, job, floor)
-    effects(job, parts)  # after the framing and the focus, which take the whole models
+    effects(job, parts, radius, poses, born, floor)  # after the framing and the focus, which take the whole models
     device = use_engine(job)
     say(event="ready", ms=round((time.perf_counter() - t_start) * 1000), device=device,
         engine=bpy.context.scene.render.engine, blender=bpy.app.version_string)

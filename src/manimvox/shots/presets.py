@@ -100,6 +100,37 @@ DESCRIBE_LIGHTS = {
 }
 
 
+# ---- particles -------------------------------------------------------------------------------------------------
+# What an `emit` effect gives off. Lengths are in subject radii, times in seconds. Each second `rate` particles leave
+# the asset's surface (or, with `above`, the air around it, that far up and out to each side) at `speed` straight off it,
+# `spread` any way and `lift` upwards; `drag` a second brings each to its own steady `fall` (negative) or rise, while
+# it sways by `wobble`. `streak` draws it out along its path by so many seconds of travel. `look` is how the bridge
+# shades it: glow (hot to dark as it ages), matte or bubble, and `strength` the light of its own it gives; `sides` is how round it is (an icosphere's subdivisions).
+PARTICLES: dict[str, dict] = {
+    "sparks": {"rate": 320, "life": 1.0, "size": 0.0035, "speed": 0.9, "spread": 0.7, "lift": 0.9, "drag": 0.9,
+               "fall": -2.6, "wobble": 0.0, "streak": 0.045, "above": 0.0, "look": "glow", "sides": 1,
+               "color": [1.0, 0.22, 0.02], "strength": 9.0},
+    "dust": {"rate": 130, "life": 6.0, "size": 0.0045, "speed": 0.10, "spread": 0.10, "lift": 0.03, "drag": 0.8,
+             "fall": 0.015, "wobble": 0.06, "streak": 0.0, "above": 0.0, "look": "matte", "sides": 1,
+             "color": [0.62, 0.55, 0.45], "strength": 0.15},
+    "bubbles": {"rate": 24, "life": 3.5, "size": 0.034, "speed": 0.15, "spread": 0.08, "lift": 0.1, "drag": 2.0,
+                "fall": 0.50, "wobble": 0.05, "streak": 0.0, "above": 0.0, "look": "bubble", "sides": 3,
+                "color": [0.85, 0.95, 1.0], "strength": 0.0},
+    "snow": {"rate": 300, "life": 6.0, "size": 0.008, "speed": 0.0, "spread": 0.06, "lift": 0.0, "drag": 2.0,
+             "fall": -0.55, "wobble": 0.08, "streak": 0.0, "above": 2.4, "look": "matte", "sides": 2,
+             "color": [0.92, 0.95, 1.0], "strength": 0.35},
+}
+PARTICLES_LIVES = (0.7, 1.3)  # the shortest and the longest life, times `life`
+PARTICLES_MOST = 20000  # in one effect: a long one gives off fewer a second, rather than fill the memory
+
+DESCRIBE_PARTICLES = {
+    "sparks": "hot streaks thrown off the surface, falling and going dark: grinding, welding, a short circuit",
+    "dust": "fine motes drifting off the surface: age, wear, something just moved",
+    "bubbles": "clear bubbles rising off the surface: water, boiling, a gas given off",
+    "snow": "flakes falling all around the asset: cold, winter",
+}
+
+
 # ---- camera moves ----------------------------------------------------------------------------------------------
 # a camera move: what `amount` means, its default, and the range it may take
 MOVES = {
