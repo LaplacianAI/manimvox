@@ -118,7 +118,8 @@ Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issu
 - [x] **5a, motion:** a shot's `motion` plays a model's own animation, puts a BVH motion capture on its skeleton, or turns, moves and scales any model.
 - [x] **5b, models made in Blender:** `assets add make:NAME` builds a model from a recipe: a Blender script, a `.blend` collection, or a human made with MPFB.
 - [x] **Placing assets:** each asset says where it stands, which way it faces and how big it is, so models made apart stand side by side.
-- [ ] **6a, X-ray and cutaway, in progress:** see inside any asset, or the parts of it named, between two marks.
+- [x] **6a, X-ray and cutaway:** see inside any asset, or the parts of it named, between two marks.
+- [x] **Recorded camera shakes:** the `handheld` move plays how a real camera moved, from a careful hand to a run ([#107](https://github.com/LaplacianAI/manimvox/issues/107)).
 - [ ] **6b, particles, smoke and fire,** then **6c, rigid-body physics.**
 - [ ] **Then:** skills, docs and a gallery video of a realistic shot, and a second engine (Unreal) to prove the plug point.
 

@@ -15,7 +15,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .presets import MATERIALS
-from .shot import BUILTIN_HDRIS, Shot, Timing, clip_at, clips_of, effect_at, first_clip, focus_at, placed_at, view
+from .shot import (
+    BUILTIN_HDRIS,
+    Shot,
+    Timing,
+    clip_at,
+    clips_of,
+    effect_at,
+    first_clip,
+    focus_at,
+    placed_at,
+    shaken,
+    view,
+)
 
 
 class UnknownEngine(ValueError):
@@ -101,6 +113,14 @@ def _track(shot: Shot, when: Timing, times: list[float]) -> list[list[float]]:
     return [[v.azimuth, v.distance, v.elevation, v.slide] for v in (view(shot, when, t) for t in times)]
 
 
+def _shake(shot: Shot, when: Timing, times: list[float]) -> dict:
+    """The job's `shake`, the camera's shake on every frame (see shot.shaken), only when the shot has a handheld
+    move: a shot without one has the job it had before."""
+    if not any(m.kind == "handheld" for m in shot.moves):
+        return {}
+    return {"shake": [shaken(shot, when, t) for t in times]}
+
+
 def _play(c) -> dict:
     return {"play": c.index, "name": c.name, "start": c.start, "end": c.start + c.length}
 
@@ -161,11 +181,12 @@ class FakeEngine(RenderEngine):
         return EngineStatus(True, "built in")
 
     def fingerprint(self) -> str:
-        return "fake 1"
+        return "fake 2"
 
     def compile(self, shot, when, quality, times, root) -> Job:
         return Job(self.name, quality, list(times), {"shot": shot.data(root), "size": list(quality.size),
-                                                     "track": _track(shot, when, times)}, shot.depends())
+                                                     "track": _track(shot, when, times), **_shake(shot, when, times)},
+                   shot.depends())
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:
         from PIL import Image, ImageDraw
@@ -175,9 +196,12 @@ class FakeEngine(RenderEngine):
         out.mkdir(parents=True, exist_ok=True)
         for n in frames:
             az, dist, elev, _slide = job.input["track"][n - 1]
+            if "shake" in job.input:  # the bar goes where the subject does: right as the camera pans left, down as
+                tilt, pan = job.input["shake"][n - 1][3:5]  # it tilts up
+                az, elev = az + pan, elev - tilt
             img = Image.new("RGB", (w, h), tuple(base[:3]))
-            x = int((az % 360) / 360 * w)
             bar = max(2, int(w / 8 / dist))
+            x = int((az + 180) % 360 / 360 * w - bar / 2)  # in the middle at 0, so a small turn either way moves it
             ImageDraw.Draw(img).rectangle([x, int(h * (0.5 - elev / 200)), x + bar, h - 1], fill=(240, 240, 240))
             write_atomic(out / frame_name(n), lambda p, img=img: img.save(p, format="PNG"))
             progress(f"frame {n}")
@@ -274,6 +298,7 @@ class BlenderEngine(RenderEngine):
         }
         if shot.places:  # only when some asset is placed: a shot that places none has the job it had before
             data["places"] = {aid: p.data() for aid, p in sorted(shot.places.items())}
+        data.update(_shake(shot, when, times))
         if shot.effects:
             data["effects"] = _effects(shot, when, times)
         return Job(self.name, quality, list(times), data, shot.depends())

@@ -328,16 +328,17 @@ def _cmd_shots(args) -> int:
             from .tools import list_presets
 
             r = list_presets(str(root))
-            for title, items in (("materials", r.materials), ("lights", r.lights), ("camera moves", r.moves)):
+            for title, items in (("materials", r.materials), ("lights", r.lights), ("camera moves", r.moves),
+                                 ("handheld shakes", r.shakes)):
                 print(f"{title}:")
                 for item in items:
-                    print(f"  {item.name:<12} {item.description}" + ("  (this project's own)" if item.own else ""))
+                    print(f"  {item.name:<13} {item.description}" + ("  (this project's own)" if item.own else ""))
             for f in r.faults:
                 print(f"warning: {f} (left out until it is fixed)", file=sys.stderr)
             return 0
         if args.shots_command == "check":
             shot, warnings = check_shot(root, args.name)
-            moves = ", ".join(f"{m.kind} {m.start}->{m.end}" for m in shot.moves) or "none"
+            moves = ", ".join(m.text() for m in shot.moves) or "none"
             motion = ", ".join(m.text() for m in shot.motion) or "none"
             places = ", ".join(p.text(aid) for aid, p in sorted(shot.places.items())) or "as their files place them"
             print(f"ok: shot {shot.name}: {len(shot.assets)} assets, marks {', '.join(shot.marks) or 'none'}, "
@@ -729,7 +730,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_subparsers(dest="shots_command", required=True)
     st = g.add_parser("status", help="the render engines, whether each works here, and which this project uses")
     st.set_defaults(func=_cmd_shots)
-    pr = g.add_parser("presets", help="the materials, lights and camera moves a shot can name, the project's own "
+    pr = g.add_parser("presets", help="the materials, lights, camera moves and shakes a shot can name, the project's own "
                                      "(shots/presets.json) included")
     pr.set_defaults(func=_cmd_shots)
     ck = g.add_parser("check", help="check shots/NAME.json: the schema, its files and their licence records")

@@ -1,10 +1,10 @@
 name: CI
 
 on:
-  push:  # every branch, so a branch is checked before its pull request exists
-  pull_request:
+  push:
     branches: [main]
-  workflow_dispatch:
+  pull_request:  # a branch is checked once it has one; its pushes do not run everything a second time
+  workflow_dispatch:  # for a branch with no pull request yet
 
 concurrency:
   group: ci-${{ github.ref }}
