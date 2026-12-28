@@ -271,7 +271,8 @@ source = open(bridge).read()
 sys.argv = [sys.argv[0], "--", job]
 g = {"__name__": "bridge"}
 exec(compile(source[:source.rindex("\\ntry:\\n    main()")], bridge, "exec"), g)
-seen, drift, pose_as = {"poses": 0, "born": [], "lands": [], "life": [], "low": 0.0, "plane": []}, g["drift"], g["pose_as"]
+seen, drift, pose_as = {"poses": 0, "born": [], "lands": [], "life": [], "low": 0.0, "plane": [], "model": []}, g["drift"], g["pose_as"]
+framed = g["framed"]
 
 def posed(pose):
     seen["poses"] += 1
@@ -289,24 +290,34 @@ def drifted(fx, radius, floor, start, speed, birth, life, size, phase):
         g["bpy"].context.scene.frame_set(n)
         seen["low"] = min(seen["low"], float(g["points"]([o])[:, 2].min()) - floor)
 
+def framing(center, radius, parts, poses):
+    seen["view"] = framed(center, radius, parts, poses)
+    seen["meshes"] = [m for ms in parts.values() for m in ms]
+    return seen["view"]
+
 def ready(job):  # all but the drawing
+    middle, reach, _ = seen.pop("view")
+    meshes, asset = seen.pop("meshes"), g["bpy"].data.objects["box"]
     plane = g["bpy"].data.objects.get("box cut")
     for n in range(1, len(job["track"]) + 1 if plane else 0):
         g["bpy"].context.scene.frame_set(n)
         seen["plane"].append(list(plane.location))
+        z, out = g["in_asset"](asset, meshes)[:, 2], g["points"](meshes) - g["numpy"].array(middle)
+        seen["model"].append([float(z.min()), float(z.max()), float((out ** 2).sum(axis=1).max() ** 0.5 / reach)])
     print("PROBE " + json.dumps(seen), flush=True)
     raise SystemExit
 
-g.update(pose_as=posed, drift=drifted, use_engine=ready)
+g.update(pose_as=posed, drift=drifted, framed=framing, use_engine=ready)
 g["main"]()
 """
 
 
-def _probe(tmp_path, effects, times, frames, model=_boxes, **more):
-    """What the bridge makes of a 6 s shot's particles when it draws only `frames`: how many poses it stood the model
+def _probe(tmp_path, effects, times, frames, model=_boxes, length=6.0, at=None, **more):
+    """What the bridge makes of a shot's particles when it draws only `frames`: how many poses it stood the model
     in, each one's birth and where on the asset it was, when each lands, its life, how far under the ground any
-    goes, and where an open cut's plane is on the asset on each frame. `model` writes the
-    model."""
+    goes; and with an open cut, on each frame, where its plane is on the asset, and the model's lowest and highest
+    there and how far out in the sphere the camera frames it gets (1 is its edge). `model` writes the model, and `at`
+    gives the marks' times."""
     import subprocess
 
     from manimvox.shots.blender_app import BRIDGE
@@ -316,7 +327,7 @@ def _probe(tmp_path, effects, times, frames, model=_boxes, **more):
     model(root / "research" / "assets" / "m.gltf")
     shot = load_shot(root, "demo")
     engine = get_engine("blender")
-    job = engine.compile(shot, timing(shot, length=6.0), QUALITIES["draft"], times, root)
+    job = engine.compile(shot, timing(shot, times=at, length=length), QUALITIES["draft"], times, root)
     (tmp_path / "probe.py").write_text(PROBE)
     (tmp_path / "job.json").write_text(json.dumps({**job.input, "root": str(root), "out": str(tmp_path / "out"),
                                                    "frames": frames}))
@@ -410,3 +421,20 @@ def test_blender_a_preview_cuts_a_model_a_clip_moves_and_its_particles_as_the_re
     preview = _probe(tmp_path / "preview", fx, [at], [1], **more)
     assert preview["plane"][0] == pytest.approx(render["plane"][times.index(at)], abs=1e-5)
     assert len(preview["born"]) > 100 and preview["born"] == render["born"]
+
+
+@pytest.mark.blender
+def test_blender_a_loop_in_step_with_the_shot_is_cut_from_nothing_to_all_and_stays_in_the_frame(tmp_path):
+    from .test_shots import _blender
+    from .test_shots_motion import _animated_cube
+
+    _blender()
+    fx = [{"asset": "box", "cut": "top", "amount": 1, "from": "open", "to": "close"}]
+    got = _probe(tmp_path, fx, [k / 10 for k in range(231)], [1], length=23.0,
+                 at={"go": 0.9, "open": 8.0, "close": 16.0}, marks=["go", "open", "close"],
+                 motion=[{"asset": "box", "play": "One", "loop": True, "from": "go", "to": "end"}],
+                 model=lambda path: _animated_cube(path, xs=(0.0, 2.0), clips=(("One", 0),), lift=2))
+    share = [(plane[2] - low) / (high - low) for plane, (low, high, _) in zip(got["plane"], got["model"])]
+    assert min(share[:81]) > 1 and max(share[160:]) < 0  # all of it until the cut starts, none once it has ended
+    assert min(share[81:90]) > 0.95  # and it comes in from the edge, not all at once
+    assert max(out for _, _, out in got["model"]) < 1.01

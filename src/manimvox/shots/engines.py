@@ -129,6 +129,7 @@ def _play(c) -> dict:
 
 PLAY_BLENDER = (4, 4)  # its glTF importer makes one action per animation (the bridge's MOTION_BLENDER)
 FRAMING = 24  # times over a shot with motion where the camera checks that every model is in the frame
+SWING = 8  # and times a second across one cycle of each clip, from FRAMING of them to three times that
 BIRTHS = 15  # times a second a moving model's surface is read for the particles it gives off
 
 
@@ -156,6 +157,24 @@ def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, di
         if any(m.asset == aid and not m.clip for m in shot.motion):
             placed[aid] = [placed_at(shot, when, aid, t) for t in times]
     return clips, placed, still
+
+
+def _framing(shot: Shot, when: Timing) -> list[float]:
+    """The times to see how far the models of a shot with motion reach, for the camera and the cuts: FRAMING over the
+    whole shot, and more across one cycle of each clip. Without those a loop in step with the first would show the
+    same pose at each, and a short clip in a long shot might show none. They follow from the shot alone, not from the
+    frames a job draws, so a preview frames and cuts as the render does."""
+    if not shot.motion:
+        return []
+    steps = {when.length * k / (FRAMING - 1) for k in range(FRAMING)}
+    for m in shot.motion:
+        a, b = max(0.0, when.times[m.start]), min(when.times[m.end], when.length)
+        if m.clip and b > a:
+            cycle = min(b - a, m.clip.length / m.speed)
+            n = min(max(math.ceil(cycle * SWING), FRAMING), 3 * FRAMING)
+            steps.update(a + cycle * (k / n) for k in range(n))
+            steps.add(max(a, a + cycle - 1e-4))  # just before a loop starts over
+    return sorted(steps)
 
 
 def _jumps(shot: Shot, when: Timing, aid: str) -> list[float]:
@@ -338,9 +357,9 @@ class BlenderEngine(RenderEngine):
     def compile(self, shot, when, quality, times, root) -> Job:
         rel = lambda p: Path(p).relative_to(root).as_posix()
         settings = BLENDER[quality.name]
-        # a shot with motion is framed around every place its models go: FRAMING times over the whole shot follow
-        # the frames' own in each track, whatever frames this job draws, so a preview frames as the render does
-        framing = [when.length * k / (FRAMING - 1) for k in range(FRAMING)] if shot.motion else []
+        # a shot with motion is framed around every place its models go: these times follow the frames' own in each
+        # track
+        framing = _framing(shot, when)
         births = _births(shot, when, times)
         motion, placed, still = _motion(shot, when, list(times) + framing + births, rel)
         dof = shot.focus is not None and quality.name == "final"

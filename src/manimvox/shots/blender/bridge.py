@@ -490,10 +490,10 @@ def framed(center, radius, parts, poses):
     if not poses:
         return center, radius, None
     meshes = [m for ms in parts.values() for m in ms]
-    seen = [points(meshes)]
+    seen = [points(meshes).astype(numpy.float32)]  # half the memory: there may be a lot of them
     for pose in poses:
         pose_as(pose)
-        seen.append(points(meshes))
+        seen.append(points(meshes).astype(numpy.float32))
     bpy.context.scene.frame_set(1)  # the keyed poses again
     every = numpy.concatenate(seen)
     low = float(every[:, 2].min())  # the lowest any model goes, for the ground
@@ -805,7 +805,7 @@ def surface(meshes, poses, birth, pick, uv, aid, cuts):
     c, kept = got[:, :9].reshape(-1, 3, 3), numpy.ones(len(birth), dtype=bool)
     for along, (cut_, others, _, (_, low, high)) in zip(got[:, 9:].T, cuts):
         axis, sign = SIDES[cut_["side"]]
-        edge = cut_at(numpy.interp(birth, cut_["times"], cut_["track"]), low[axis], high[axis], sign)
+        edge = cut_at(numpy.interp(birth, cut_["times"], cut_["track"]), low, high, axis, sign)
         past = along < edge if sign < 0 else along > edge
         kept &= ~(past & numpy.isin(whose, [k for k, o in enumerate(meshes) if o in others]))
     off = numpy.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) * side
@@ -1047,7 +1047,7 @@ def mixed(mat, other):
 
 def cut(fx, meshes, ride):
     """Cut the meshes at a plane that moves in from the side named, on the asset so the cut moves with it: at 0 it
-    stands just outside the meshes, at 1 it has passed them all, and it rides along with what a clip carries (`ride`,
+    stands clear of the meshes, at 1 it has passed them all, and it rides along with what a clip carries (`ride`,
     from riding). An open cut hides what is past the plane in the materials, so what is inside shows; a filled one
     cuts with Blender's exact boolean, which closes the cut face of a closed mesh (a solid section)."""
     asset = bpy.data.objects[fx["asset"]]
@@ -1056,7 +1056,7 @@ def cut(fx, meshes, ride):
     # a model a clip carries (a walk) takes its cut along: the plane rides with its middle, and sweeps as far as
     # its limbs reach over the shot
     middles, low, high = ride
-    edge = [float(m[axis] + cut_at(v, low[axis], high[axis], sign)) for v, m in zip(fx["track"], middles)]
+    edge = [float(m[axis] + cut_at(v, low, high, axis, sign)) for v, m in zip(fx["track"], middles)]
     if fx.get("fill"):
         filled(fx, meshes, asset, middles, float(max(high - low)) * 2, axis, sign, edge)
         return
@@ -1082,11 +1082,13 @@ def cut(fx, meshes, ride):
     bpy.context.scene.frame_set(1)
 
 
-def cut_at(v, low, high, sign):
-    """Where along its axis a cut of `v` stands, on something that reaches from `low` to `high`: well clear of it at
-    0 and at 1, so that a limb that for a moment reaches further (see riding) is whole at 0 and gone at 1."""
-    v = numpy.where(numpy.asarray(v) <= 0, -0.5, numpy.where(numpy.asarray(v) >= 1, 1.5, v))
-    return low + v * (high - low) if sign < 0 else high - v * (high - low)
+def cut_at(v, low, high, axis, sign):
+    """Where along its axis a cut of `v` stands, on something that reaches from `low` to `high`: at 0 and at 1 clear
+    of it by its largest side, so that a limb that for a moment reaches further (see riding) is whole at 0 and gone
+    at 1."""
+    v, clear = numpy.asarray(v), max(high - low)
+    along = v * (high[axis] - low[axis]) + numpy.where(v <= 0, -clear, numpy.where(v >= 1, clear, 0.0))
+    return low[axis] + along if sign < 0 else high[axis] - along
 
 
 def in_asset(asset, meshes):
