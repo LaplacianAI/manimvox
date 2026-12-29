@@ -12,6 +12,7 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 ### Fixed
 
 - **A looping animation could leave the frame in a realistic 3D shot (experimental, feature `shots`).** The camera looked at 24 times over the shot, and a loop in step with them showed the same pose at each. It now sees a whole cycle of every clip, and each model at the marks it moves between, so a shot with motion may be framed slightly differently, and renders again. A preview is also framed by the shot alone, not by the frame it draws.
+- **The README animation opened on an empty dark frame**, which is all you saw with animations turned off. It now opens on the logo.
 
 ## [0.12.0] - 2026-12-28
 
