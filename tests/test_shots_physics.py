@@ -563,6 +563,65 @@ def test_blender_a_cut_stays_on_what_stands_and_goes_with_each_part_that_falls(t
         assert a[0] == pytest.approx(b[0], abs=1e-3) and a[1] == pytest.approx(b[1], abs=1e-3)
 
 
+def _bench(path):
+    """A bench 2 across and 1 high in one mesh: its top and both its legs are one outline, swept along Z."""
+    rim = [(-1, 0), (-0.9, 0), (-0.9, 0.9), (0.9, 0.9), (0.9, 0), (1, 0), (1, 1), (-1, 1)]
+    ends = [(0, 1, 2), (0, 2, 7), (7, 2, 3), (7, 3, 6), (6, 3, 4), (6, 4, 5)]
+    tris = [k for a in range(8) for b in [(a + 1) % 8] for k in (a, b, a + 8, b, b + 8, a + 8)]
+    tris += [k for t in ends for k in t] + [k + 8 for t in ends for k in reversed(t)]
+    _solids(path, {"bench": ((0, 0, 0), [(x, y, z) for z in (-1, 1) for x, y in rim])}, {"bench": tris})
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize("bench", [False, True])
+def test_blender_a_box_that_lands_flat_on_a_model_stays_there(tmp_path, drawn, bench):
+    root, _ = _shot(tmp_path, [])
+    if bench:
+        _bench(root / "a" / "table.gltf")
+    else:
+        _solids(root / "a" / "table.gltf", {"bench": ((0, 0.5, 0), (2, 1, 2))})
+    assets = {"crate": {"file": "a/crate.gltf", "at": [0.3, 4, 0.4], "turn": 30},
+              "table": {"file": "a/table.gltf", "at": [0, 0, 0]}}
+    got, _ = drawn(_shot(tmp_path, [{**FALL, "bounce": 0}], assets=assets), [0.0, 3.9])
+    first, last = (f["crate/c"]["middle"] for f in got["frames"])
+    assert math.dist(first[:2], last[:2]) < 0.05 and first[2] - last[2] == pytest.approx(3, abs=0.02)
+
+
+@pytest.mark.blender
+def test_blender_a_model_that_grows_from_nothing_is_no_fault(tmp_path, drawn):
+    root, _ = _shot(tmp_path, [])
+    model = _animated_cube(root / "a" / "table.gltf")
+    doc = json.loads(model.read_text())  # its clip grows it instead of lifting it
+    doc["animations"][0]["channels"][0]["target"]["path"] = "scale"
+    data = base64.b64decode(doc["buffers"][0]["uri"].split(",")[1])[:-24] + struct.pack("<6f", 0, 0, 0, 1, 1, 1)
+    doc["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64.b64encode(data).decode()
+    model.write_text(json.dumps(doc))
+    assets = {"crate": {"file": "a/crate.gltf", "at": [0, 0, 0]}, "pop": {"file": "a/table.gltf", "at": [3, 0, 0]}}
+    pop = {"asset": "pop", "play": "Rise", "from": "open", "to": "close"}
+    got, _ = drawn(_shot(tmp_path, [FALL, pop], assets=assets), [0.5, 3.9])
+    small, large = (f["pop/cube0"] for f in got["frames"])
+    assert small["high"][0] - small["low"][0] < 0.01 and large["high"][0] - large["low"][0] == pytest.approx(1, abs=0.01)
+
+
+@pytest.mark.blender
+def test_blender_particles_off_a_part_of_many_meshes_are_the_same_each_time_blender_starts(tmp_path):
+    from PIL import Image, ImageChops
+
+    from .test_shots import _blender
+
+    _blender()
+    root, _ = _shot(tmp_path, [])
+    _solids(root / "a" / "table.gltf", {f"b{k}": ((k * 0.4, 0.2, 0), (0.3, 0.3 + 0.05 * k, 0.3)) for k in range(8)})
+    _, shot = _shot(tmp_path, [], assets={"table": {"file": "a/table.gltf"}},
+                    effects=[{"asset": "table", "parts": ["all"], "emit": "sparks", "from": "start", "to": "end"}])
+    pictures = []
+    for k in range(3):
+        job = _job(root, shot, [1.0])
+        get_engine("blender").run(job, root, tmp_path / str(k), [1])
+        pictures.append(Image.open(tmp_path / str(k) / "00001.png").convert("RGB"))
+    assert all(ImageChops.difference(pictures[0], p).getbbox() is None for p in pictures[1:])
+
+
 @pytest.mark.blender
 def test_blender_a_model_that_grows_lifts_what_lies_on_it(tmp_path, drawn):
     assets = {"crate": {"file": "a/crate.gltf", "at": [0, 0.65, 0]}, "table": {"file": "a/table.gltf", "at": [0, 0, 0]}}

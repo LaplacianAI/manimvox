@@ -65,6 +65,7 @@ from pathlib import Path
 import bpy
 import numpy
 from mathutils import Matrix, Quaternion, Vector
+from mathutils.bvhtree import BVHTree
 
 t_start = time.perf_counter()
 
@@ -116,7 +117,7 @@ def import_models(models, root, still=None, places=None, size=2.0):
         meshes = [o for o in objs if o.type == "MESH"]
         if not meshes:
             raise SystemExit(f"{rel}: no mesh in the model")
-        NODES[aid] = under(set(bpy.data.objects) - before)
+        NODES[aid] = under([o for o in bpy.data.objects if o not in before])  # in an order that is always the same
         asset = bpy.data.objects.new(aid, None)
         bpy.context.scene.collection.objects.link(asset)
         asset.parent = holder
@@ -1164,7 +1165,8 @@ HZ = 1000  # the solver's own steps a second: always as long, however long a fra
 
 
 GRAVITY = 9.81
-WATCH = 1 / 30  # the longest frame, in the solver's own seconds, while something that bounces moves
+LONGEST = 0.2  # seconds of the solver's own a frame takes at most: in a much longer one a stack creeps
+WATCH = 1 / 30  # and while something that bounces moves
 SETTLE = 0.004  # and the frames in which a hit comes to its end
 KICK, KICKS = 0.001, 8  # and the one in which bodies are made to bounce, and how many are at once
 HIT = 0.3  # a sudden change of speed smaller than this is no hit, and a bounce smaller than this none
@@ -1297,8 +1299,8 @@ class Body:
         return here @ there.inverted()
 
     def add(self, solver, most, pace):
-        mesh, skin = self.shape
-        self.object = solid(solver.world, mesh, "CONVEX_HULL", "ACTIVE", skin)
+        mesh, self.axes, kind, skin = self.shape
+        self.object = solid(solver.world, mesh, kind, "ACTIVE", skin)
         r = self.object.rigid_body
         # what lies still sleeps until it is hit or its support moves, so a tall stack does not creep
         r.use_deactivation, r.deactivate_linear_velocity, r.deactivate_angular_velocity = True, 0.1, 0.1
@@ -1329,13 +1331,13 @@ class Body:
             free = True
         key(self.held, not free)
         if not free:
-            stand_at(self.object, *where)
+            stand_at(self.object, where[0], where[1] @ self.axes)
         self.free = free
 
     def read(self, graph, t):
         """Where it is now, and how fast it goes; and what hit it, if anything did."""
         loc, turn, _ = self.object.evaluated_get(graph).matrix_world.decompose()
-        loc = numpy.array(loc)
+        loc, turn = numpy.array(loc), turn @ self.axes.inverted()
         seconds, falls = t - self.now if self.now is not None else 0.0, numpy.array((0, 0, -GRAVITY))
         if self.free and seconds < 1e-4:  # two stops that all but meet: too short to tell a speed from rounding
             self.speed = self.speed + falls * seconds
@@ -1405,12 +1407,13 @@ def gone_on(loc, turn, speed, spin, seconds):
 
 
 def hull(at, axes):
-    """A convex mesh around the points, SKIN smaller, about its centre of mass; that centre, and its volume."""
+    """What the solver has for the points: a box when they are one, else a convex mesh around them, SKIN smaller, about
+    its centre of mass. Returns its mesh, how its axes are turned, its kind and its skin; that centre; its volume."""
     import bmesh  # Blender's own
 
     _, spread, ways = numpy.linalg.svd(at - at.mean(axis=0), full_matrices=False)
     if len(at) > 2 and spread[2] < spread[0] * 1e-3:  # a sheet, however it stands: along it and straight off it
-        axes = ways.T
+        axes = ways.T * [1, 1, numpy.linalg.det(ways)]
     own = at @ axes
     low, high = own.min(axis=0), own.max(axis=0)
     size = float((high - low).max())
@@ -1423,6 +1426,10 @@ def hull(at, axes):
         low, high = low - off, high + off
     half = (high - low) / 2
     skin = min(SKIN, float(half.min()) / 4)
+    middle = (low + high) / 2
+    if numpy.all(numpy.abs(numpy.abs(own - middle) - half) < size * 1e-3) and len({tuple(p) for p in own > middle}) == 8:
+        # box against box is what Bullet does best: flat on flat, where a hull lands on one corner and hops
+        return (box_mesh(half), Matrix(axes.tolist()).to_quaternion(), "BOX", skin), axes @ middle, float(half.prod()) * 8
     own = (own - (low + high) / 2) * (1 - skin / half) + (low + high) / 2
     bm = bmesh.new()
     for v in own @ axes.T:
@@ -1442,7 +1449,14 @@ def hull(at, axes):
     mesh = bpy.data.meshes.new("body")
     bm.to_mesh(mesh)
     bm.free()
-    return (mesh, skin), numpy.array(middle), volume
+    return (mesh, Quaternion(), "CONVEX_HULL", skin), numpy.array(middle), volume
+
+
+def box_mesh(half):
+    mesh = bpy.data.meshes.new("box")
+    mesh.from_pydata([[x * half[0], y * half[1], z * half[2]] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], [],
+                     [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)])
+    return mesh
 
 
 class Wall:
@@ -1451,22 +1465,32 @@ class Wall:
 
     def __init__(self, meshes, rides=None, bends=False):
         self.meshes, self.rides, self.bends = meshes, rides, bends
-        at, tris = points(meshes), triangles(meshes)[0]
-        self.keep, self.tris = thinned(at, tris)
-        self.start = at[self.keep]
+        self.at, self.faces = points(meshes), triangles(meshes)[0]
 
     def add(self, world):
-        mesh = mesh_of(len(self.keep), self.tris)
         self.origin = self.rides.matrix_world.copy() if self.rides else Matrix.Identity(4)
         loc, turn, _ = self.origin.decompose()
         self.fixed = Matrix.LocRotScale(loc, turn, None)  # its size stays in its vertices
         m = numpy.array(self.fixed.inverted())
-        mesh.vertices.foreach_set("co", (self.start @ m[:3, :3].T + m[:3, 3]).astype(numpy.float32).ravel())
-        mesh.update()
-        self.object = solid(world, mesh, "MESH", "PASSIVE", 0.0)
-        self.object.rigid_body.kinematic = bool(self.rides or self.bends)
-        self.object.rigid_body.use_deform = self.bends
-        stand_at(self.object, loc, turn)
+        at, tris = self.at @ m[:3, :3].T + m[:3, 3], self.faces
+        found, tris = ([], tris) if self.bends else slabs(at, tris)
+        self.solids = [(solid(world, shape, kind, "PASSIVE", 0.0), middle, axes) for shape, axes, kind, middle in found]
+        if len(tris):
+            self.keep, tris = thinned(at, tris)
+            mesh = mesh_of(len(self.keep), tris)
+            mesh.vertices.foreach_set("co", at[self.keep].astype(numpy.float32).ravel())
+            mesh.update()
+            self.object = solid(world, mesh, "MESH", "PASSIVE", 0.0)
+            self.object.rigid_body.use_deform = self.bends
+            self.solids.append((self.object, Vector(), Quaternion()))
+        for o, _, _ in self.solids:
+            o.rigid_body.kinematic = bool(self.rides or self.bends)
+        self.at = self.faces = None  # not kept, for the memory
+        self.stand(loc, turn)
+
+    def stand(self, loc, turn):
+        for o, middle, axes in self.solids:
+            stand_at(o, loc + turn @ middle, turn @ axes)
 
     def bend(self, at):
         shape = self.object.data
@@ -1517,10 +1541,107 @@ class Bends:
         return out
 
 
+SLABS = 64  # a wall has slabs on this many of its flat faces, the largest
+
+
+def slabs(at, tris):
+    """A slab under each large flat face of a mesh, for what lands flat on it: Bullet meets a mesh a triangle and a corner
+    at a time, and a box then hops and slides off. Only for a face that has no hole or bay, as it is filled. Returns each
+    one's mesh, how it is turned, its kind and its middle; and the triangles of the rest."""
+    _, same = numpy.unique(numpy.round(at / (numpy.ptp(at, axis=0).max() * 1e-5)), axis=0, return_inverse=True)
+    same = same.reshape(-1)  # where a file splits a vertex, for its normals say, it is one all the same
+    off = numpy.cross(at[tris[:, 1]] - at[tris[:, 0]], at[tris[:, 2]] - at[tris[:, 0]])
+    area = numpy.linalg.norm(off, axis=1)
+    good = area > area.sum() * 1e-9
+    tris, off, area = tris[good], off[good] / area[good][:, None], area[good] / 2
+    if not len(tris):
+        return [], tris
+    shape, rest = BVHTree.FromPolygons(at.tolist(), tris.tolist()), numpy.ones(len(tris), dtype=bool)
+    # the triangles either side of an edge are of one face when they are of one plane
+    edges = numpy.sort(same[tris[:, [0, 1, 1, 2, 2, 0]]].reshape(-1, 2), axis=1)
+    whose = numpy.repeat(numpy.arange(len(tris)), 3)
+    order = numpy.lexsort(edges.T)
+    edges, whose = edges[order], whose[order]
+    pairs = numpy.column_stack([whose[:-1], whose[1:]])[(edges[:-1] == edges[1:]).all(axis=1)]
+    pairs = pairs[(off[pairs[:, 0]] * off[pairs[:, 1]]).sum(axis=1) > 0.99999]
+    face = numpy.arange(len(tris))
+    while len(pairs):  # each takes the least number of those it is one with
+        least = numpy.minimum(face[pairs[:, 0]], face[pairs[:, 1]])
+        now = face.copy()
+        for k in (0, 1):
+            numpy.minimum.at(now, face[pairs[:, k]], least)
+        now = now[now]
+        if (now == face).all():
+            break
+        face = now
+    out, size = [], numpy.bincount(face, weights=area)
+    for k in numpy.argsort(-size, kind="stable")[:SLABS]:
+        if size[k] < max(size.sum() * 0.005, (8 * SKIN) ** 2):
+            break
+        mine = face == k
+        z = off[mine][0]
+        x = numpy.cross(z, (1.0, 0, 0) if abs(z[0]) < 0.9 else (0, 1.0, 0))
+        x /= numpy.linalg.norm(x)
+        axes = numpy.column_stack([x, numpy.cross(z, x), z])
+        own = at[numpy.unique(tris[mine])] @ axes
+        if numpy.ptp(own[:, 2]) > SKIN:  # it bends a little at each edge
+            continue
+        rim = around(own[:, :2])
+        if len(rim) < 3 or 0.98 * area_of(rim) > size[k]:
+            continue
+        # turned along the side that makes the smallest rectangle around it
+        turns = []
+        for a, b in zip(rim, numpy.roll(rim, -1, axis=0)):
+            c, d = (b - a) / max(numpy.linalg.norm(b - a), 1e-12)
+            way = numpy.array([[c, -d], [d, c]])
+            turns.append((numpy.ptp(rim @ way, axis=0).prod(), way))
+        whole, way = min(turns, key=lambda t: t[0])
+        rim, axes = rim @ way, numpy.column_stack([axes[:, :2] @ way, z])
+        low, high = rim.min(axis=0), rim.max(axis=0)
+        # as deep as the model is there, up to 16 SKINs, so that nothing goes through it nor is held off behind it; an
+        # open sheet has nothing behind it
+        start = float(own[:, 2].min()) - SKIN / 10
+        behind = [shape.ray_cast(Vector(axes @ [*(rim.mean(axis=0) * (1 - k) + p * k), start]), Vector(-z))[3]
+                  for p in rim for k in (0.0, 0.5, 0.95)]
+        deep = min(SKIN if d is None else max(d, SKIN / 10) for d in [*behind, 16 * SKIN])
+        half = numpy.array([*(high - low) / 2, deep / 2])
+        middle = numpy.array([*(low + high) / 2, float(own[:, 2].max()) - deep / 2])
+        if area_of(rim) > 0.98 * whole:
+            mesh, kind = box_mesh(half), "BOX"
+        else:
+            mesh, kind = bpy.data.meshes.new("slab"), "CONVEX_HULL"
+            mesh.from_pydata([[*(p - middle[:2]), z] for z in (-deep / 2, deep / 2) for p in rim], [], [])
+        rest &= ~mine
+        out.append((mesh, Matrix(axes.tolist()).to_quaternion(), kind, Vector(axes @ middle)))
+    return out, tris[rest]
+
+
+def around(at):
+    """The corners of the convex outline of points in a plane, in order."""
+    at = numpy.unique(at, axis=0)
+    out = []
+    for line in (at, at[::-1]):
+        half = []
+        for p in line:
+            while len(half) > 1 and (half[-1][0] - half[-2][0]) * (p[1] - half[-2][1]) \
+                    <= (half[-1][1] - half[-2][1]) * (p[0] - half[-2][0]):
+                half.pop()
+            half.append(p)
+        out += half[:-1]
+    return numpy.array(out)
+
+
+def area_of(rim):
+    x, y = rim.T
+    return abs(float((x * numpy.roll(y, -1) - y * numpy.roll(x, -1)).sum())) / 2
+
+
 def thinned(at, tris):
     """The vertices to keep of a mesh so that it has at most FINEST, one in each cell of a grid, and its triangles
     between them."""
     cell = float(numpy.linalg.norm(at.max(axis=0) - at.min(axis=0))) / 1000
+    if len(at) > FINEST and not cell:
+        raise SystemExit("physics: a model that grows from nothing is too detailed to be hit; start it at a small size")
     keep, to = numpy.arange(len(at)), numpy.arange(len(at))
     while len(keep) > FINEST:
         cells = numpy.floor((at - at.min(axis=0)) / cell).astype(numpy.int64)
@@ -1587,8 +1708,8 @@ def tumble(job):
                 track.append(x.follow())
     scene.frame_set(1)
     for w in walls:
-        if w.rides and any(abs(m.to_scale()[i] / tracks[w][0].to_scale()[i] - 1) > 1e-3
-                           for m in tracks[w] for i in range(3)):
+        if w.rides and any(abs(a - b) > 1e-3 * abs(b) for m in tracks[w]
+                           for a, b in zip(m.to_scale(), tracks[w][0].to_scale())):
             w.rides, w.bends = None, True  # it grows: the solver keeps a shape's size, so its vertices move instead
             del tracks[w]
 
@@ -1619,7 +1740,7 @@ def tumble(job):
         """One frame of the solver, to the time `t`."""
         for w in walls:
             if w.rides:
-                stand_at(w.object, *along(tracks[w], t))
+                w.stand(*along(tracks[w], t))
         bends.stand(t)
         for b in bodies:
             b.stand(t, lambda t, b=b: along(tracks[b], t) if b in tracks else (Vector(), Quaternion()))
@@ -1637,14 +1758,14 @@ def tumble(job):
     done = 0
     while agenda:
         t, over = min(agenda), []
-        soon = t
         left = None if solver.now is None else t - solver.now
+        soon = t if left is None else min(t, solver.now + LONGEST)
         hit = [b for b in bodies if b.due()]
         if hit and left > 1e-4:
             over = [b for b in hit if b.settled()][:KICKS]
-            soon = min(t, solver.now + (KICK if over else SETTLE))
+            soon = min(soon, solver.now + (KICK if over else SETTLE))
         elif left and any(b.lively() for b in bodies):  # what may bounce is watched closely
-            soon = min(t, solver.now + WATCH)
+            soon = min(soon, solver.now + WATCH)
         if left:
             soon = min(soon, solver.now + bends.longest(solver.now, bodies))
         if over:
