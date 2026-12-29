@@ -1302,7 +1302,7 @@ class Body:
         self.gone, self.stop = self.spec["from"] * pace, self.spec["until"] * pace
         self.at, self.turn, self.now = numpy.array(self.middle), Quaternion(), None
         self.hit, self.hits, self.kick = numpy.zeros(3), 0, numpy.zeros(3)
-        self.free, self.struck, self.then, self.within = False, False, None, set()
+        self.free, self.struck, self.within = False, False, set()
         self.shoved, self.sent = False, self.speed
         mesh, axes, _, _ = self.shape
         turn = numpy.array(axes.to_matrix())
@@ -1322,13 +1322,14 @@ class Body:
         r.kinematic = True
         self.held = keyed(self.object, "rigid_body.kinematic")
 
-    def carry_on(self, at):
-        """Fall on as it does, in another solver, from the time `at`, a moment from now: until then it goes straight on."""
-        if self.free:
-            seconds = at - self.now
-            if float(numpy.linalg.norm(self.speed)) > HIT:  # and not at rest on something
-                self.speed = self.speed + numpy.array((0, 0, -GRAVITY * seconds))
-            self.gone, self.then = at, gone_on(self.at, self.turn, self.speed, self.spin, seconds)
+    def hand_over(self, at, lead):
+        """Be let go at the time `at` as it is now, one that falls already too, in a solver that starts then: for three
+        frames, each `lead` long, it comes along the way it goes, so nothing is in its way that was not before."""
+        if at > self.stop:  # it stays where it stopped
+            self.stop = -math.inf
+        if not (self.within or self.shoved):  # else as fast as it went before it was moved out of another body
+            self.sent = self.speed
+        self.gone, self.lead, self.then = at, lead, (self.at, self.turn)
 
     def short(self):
         """How long each of the three frames that give it its speed is: Bullet loses a very small turn in rounding."""
@@ -1339,8 +1340,8 @@ class Body:
         left, free = self.gone - t, False
         if t > self.stop + 1e-9:
             where = Vector(self.at), self.turn
-        elif left > -1e-9 and (self.then or left < self.short() * 3.5):
-            where = gone_on(*(self.then or (self.middle, Quaternion())), self.speed, self.spin, -left)
+        elif -1e-9 < left < self.lead * 3.5:
+            where = gone_on(*self.then, self.speed, self.spin, -left)
         elif left > 0:
             where = Vector(self.middle), Quaternion()
         else:
@@ -1505,13 +1506,14 @@ class Wall:
         self.at, (self.faces, sides, _) = points(meshes), triangles(meshes)
         self.faces[sides < 0] = self.faces[sides < 0][:, ::-1]  # a mirrored part's run the other way round
 
-    def shape(self):
-        """Work out what the solver has for it: a slab for each large flat face, and a mesh of the rest."""
+    def shape(self, starts):
+        """Work out what the solver has for it: a slab for each large flat face, and a mesh of the rest. `starts` is where
+        what falls is let go, as this wall has it."""
         self.origin = self.rides.matrix_world.copy() if self.rides else Matrix.Identity(4)
         loc, turn, _ = self.origin.decompose()
         m = numpy.array(Matrix.LocRotScale(loc, turn, None).inverted())  # its size stays in its vertices
         at, tris = self.at @ m[:3, :3].T + m[:3, 3], self.faces
-        found, tris = ([], tris) if self.bends else slabs(at, tris)
+        found, tris = ([], tris) if self.bends else slabs(at, tris, starts)
         self.shapes = [(mesh, kind, middle, axes) for mesh, axes, kind, middle in found]
         if len(tris):
             self.keep, tris = thinned(at, tris)
@@ -1583,12 +1585,40 @@ class Bends:
 
 
 SLABS = 64  # a wall has slabs on this many of its flat faces, the largest
+DEEP = 16 * SKIN  # and each is no deeper than this
 
 
-def slabs(at, tris):
+def joined(n, pairs):
+    """For each of `n` things the least number of those it is one with, by the pairs that are."""
+    group = numpy.arange(n)
+    while len(pairs):
+        least = numpy.minimum(group[pairs[:, 0]], group[pairs[:, 1]])
+        now = group.copy()
+        for k in (0, 1):
+            numpy.minimum.at(now, group[pairs[:, k]], least)
+        now = now[now]
+        if (now == group).all():
+            break
+        group = now
+    return group
+
+
+def inside(shape, at):
+    """Whether a point is inside a closed shape: a line from it goes through the surface an odd number of times."""
+    way, hits = Vector((0.123, 0.271, 0.955)).normalized(), 0  # along no side a model is likely to have
+    while hits < 1000:
+        at = shape.ray_cast(at, way)[0]
+        if at is None:
+            break
+        at, hits = at + way * SKIN / 100, hits + 1
+    return hits % 2 == 1
+
+
+def slabs(at, tris, starts):
     """A slab under each large flat face of a mesh, for what lands flat on it: Bullet meets a mesh a triangle and a corner
-    at a time, and a box then hops and slides off. Only for a face that has no hole or bay, as it is filled. Returns each
-    one's mesh, how it is turned, its kind and its middle; and the triangles of the rest."""
+    at a time, and a box then hops and slides off. Only for a face that has no hole or bay, as it is filled. `starts` is
+    where what falls is let go. Returns each one's mesh, how it is turned, its kind and its middle; and the triangles of
+    the rest."""
     _, same = numpy.unique(numpy.round(at / (numpy.ptp(at, axis=0).max() * 1e-5)), axis=0, return_inverse=True)
     same = same.reshape(-1)  # where a file splits a vertex, for its normals say, it is one all the same
     off = numpy.cross(at[tris[:, 1]] - at[tris[:, 0]], at[tris[:, 2]] - at[tris[:, 0]])
@@ -1604,17 +1634,14 @@ def slabs(at, tris):
     order = numpy.lexsort(edges.T)
     edges, whose = edges[order], whose[order]
     pairs = numpy.column_stack([whose[:-1], whose[1:]])[(edges[:-1] == edges[1:]).all(axis=1)]
+    # a shell with no open edge is solid, unless something that falls starts inside it: then it is a room
+    shell = joined(len(tris), pairs)
+    _, first, times = numpy.unique(edges, axis=0, return_index=True, return_counts=True)
+    closed = numpy.ones(len(tris), dtype=bool)
+    closed[shell[whose[first[times % 2 == 1]]]] = False
+    closed = closed[shell] & (not any(inside(shape, p) for p in starts))
     pairs = pairs[(off[pairs[:, 0]] * off[pairs[:, 1]]).sum(axis=1) > 0.99999]
-    face = numpy.arange(len(tris))
-    while len(pairs):  # each takes the least number of those it is one with
-        least = numpy.minimum(face[pairs[:, 0]], face[pairs[:, 1]])
-        now = face.copy()
-        for k in (0, 1):
-            numpy.minimum.at(now, face[pairs[:, k]], least)
-        now = now[now]
-        if (now == face).all():
-            break
-        face = now
+    face = joined(len(tris), pairs)
     out, size = [], numpy.bincount(face, weights=area)
     for k in numpy.argsort(-size, kind="stable")[:SLABS]:
         if size[k] < max(size.sum() * 0.005, (8 * SKIN) ** 2):
@@ -1639,12 +1666,14 @@ def slabs(at, tris):
         whole, way = min(turns, key=lambda t: t[0])
         rim, axes = rim @ way, numpy.column_stack([axes[:, :2] @ way, z])
         low, high = rim.min(axis=0), rim.max(axis=0)
-        # as deep as the model is there, when that is thin: a plate. What has nothing close behind may be solid, or a sheet,
-        # or a room seen from inside, which a slab sticks into: so that is only SKIN deep
+        # as deep as the model is there, up to DEEP, or something thin and fast is through it between two steps. One that is
+        # not closed may be a sheet, or a room seen from inside, which a slab sticks into: where nothing is close behind it
+        # is only SKIN deep
         start = float(own[:, 2].min()) - SKIN / 10
         behind = [shape.ray_cast(Vector(axes @ [*(rim.mean(axis=0) * (1 - k) + p * k), start]), Vector(-z))[3]
                   for p in rim for k in (0.0, 0.5, 0.95)]
-        deep = max(min(SKIN if d is None or d > 4 * SKIN else d for d in behind), SKIN / 10)
+        far, else_ = (DEEP, DEEP) if closed[mine].all() else (4 * SKIN, SKIN)
+        deep = max(min(SKIN if d is None else d if d <= far else else_ for d in behind), SKIN / 10)
         half = numpy.array([*(high - low) / 2, deep / 2])
         middle = numpy.array([*(low + high) / 2, float(own[:, 2].max()) - deep / 2])
         if area_of(rim) > 0.98 * whole:
@@ -1761,7 +1790,11 @@ def tumble(job):
     for b in bodies:
         b.ready(pace)
     for w in walls:
-        w.shape()
+        starts = []
+        for b in bodies:
+            loc, turn, _ = (tracks[w][frame[b.spec["from"]] - 1] if w.rides else Matrix.Identity(4)).decompose()
+            starts.append(turn.inverted() @ (Vector(b.middle) - loc))
+        w.shape(starts)
     most = max(b.volume for b in bodies)
 
     def along(track, t):
@@ -1829,24 +1862,21 @@ def tumble(job):
     for at in sorted({b.gone for b in bodies}):
         late = [b for b in bodies if b.spec["from"] * pace == at]
         if solver:
-            run(solver, on, bends, falls, at - 0.02)
-            for early in (0.02, 3.5 * max(b.short() for b in [*falls, *late])):  # the last frame is short: see Body.read
-                agenda.setdefault(at - early, None)
-                run(solver, on, bends, falls, at - early)
-            for b in falls:
-                b.carry_on(at)
+            agenda.setdefault(at - 0.005, None)  # the last frame is short: its speed is read at the end of it
+            run(solver, on, bends, falls, at)
             solver.end()
         falls = [*falls, *late]
+        lead = max(b.short() for b in falls)
         for b in falls:
-            for k in (1, 2, 3):
-                agenda.setdefault(at - k * b.short(), None)
+            b.hand_over(at, lead)
+        agenda.update({t: agenda.get(t) for t in (*(at - k * lead for k in (3, 2, 1)), at, at + lead)})
         solver, on = Solver(floor), [w for w in walls if w.until * pace > at]
         for w in on:
             w.add(solver.world)
         for b in falls:
             b.add(solver, most)
         for b in falls:
-            b.within = b.meets(falls, 3 * SKIN)
+            b.within = b.meets(falls, 3 * SKIN) | b.meets(b.within, 0.0)
         bends = Bends(on, [t * pace for t in times])
     run(solver, on, bends, falls, math.inf)
     if not numpy.isfinite(steps).all():

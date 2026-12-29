@@ -678,6 +678,57 @@ def test_blender_what_falls_goes_on_as_it_did_when_something_else_is_let_go(tmp_
 
 
 @pytest.mark.blender
+@pytest.mark.parametrize("hit", [0.638, 0.64, 0.642])
+def test_blender_what_lands_as_something_else_is_let_go_bounces_as_it_should(tmp_path, drawn, hit):
+    motion = [FALL, {**FALL, "asset": "table", "from": "open"}]
+    got, _ = drawn(_shot(tmp_path, motion), [0.7 + k / 20 for k in range(30)], at={"open": hit})
+    assert max(f["crate/c"]["low"][2] for f in got["frames"]) - got["floor"] / got["metre"] < 0.15
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize("marks", [(0.2, 0.205), (0.6, 0.606)])
+def test_blender_what_falls_goes_on_through_two_marks_close_together(tmp_path, drawn, marks):
+    assets = {k: {"file": "a/crate.gltf", "at": at} for k, at in
+              (("crate", [0, 5, 0]), ("one", [-4, 0, 0]), ("two", [-6, 0, 0]))}
+    motion = [{**FALL, "push": [3, 0, 0]}, {**FALL, "asset": "one", "from": "open"},
+              {**FALL, "asset": "two", "from": "close"}]
+    got, _ = drawn(_shot(tmp_path, motion, assets=assets), [0.0, 0.9], at=dict(zip(("open", "close"), marks)))
+    a, b = (f["crate/c"]["middle"] for f in got["frames"])
+    assert b[0] - a[0] == pytest.approx(2.7, abs=0.05) and a[2] - b[2] == pytest.approx(9.81 / 2 * 0.81, abs=0.05)
+
+
+@pytest.mark.blender
+def test_blender_what_came_to_rest_is_not_thrown_again_when_what_is_around_it_is_let_go(tmp_path, drawn):
+    root, _ = _shot(tmp_path, [])
+    _solids(root / "a" / "legs.gltf", {"top": ((0, 0.85, 0), (1.4, 0.1, 1)), **{
+        f"{x}{z}": ((x * 0.65, 0.4, z * 0.45), (0.1, 0.8, 0.1)) for x in (-1, 1) for z in (-1, 1)}})
+    assets = {"crate": {"file": "a/crate.gltf", "size": 0.3, "at": [-1.8, 0, 0]},
+              "table": {"file": "a/legs.gltf", "at": [0, 0, 0]}}
+    motion = [{**FALL, "push": [3.6, 0, 0]}, {**FALL, "asset": "table", "from": "close"}]
+    got, _ = drawn(_shot(tmp_path, motion, assets=assets), [1.9, 2.2, 2.6, 3.0, 3.9])
+    lay, *after = (f["crate/c"]["middle"] for f in got["frames"])
+    top = got["frames"][0]["table/top"]
+    assert top["low"][0] + 0.2 < lay[0] < top["high"][0] - 0.2  # under the table
+    assert all(math.dist(p, lay) < 0.5 for p in after)
+
+
+@pytest.mark.blender
+def test_blender_a_thin_model_stays_on_a_thick_top_and_a_ball_on_the_floor_of_a_glass_box(tmp_path, drawn):
+    root, _ = _shot(tmp_path, [])
+    _solids(root / "a" / "phone.gltf", {"c": ((0, 0, 0), (0.15, 0.008, 0.07))})
+    _solids(root / "a" / "block.gltf", {"t": ((0, 0, 0), (2, 0.05, 2))})
+    _solids(root / "a" / "glass.gltf", {"g": ((0, 0, 0), (2, 2, 2))})  # one closed shell, solid but for what is in it
+    got, _ = drawn(_shot(tmp_path, [FALL], assets={"crate": {"file": "a/phone.gltf", "at": [0, 3, 0]},
+                                                   "table": {"file": "a/block.gltf", "at": [0, 1, 0]}}), [3.9])
+    (end,) = got["frames"]
+    assert end["crate/c"]["low"][2] == pytest.approx(end["table/t"]["high"][2], abs=0.01)
+    got, _ = drawn(_shot(tmp_path, [FALL], assets={"crate": {"file": "a/crate.gltf", "size": 0.3, "at": [0, 1, 0]},
+                                                   "table": {"file": "a/glass.gltf", "at": [0, 0, 0]}}), [3.9])
+    (end,) = got["frames"]
+    assert end["crate/c"]["low"][2] == pytest.approx(end["table/g"]["low"][2], abs=0.01)
+
+
+@pytest.mark.blender
 def test_blender_models_that_overlap_a_little_part_and_are_not_shot_apart(tmp_path, drawn):
     small = {"file": "a/crate.gltf", "size": 0.2}
     assets = {"crate": {**small, "at": [0, 0.5, 0]}, "other": {**small, "at": [0.15, 0.5, 0]}}
