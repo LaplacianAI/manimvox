@@ -2,8 +2,8 @@
 
     uv run python scripts/brand/build.py
 
-Writes docs/assets/demo.gif (the logo animating in, then a montage of four block demos; the README and the
-docs home page show it) and docs/assets/social-preview.png (upload it under Settings, General, Social preview).
+Writes docs/assets/demo.gif (the logo, a montage of four block demos, then the logo drawing itself; the README
+and the docs home page show it) and docs/assets/social-preview.png (upload it under Settings, General, Social preview).
 """
 
 from __future__ import annotations
@@ -44,7 +44,8 @@ def main() -> None:
         work = Path(tmp)
         manim("Intro", work, "-q", "l", "-r", f"{SIZE[0]},{SIZE[1]}", "--fps", str(FPS))
         intro = frames(next((work / "media").rglob("Intro.mp4")))
-        seq, stills = list(intro), []
+        # Start on the finished logo: with animations off, the first frame is all there is to see.
+        seq, stills = [intro[-1]] * FPS, []
         for name in MONTAGE:
             mp4, _ = blocks.render_demo(blocks.get_block(name), work / "demos")
             fr = frames(mp4)
@@ -52,7 +53,7 @@ def main() -> None:
             picked = [fr[round(i * (len(fr) - 1) / (CLIP_FRAMES - 1))] for i in range(CLIP_FRAMES)]
             stills.append(picked[24])
             seq += picked + [fr[-1]] * HOLD_FRAMES
-        seq += [intro[-1]] * FPS  # back on the logo, so the loop restarts cleanly
+        seq += intro  # the logo draws itself, which leads back to the start
         pal = [f.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE) for f in seq]
         pal[0].save(ASSETS / "demo.gif", save_all=True, append_images=pal[1:], duration=1000 // FPS, loop=0,
                     optimize=True, disposal=1)

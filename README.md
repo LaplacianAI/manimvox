@@ -11,7 +11,7 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/LaplacianAI/manimvox/blob/main/pyproject.toml)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)
 
-![The manimvox logo draws itself, then four things manimvox animates: a ball rolling down a 3D loss surface, a request flow, a bar ranking and a code diff](https://raw.githubusercontent.com/LaplacianAI/manimvox/main/docs/assets/demo.gif)
+![The manimvox logo, then four things manimvox animates: a ball rolling down a 3D loss surface, a request flow, a bar ranking and a code diff](https://raw.githubusercontent.com/LaplacianAI/manimvox/main/docs/assets/demo.gif)
 
 *Made with manimvox: four of its [blocks](https://laplacianai.github.io/manimvox/blocks/). Finished videos made by AI agents are in the [gallery](https://laplacianai.github.io/manimvox/gallery/), and how agents and voices compare is in the [benchmarks](https://laplacianai.github.io/manimvox/benchmarks/). Documentation: [laplacianai.github.io/manimvox](https://laplacianai.github.io/manimvox/).*
 
