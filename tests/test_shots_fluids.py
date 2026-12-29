@@ -2,12 +2,13 @@
 import json
 import os
 import subprocess
+import time
 
 import pytest
 
 from manimvox.shots import fluids
 from manimvox.shots.blender_app import BlenderError
-from manimvox.shots.engines import QUALITIES, BlenderEngine, get_engine
+from manimvox.shots.engines import QUALITIES, BlenderEngine, EngineStatus, get_engine
 from manimvox.shots.presets import DESCRIBE_FLUIDS, FLUIDS
 from manimvox.shots.shot import load_shot, timing
 
@@ -59,8 +60,8 @@ def test_from_the_start_it_is_already_in_the_air_and_the_model_stands_still_unti
     assert job.input["effects"][0]["steps"] == [before + 1]
     along = [p[1] for p in sim["placed"]["box"]]
     assert set(along[:before + 1]) == {0.0} and along[before + 10] > 0
-    # the framing times come after the steps, as in a render's job, so the ground is where the render has it
-    assert sim["framing_from"] == sim["simulate"]["steps"] < len(along)
+    # after the steps comes how the shot opens, which the model is stood by as in a render
+    assert sim["framing_from"] == sim["simulate"]["steps"] == len(along) - 1 and along[-1] == 0
 
 
 def test_one_that_gives_nothing_off_is_not_simulated(tmp_path):
@@ -133,20 +134,78 @@ def test_a_simulation_runs_once_whole_or_not_at_all_and_a_farm_gets_only_the_ste
     assert len(solver.runs) == 2
 
 
-def test_only_the_newest_simulations_of_a_shot_are_kept(tmp_path, solver):
+def test_only_the_newest_simulations_of_a_shot_are_kept_and_all_of_the_last_day(tmp_path, solver):
     root, shot = _shot(tmp_path, [SMOKE])
-    folders = []
+    folders, now = [], time.time()
     for k in range(fluids.KEEP + 3):
-        job = _job(root, shot, [1.5], at={"open": 1.0, "close": 2.0 + k})
+        job = _job(root, shot, [1.5], at={"open": 1.0, "close": 2.0 + k / 10})
         get_engine("blender").prepare(job, root, [1])
         folders += job.sims
-        os.utime(root / folders[-1], (1000 + k, 1000 + k))
-    there = [f for f in folders if (root / f).is_dir()]
-    assert there == folders[-fluids.KEEP - 1:]
+    assert all((root / f).is_dir() for f in folders)  # a series that uses a shot in many ways finds them all again
+    for k, f in enumerate(folders):
+        os.utime(root / f, (now - 2 * fluids.RECENT + k,) * 2)
+    get_engine("blender").prepare(job, root, [1])
+    assert [f for f in folders if (root / f).is_dir()] == folders[-fluids.KEEP - 1:]
     half = root / "build" / "shots" / "demo" / ".fluid-0123-999999999"  # left by a manimvox that was stopped
     half.mkdir()
-    get_engine("blender").prepare(_job(root, shot, [1.5], at={"open": 0.5, "close": 2.0}), root, [1])
+    get_engine("blender").prepare(_job(root, shot, [1.5], at={"open": 1.0, "close": 9.0}), root, [1])
     assert os.name == "nt" or not half.exists()
+
+
+def test_a_simulation_that_lost_some_of_its_files_is_worked_out_again(tmp_path, solver):
+    root, shot = _shot(tmp_path, [SMOKE])
+    job = _job(root, shot, [1.5])
+    (folder,) = job.sims
+    for lost in (fluids.DONE, "00016.vdb"):
+        get_engine("blender").prepare(job, root, [1])
+        (root / folder / lost).unlink()
+        runs = len(solver.runs)
+        get_engine("blender").prepare(job, root, [1])
+        assert len(solver.runs) == runs + 1 and (root / folder / lost).is_file()
+
+
+def test_a_longer_shot_and_what_another_model_does_simulate_nothing_again(tmp_path):
+    root, _ = _shot(tmp_path, [])
+
+    def sims(effect, length, motion=(), at=None):
+        (root / "shots" / "demo.json").write_text(json.dumps({
+            "assets": {**MODEL, "other": MODEL["box"]}, "marks": ["open", "close"], "effects": [effect],
+            "motion": list(motion)}))
+        return _job(root, load_shot(root, "demo"), [1.5], at=at, length=length).sims
+    turn = {"asset": "box", "turn": 90, "from": "open", "to": "close"}
+    assert len({f for length in (8.0, 8.0333, 12.0) for f in sims(SMOKE, length, [turn])}) == 1
+    assert len({f for length in (8.0, 8.0333) for f in sims({**SMOKE, "to": "end"}, length, [turn])}) == 1
+    assert sims(SMOKE, 8.0, [turn]).keys() == sims(SMOKE, 8.0, [turn, {**turn, "asset": "other"}]).keys()
+    # and nothing for a frame that shows none of it
+    shot = load_shot(root, "demo")
+    assert not _job(root, shot, [0.2]).sims and _job(root, shot, [0.2, 1.2]).sims
+
+
+def test_a_jump_is_a_step_of_its_own(tmp_path):
+    root, shot = _shot(tmp_path, [SMOKE], motion=[
+        {"asset": "box", "move": [5, 0, 0], "from": "open", "to": "close"}])
+    ((_, sim),) = _job(root, shot, [1.5], at={"open": 1.0, "close": 2.0}).sims.items()
+    assert sim["simulate"]["jumps"] == []
+    shot = _again(root, [{**SMOKE, "from": "start"}], motion=[
+        {"asset": "box", "move": [5, 0, 0], "from": "open", "to": "close"}])
+    ((_, sim),) = _job(root, shot, [1.5], at={"open": 1.01, "close": 1.01}).sims.items()
+    (step,) = sim["simulate"]["jumps"]
+    along = [p[1] for p in sim["placed"]["box"]]
+    assert along[step - 2] == 0 and along[step - 1] == 5  # the steps are numbered from 1
+
+
+def test_a_preview_says_that_it_simulates(tmp_path, solver, monkeypatch, capsys):
+    from manimvox.cli import main
+
+    monkeypatch.setenv("MANIMVOX_EXPERIMENTAL", "shots")
+    monkeypatch.setattr(BlenderEngine, "fingerprint", lambda self: "blender")
+    monkeypatch.setattr(BlenderEngine, "status", lambda self: EngineStatus(True, "here"))
+    monkeypatch.setattr(BlenderEngine, "run",
+                        lambda self, job, root, out, frames, note: (out.mkdir(), (out / "00001.png").write_bytes(b"p")))
+    root, _ = _shot(tmp_path, [SMOKE])
+    monkeypatch.chdir(root)
+    assert main(["shots", "preview", "demo", "--at", "open"]) == 0
+    assert "shots: simulating" in capsys.readouterr().out
 
 
 def test_the_question_before_a_farm_render_counts_the_simulation(tmp_path, solver, monkeypatch):
@@ -210,22 +269,38 @@ def test_blender_fire_burns_from_its_mark_on_a_moving_model_and_a_preview_shows_
 WHERE = """
 import json, sys
 import bpy, numpy
-folder = sys.argv[-1]
+folder, step = sys.argv[-2:]
 made = json.load(open(folder + "/fluid.json"))
 volume = bpy.data.volumes.new("v")
-volume.filepath = folder + "/00001.vdb"
+volume.filepath = folder + "/" + step
 volume.grids.load()
 try:
     import openvdb
 except ImportError:
     import pyopenvdb as openvdb
 cells = numpy.zeros([round(s / made["cell"]) for s in made["size"]], dtype="f")
-openvdb.read(folder + "/00001.vdb", "density").copyToArray(cells)
+openvdb.read(folder + "/" + step, "density").copyToArray(cells)
 at = numpy.argwhere(cells > 0.05)
 low = numpy.array(made["low"]) + made["cell"] / 2
-print("WHERE " + json.dumps([(low + at.min(axis=0) * made["cell"]).tolist(),
-                             (low + at.max(axis=0) * made["cell"]).tolist(), made["cell"]]))
+print("WHERE " + json.dumps([(low + at.min(axis=0) * made["cell"]).tolist(), (low + at.max(axis=0) * made["cell"]).tolist(),
+                             made["cell"], (cells > 0.05).any(axis=(0, 1)).tolist()] if len(at) else None))
 """
+
+
+def _where(tmp_path, job, root, step, levels=False):
+    """Simulate `job`, then: the lowest and the highest cell with smoke at `step`, and a cell's size; or, with
+    `levels`, whether there is any at each height."""
+    engine = get_engine("blender")
+    engine.prepare(job, root, [1])
+    (folder,) = job.sims
+    (tmp_path / "where.py").write_text(WHERE)
+    ran = subprocess.run([str(engine._app()), "-b", "--factory-startup", "--python", str(tmp_path / "where.py"), "--",
+                          str(root / folder), fluids.step_file(step)], check=False, capture_output=True, text=True,
+                         timeout=120)
+    (line,) = [k for k in ran.stdout.splitlines() if k.startswith("WHERE ")] or [ran.stdout + ran.stderr]
+    got = json.loads(line.removeprefix("WHERE "))
+    assert got, "there is no smoke at all"
+    return got[3] if levels else got[:3]
 
 
 @pytest.mark.blender
@@ -234,17 +309,43 @@ def test_blender_smoke_comes_off_the_part_named_where_it_is(tmp_path):
 
     _blender()
     root, shot = _shot(tmp_path, [{**SMOKE, "parts": ["core"]}])
-    engine = get_engine("blender")
     job = _job(root, shot, [0.3], at={"open": 0.3, "close": 0.4}, length=0.5)
-    engine.prepare(job, root, [1])
-    (folder,) = job.sims
-    (tmp_path / "where.py").write_text(WHERE)
-    ran = subprocess.run([str(engine._app()), "-b", "--factory-startup", "--python", str(tmp_path / "where.py"), "--",
-                          str(root / folder)], check=False, capture_output=True, text=True, timeout=120)
-    (line,) = [k for k in ran.stdout.splitlines() if k.startswith("WHERE ")] or [ran.stdout + ran.stderr]
-    low, high, cell = json.loads(line.removeprefix("WHERE "))
+    low, high, cell = _where(tmp_path, job, root, 1)
     # the skin, 2 units across, is made 4 / sqrt(3) across, on the ground; the core is 0.4 of it, in its middle
     skin = 2 / 3 ** 0.5
     for axis, middle in enumerate((0, 0, skin)):
         assert (low[axis] + high[axis]) / 2 == pytest.approx(middle, abs=cell * 1.5)
         assert (high[axis] - low[axis]) / 2 == pytest.approx(skin * 0.4, abs=cell * 3)
+
+
+@pytest.mark.blender
+def test_blender_a_flat_model_on_the_ground_burns(tmp_path):
+    from .test_shots import _blender
+
+    _blender()
+    root, shot = _shot(tmp_path, [{**SMOKE, "emit": "fire"}])
+    model = root / "research" / "assets" / "m.gltf"
+    doc = json.loads(model.read_text())
+    doc["nodes"][0]["scale"] = [1, 0.005, 1]
+    model.write_text(json.dumps(doc))
+    job = _job(root, shot, [1.2], at={"open": 0.3, "close": 1.3}, length=1.4)
+    low, high, cell = _where(tmp_path, job, root, 28)
+    assert high[2] - low[2] > cell * 3 and low[2] > -cell  # it rises from the ground, and none is under it
+
+
+@pytest.mark.blender
+def test_blender_a_loop_that_jumps_back_leaves_no_fire_on_the_way(tmp_path):
+    from .test_shots import _blender
+    from .test_shots_motion import _animated_cube
+
+    _blender()
+    root, _ = _shot(tmp_path, [])
+    _animated_cube(root / "research" / "assets" / "m.gltf", lift=6)  # up 6 of its sides, and back at once
+    shot = _again(root, [SMOKE], motion=[{"asset": "box", "play": "Rise", "speed": 4, "loop": True, "from": "start",
+                                          "to": "end"}])
+    # from just before it is at the top; a step after it is back there is smoke at the foot and at the top only
+    job = _job(root, shot, [0.3], at={"open": 0.22, "close": 0.36}, length=0.45)
+    ((_, sim),) = job.sims.items()
+    cells = _where(tmp_path, job, root, sim["simulate"]["jumps"][0] + 1, levels=True)
+    empty = max(len(run) for run in "".join("x" if c else "." for c in cells).strip(".").split("x"))
+    assert empty > len(cells) / 3, cells

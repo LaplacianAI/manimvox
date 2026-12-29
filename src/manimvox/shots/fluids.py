@@ -12,6 +12,7 @@ import json
 import math
 import os
 import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -21,7 +22,8 @@ from .shot import Shot, Timing
 
 RATE = 30  # steps a second: a final's frames
 OUT = 1.0  # seconds over which the last of it fades, however much is left
-KEEP = 4  # a shot's newest simulations kept besides the ones in use: each may be hundreds of MB
+KEEP = 12  # a shot's newest simulations kept besides the ones in use: each may be hundreds of MB
+RECENT = 24 * 3600  # and none used in the last day is deleted: another render may be reading it, or about to
 DONE = "fluid.json"  # written by the bridge once every step is: where the volume stands
 
 
@@ -46,19 +48,28 @@ def track(e, when: Timing, times: list[float]) -> tuple[list[int], list[float]] 
     return steps, [round(min(max((gone - t) / OUT, 0.0), 1.0), 6) for t in times]
 
 
-def simulation(shot: Shot, e, when: Timing, scene: Callable[[list[float]], dict], root: Path) -> tuple[str, dict]:
+def simulation(shot: Shot, e, when: Timing, scene: Callable[[list[float]], dict], jumps: list[float],
+               root: Path) -> tuple[str, dict]:
     """The folder of `e`'s simulation, relative to the project, and the bridge's job for it. `scene` gives the
-    models and their motion at some times of the shot (see engines.BlenderEngine)."""
+    models, and the motion of `e`'s, at some times of the shot (see engines.BlenderEngine), and `jumps` when that one is
+    somewhere else from one moment to the next.
+
+    It goes on until all of it is gone, though the shot may end sooner, or, when it lasts to the shot's end, to a whole
+    second after that. So a shot that gets a frame longer, as an episode's final may be than its draft, does not
+    simulate again for that alone."""
     from .render import OUT as BUILD
     from .render import file_digest
 
-    a, b = window(e, when)
+    a, stop = window(e, when)[0], when.times[e.end]
+    b = math.ceil(when.length + 0.25) if stop >= when.length else stop + FLUIDS[e.emit]["after"]
     n = math.ceil((b - a) * RATE - 1e-6) + 1
     times = [a + k / RATE for k in range(n)]
     look = FLUIDS[e.emit]
     job = {**scene([max(t, 0.0) for t in times]), "ground": shot.ground,
            "simulate": {"asset": e.asset, "parts": list(e.parts), "rate": RATE, "steps": n, "amount": e.amount,
-                        "on": sum(t < when.times[e.end] for t in times), "look": look["flow"]}}
+                        "on": n if stop >= when.length else sum(t < stop for t in times),
+                        "jumps": [k + 1 for k in range(1, n) if any(times[k - 1] < j <= times[k] for j in jumps)],
+                        "look": look["flow"]}}
     bvh = [m.clip.bvh for m in shot.motion if m.clip and m.clip.bvh]
     files = [file_digest(Path(p)) for p in dict.fromkeys([*shot.assets.values(), *shot.parts, *bvh])]
     bridge = hashlib.sha256(BRIDGE.read_bytes()).hexdigest()
@@ -70,15 +81,22 @@ def step_file(n: int) -> str:
     return f"{n:05d}.vdb"
 
 
+def _whole(there: Path, steps: int) -> bool:
+    try:
+        have = set(os.listdir(there))
+    except OSError:
+        return False
+    return DONE in have and all(step_file(k) in have for k in range(1, steps + 1))
+
+
 def ready(root: Path, sims: dict[str, dict], blender: Callable[[], Path],
           note: Callable[[str], None] = lambda _: None) -> None:
     """Work out each simulation of `sims` (its folder and its job) that is not there yet, whole or not at all."""
     for folder, job in sims.items():
-        there = root / folder
-        if (there / DONE).is_file():
+        there, spec = root / folder, job["simulate"]
+        if _whole(there, spec["steps"]):
             os.utime(there)  # used again: newest, so pruning keeps it
             continue
-        spec = job["simulate"]
         note(f"shots: simulating {spec['steps']} steps of smoke or fire on {spec['asset']}, once: later previews and "
              "renders reuse it")
         app = blender()
@@ -89,8 +107,9 @@ def ready(root: Path, sims: dict[str, dict], blender: Callable[[], Path],
         shutil.rmtree(work, ignore_errors=True)
         try:
             run_job({**job, "root": str(root), "out": str(work)}, work, app, lambda e: _told(e, note))
-            if there.exists():  # another manimvox finished it meanwhile
+            if _whole(there, spec["steps"]):  # another manimvox finished it meanwhile
                 continue
+            shutil.rmtree(there, ignore_errors=True)  # one that lost some of its files, if any
             os.replace(work, there)
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -134,4 +153,5 @@ def _prune(root: Path, used: dict[str, dict]) -> None:
         others = sorted((p for p in parent.glob("fluid-*") if p.is_dir() and p not in mine),
                         key=lambda p: p.stat().st_mtime, reverse=True)
         for old in others[KEEP:]:
-            shutil.rmtree(old, ignore_errors=True)
+            if time.time() - old.stat().st_mtime > RECENT:
+                shutil.rmtree(old, ignore_errors=True)

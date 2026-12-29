@@ -39,8 +39,9 @@ right, up, toward the camera in subject radii, scale]. Only the frames listed in
 place, so a frame in `out` is always whole.
 
 A job with `simulate` draws nothing: it works out the smoke or fire of one effect, {"asset", "parts", "rate" (steps a
-second), "steps", "on" (the steps it is given off in, from the first), "amount", "look" (presets.FLUIDS' flow)}, the
-models moving as `motion` and `placed` say on each step, and writes a volume file for each step and fluid.json to `out`.
+second), "steps", "on" (the steps it is given off in, from the first), "jumps" (the steps before which the asset is
+suddenly somewhere else), "amount", "look" (presets.FLUIDS' flow)}, the asset moving as `motion` and `placed` say on
+each step, and writes a volume file for each step and fluid.json to `out`.
 
 Each event is printed on its own line as `MANIMVOX {json}`, so the caller reads progress and timings from stdout
 among Blender's own messages."""
@@ -1015,7 +1016,7 @@ def particle_material(look):
 
 
 CELLS = 1_500_000  # the most a simulation has: a larger space is worked out in larger cells
-STEP_EVERY = 5.0  # seconds between two reports of how far it is
+STEP_EVERY = 15.0  # seconds between two reports of how far it is
 
 
 def simulate(job):
@@ -1040,8 +1041,10 @@ def simulate(job):
     side = unit * 0.9 + radius * 0.2
     low = numpy.min(lows, axis=0) - (side, side, unit * 0.4)
     high = numpy.max(highs, axis=0) + (side, side, unit * look["rise"] + radius * 0.6)
-    if floor is not None:
-        low[2] = max(low[2], floor)
+    if floor is not None:  # as low as the source goes
+        floor = min(floor, float(numpy.min(lows, axis=0)[2]))
+        # some way under the ground: nothing is given off in the solver's outermost cells, where a rug would lie
+        low[2] = max(low[2], floor - max(unit * 0.25, radius / 15))
     cell = max(unit / look["cells"], radius / 60, float(numpy.prod(high - low) / CELLS) ** (1 / 3))
     most = math.ceil(float(max(high - low)) / cell)
     cell = float(max(high - low)) / most
@@ -1055,7 +1058,7 @@ def simulate(job):
     d.domain_type, d.resolution_max, d.use_adaptive_domain, d.use_noise = "GAS", most, False, False
     for face in ("front", "back", "left", "right", "top"):
         setattr(d, f"use_collision_border_{face}", False)
-    d.use_collision_border_bottom = floor is not None and bool(low[2] <= floor)
+    d.use_collision_border_bottom = floor is not None and bool(low[2] < floor)
     d.cfl_condition, d.timesteps_max = 4.0, 2  # twice as quick as its own settings, for much the same flames
     d.vorticity, d.alpha, d.beta = look["swirl"], 0.0, look["heat"]
     d.use_dissolve_smoke, d.use_dissolve_smoke_log = True, False
@@ -1070,7 +1073,11 @@ def simulate(job):
         f.flow_type, f.flow_behavior = ("BOTH" if look["fuel"] else "SMOKE"), "INFLOW"
         f.density, f.temperature = min(look["density"] * spec["amount"], 10.0), 1.0
         f.fuel_amount = look["fuel"] * spec["amount"]
-        f.surface_distance, f.subframes = 1.0, 2 if moves else 0  # so a quick one leaves no gaps
+        f.surface_distance, f.subframes = 1.0, 0
+        if moves:  # places in between, so a quick one leaves no gaps, but none on the way of a jump
+            for k in {1, *(j + by for j in spec["jumps"] for by in (-1, 0, 1))}:
+                f.subframes = 0 if k in spec["jumps"] else 2
+                f.keyframe_insert("subframes", frame=k)
         for k, on in ((1, True), (spec["on"], True), (spec["on"] + 1, False)):
             f.use_inflow = on
             f.keyframe_insert("use_inflow", frame=k)
@@ -1079,6 +1086,8 @@ def simulate(job):
     ways = [numpy.arange(m) + 0.5 for m in span]
     ways = [numpy.minimum(ways[0], span[0] - ways[0]), numpy.minimum(ways[1], span[1] - ways[1]), span[2] - ways[2]]
     x, y, z = (numpy.clip(w / (min(span) * 0.18), 0, 1).astype(numpy.float32) for w in ways)
+    if floor is not None:
+        z[low[2] + (numpy.arange(span[2]) + 0.5) * cell < floor] = 0  # and none under the ground
     thin = x[:, None, None] * y[None, :, None] * z[None, None, :]
     names = ("density", "flame") if look["fuel"] else ("density",)
     told = t0 = time.perf_counter()
@@ -1144,6 +1153,8 @@ def fluid(fx, folder):
 def show_fluids(n):
     for o, files in FLUIDS:
         o.hide_render = files[n - 1] is None
+        if files[n - 1] and not os.path.isfile(files[n - 1]):  # Blender itself would only draw nothing
+            raise SystemExit(f"the simulated smoke or fire of frame {n} is gone ({files[n - 1]}): render again")
         if files[n - 1] and o.data.filepath != files[n - 1]:
             o.data.filepath = files[n - 1]
 

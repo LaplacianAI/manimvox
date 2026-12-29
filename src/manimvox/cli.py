@@ -350,14 +350,15 @@ def _cmd_shots(args) -> int:
         times = parse_times(args.time)
         if args.shots_command == "preview":
             r = preview_shot(root, args.name, args.at, engine=args.engine, times=times, length=args.length,
-                             out=Path(args.out) if args.out else None)
+                             out=Path(args.out) if args.out else None,
+                             note=lambda m: m.startswith("shots:") and print(m, flush=True))
             t = r.timing.at(args.at)
             how = f"drawn in {r.seconds:.1f} s on {r.device or r.engine}" if r.drawn else "unchanged, from the cache"
             print(f"wrote {r.path} ({args.name} at {t:g} s of {r.timing.length:g} s, {how})")
             return 0
         r = render_shot(root, args.name, args.quality, engine=args.engine, where=args.where, confirm=_confirm(args),
                         times=times, length=args.length,
-                        note=print if args.verbose else (lambda m: m.startswith("shots:") and print(m)))
+                        note=lambda m: (args.verbose or m.startswith("shots:")) and print(m, flush=True))
         q = QUALITIES[args.quality]
         rate = "" if r.device.startswith("Flamenco") else f" ({r.seconds / r.drawn:.1f} s a frame)" if r.drawn else ""
         how = (f"{r.drawn} drawn in {r.seconds:.1f} s{rate} on {r.device or r.engine}" if r.drawn

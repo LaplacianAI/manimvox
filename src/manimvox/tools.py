@@ -988,7 +988,8 @@ def preview_shot(project: str, name: str, at: str = "start", times: list[str] | 
                  length: float | None = None) -> ShotPreviewResult:
     """EXPERIMENTAL: render one frame of the shot shots/<name>.json at preview quality (960x540, EEVEE, a few
     seconds) and return the PNG: look at it, fix the shot, preview again. A shot that is not valid is an error
-    listing every fault. Needs the experimental feature "shots" and a working engine (see shots_status).
+    listing every fault. The first preview with smoke or fire simulates it first, which takes minutes. Needs the
+    experimental feature "shots" and a working engine (see shots_status).
 
     Args:
         project: The project folder.
@@ -1028,7 +1029,8 @@ def render_shot(project: str, name: str, quality: str = "draft", times: list[str
     """EXPERIMENTAL: render every frame of the shot shots/<name>.json. A draft is 854x480 at 10 fps in EEVEE; a
     final is 1920x1080 at 30 fps in Cycles and takes about a minute a frame on a laptop GPU, so render a final only
     when the user wants one, here or on the render farm they chose (where). Frames are cached, and an interrupted
-    render goes on from the frames already there. Needs the experimental feature "shots".
+    render goes on from the frames already there. Smoke and fire are simulated once first, on this machine, which takes
+    minutes. Needs the experimental feature "shots".
 
     Args:
         project: The project folder.
