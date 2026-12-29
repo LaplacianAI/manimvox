@@ -1036,13 +1036,15 @@ def simulate(job):
     meshes = chosen(spec["asset"], spec["parts"], parts)
     moves = spec["asset"] in job["motion"] or spec["asset"] in job["placed"]
     lows, highs = [], []
-    for k in {*range(1, n + 1, 3), n} if moves else (1,):
+    for k in {*range(1, spec["on"], 3), spec["on"]} if moves else (1,):  # where it is while it gives any off
         scene.frame_set(k)
         at = points(meshes)
         lows.append(at.min(axis=0))
         highs.append(at.max(axis=0))
-    # everything is in the source's own size, so a chimney smokes as a chimney and a house on fire as a house
-    unit = min(max(float(numpy.linalg.norm(highs[0] - lows[0])) / 2, radius * 0.15), radius)
+    # everything is in the source's own size, so a chimney smokes as a chimney and a house on fire as a house; one that
+    # grows or shrinks counts as large as it gets
+    unit = max(float(numpy.linalg.norm(b - a)) / 2 for a, b in zip(lows, highs))
+    unit = min(max(unit, radius * 0.15), radius)
     side = unit * 0.9 + radius * 0.2
     low = numpy.min(lows, axis=0) - (side, side, unit * 0.4)
     high = numpy.max(highs, axis=0) + (side, side, unit * look["rise"] + radius * 0.6)
@@ -1131,21 +1133,23 @@ class Source:
         mod = self.object.modifiers.new("flow", "FLUID")
         mod.fluid_type = "FLOW"
         self.flow = mod.flow_settings
-        self.was, self.shapes = None, {}
+        self.was, self.times = None, 0
 
     def stand(self, at, cell, jumped):
         times = 1
         if self.was is not None and not jumped:
             far = float(numpy.linalg.norm(at - self.was, axis=1).max())
             times = max(1, min(math.ceil(far / cell), self.MOST, self.POINTS // len(at)))
-        if times not in self.shapes:
-            self.shapes[times] = mesh_of(len(at) * times, numpy.concatenate(
+        if times != self.times:
+            old, self.times = self.object.data, times
+            self.object.data = mesh_of(len(at) * times, numpy.concatenate(
                 [self.tris + k * len(at) for k in range(times)]))
-        shape = self.shapes[times]
+            bpy.data.meshes.remove(old)
         every = [at] if times == 1 else [self.was + (at - self.was) * (k / times) for k in range(1, times + 1)]
+        shape = self.object.data
         shape.vertices.foreach_set("co", numpy.concatenate(every).astype(numpy.float32).ravel())
         shape.update()
-        self.object.data, self.was = shape, at
+        self.was = at
 
 
 def mesh_of(count, tris):

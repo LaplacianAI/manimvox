@@ -399,3 +399,25 @@ def test_blender_a_fast_model_leaves_no_gaps_however_it_is_moved(tmp_path, brief
     cells = _where(tmp_path, job, root, 7, levels=True)
     trail = "".join("x" if c else "." for c in cells).strip(".")
     assert len(trail) > len(cells) / 4 and "." not in trail, trail
+
+
+@pytest.mark.blender
+def test_blender_a_model_that_grows_smokes_by_its_full_size_and_where_it_goes_later_does_not_matter(tmp_path, brief):
+    from .test_shots import _blender
+
+    _blender()
+    root, _ = _shot(tmp_path, [])
+
+    def space(*motion):
+        shot = _again(root, [SMOKE], motion=[{"asset": "box", **m} for m in motion])
+        job = _job(root, shot, [0.5], at={"open": 0.3, "close": 0.5}, length=0.8)
+        get_engine("blender").prepare(job, root, [1])
+        (folder,) = job.sims
+        return json.loads((root / folder / fluids.DONE).read_text())
+    still = space()
+    grown = space({"scale": 0.1, "from": "start", "to": "open"}, {"scale": 10, "from": "open", "to": "close"})
+    away = space({"move": [20, 0, 0], "from": "close", "to": "end"})
+    # it is not quite grown on the last step that gives any off
+    assert grown["unit"] == pytest.approx(still["unit"], rel=0.2)
+    assert grown["size"] == pytest.approx(still["size"], rel=0.25)
+    assert away["size"] == pytest.approx(still["size"], rel=0.05)
