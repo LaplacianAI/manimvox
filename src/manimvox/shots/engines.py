@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import fluids
+from . import fluids, physics
 from .presets import FLUIDS, MATERIALS, PARTICLES, PARTICLES_LIVES, PARTICLES_MOST
 from .shot import (
     BUILTIN_HDRIS,
@@ -31,6 +31,7 @@ from .shot import (
     shaken,
     view,
 )
+from .sims import Sim, ready
 
 
 class UnknownEngine(ValueError):
@@ -67,7 +68,7 @@ class Job:
     times: list[float]  # seconds into the shot, one per frame: frame n (from 1) is times[n - 1]
     input: dict
     files: list[Path]
-    sims: dict[str, dict] = field(default_factory=dict)  # smoke and fire to work out first: folder -> job (fluids.py)
+    sims: dict[str, Sim] = field(default_factory=dict)  # what to work out first, by its folder (see sims.py)
 
     @property
     def frames(self) -> int:
@@ -144,13 +145,14 @@ BIRTHS = 15  # times a second a moving model's surface is read for the particles
 def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, dict, dict]:
     """What moves each asset on every frame: its clips and, per frame, [which clip, the clip's time in seconds];
     for an asset that turns, moves or scales, [turn, right, up, toward, scale] per frame (see shot.placed_at); and
-    for a model with animations, its first one, whose first pose it stands in when no clip plays."""
+    for a model with animations, its first one, whose first pose it stands in when no clip plays. One that falls is
+    held as it was when let go: its fall moves it from there (see physics.py)."""
     clips, placed, still = {}, {}, {}
     for aid in sorted(shot.assets):
         first = first_clip(shot.assets[aid])
         if first is not None:
             still[aid] = _play(first)
-        mine = clips_of(shot, when, aid)
+        mine, held = clips_of(shot, when, aid), physics.held(shot, when, aid)
         if mine:
             clips[aid] = {
                 "clips": [_play(c) if c.bvh is None else
@@ -160,10 +162,10 @@ def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, di
                 "ends": [[clip_time(m, when, when.times[m.start]), clip_time(m, when, min(
                     when.times[n.start if n else m.end] for n in (None, *mine[k + 1:k + 2])))]
                     for k, m in enumerate(mine)],
-                "track": [list(clip_at(shot, when, aid, t)) for t in times],
+                "track": [list(clip_at(shot, when, aid, min(t, held))) for t in times],
             }
-        if any(m.asset == aid and not m.clip for m in shot.motion):
-            placed[aid] = [placed_at(shot, when, aid, t) for t in times]
+        if any(m.asset == aid and m.moves for m in shot.motion):
+            placed[aid] = [placed_at(shot, when, aid, min(t, held)) for t in times]
     return clips, placed, still
 
 
@@ -196,7 +198,7 @@ def _jumps(shot: Shot, when: Timing, aid: str) -> list[float]:
     out = []
     for m in shot.motion:
         a, b = when.times[m.start], when.times[m.end]
-        if m.asset != aid or not (m.clip or b <= a):
+        if m.asset != aid or m.physics or not (m.clip or b <= a):
             continue
         out.append(a)
         if m.clip and m.loop and m.clip.length / m.speed > 1 / BIRTHS:
@@ -400,19 +402,32 @@ class BlenderEngine(RenderEngine):
             data["effects"] = _effects(shot, when, times)
         if births:
             data["births"] = births
-        sims = {}
+        falls = physics.falling(shot, when)
+        # a model that falls from a height given in `at` falls to height 0, though nothing may stand there
+        if any(m.asset in shot.places and shot.places[m.asset].at for m in falls):
+            data["level"] = True
+        same = {k: data[k] for k in ("models", "places", "level") if k in data}  # in every job about these models
+
+        def whole(steps, long):  # all the models and their motion, for the falls: each step, then the framing times
+            motion, placed, still = _motion(shot, when, [*steps, *_framing(shot, long)], rel)
+            return {**same, "still": still, "framing_from": len(steps), "motion": motion, "placed": placed}
+        fall, sims = physics.simulation(shot, when, whole, lambda aid: _jumps(shot, when, aid)), {}
+        if fall:
+            sims[fall[0]] = fall[1]
+            data["physics"] = physics.read(fall[0], [*times, *framing, *births], when)
 
         def scene(steps, aid):  # the models, and the motion of the one that gives off a fluid, for its simulation:
             # each step, and then the shot's opening, which a turn is about (the bridge's `stand`)
             motion, placed, still = _motion(shot, when, [*steps, 0.0], rel)
-            return {"models": data["models"], "still": still, "framing_from": len(steps),
+            mine = {"physics": {"folder": fall[0], "clock": [*steps, 0.0]}} if any(m.asset == aid for m in falls) \
+                else {}
+            return {**same, "still": still, "framing_from": len(steps),
                     "motion": {k: v for k, v in motion.items() if k == aid},
-                    "placed": {k: v for k, v in placed.items() if k == aid},
-                    **({"places": data["places"]} if shot.places else {})}
+                    "placed": {k: v for k, v in placed.items() if k == aid}, **mine}
         for e in shot.effects:
             shown = fluids.track(e, when, times) if e.emit in FLUIDS else None
             if shown and any(shown[0]):
-                folder, sim = fluids.simulation(shot, e, when, lambda steps, aid=e.asset: scene(steps, aid), root)
+                folder, sim = fluids.simulation(shot, e, when, lambda steps, aid=e.asset: scene(steps, aid))
                 sims[folder] = sim
                 look = {k: v for k, v in FLUIDS[e.emit].items() if k in ("color", "strength", "glow")}
                 data["effects"].append({"asset": e.asset, "kind": "fluid", "folder": folder, "steps": shown[0],
@@ -422,8 +437,9 @@ class BlenderEngine(RenderEngine):
 
     def prepare(self, job, root, frames, note=lambda _: None):
         if job.sims:
-            fluids.ready(root, job.sims, self._app, note)
-            job.files += fluids.files(root, job.input["effects"], frames)
+            ready(root, job.sims, self._app, note)
+            job.files += physics.files(root, job.input.get("physics"))
+            job.files += fluids.files(root, job.input.get("effects") or [], frames)
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:
         from .blender_app import run_job

@@ -122,7 +122,7 @@ Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issu
 - [x] **Recorded camera shakes:** the `handheld` move plays how a real camera moved, from a careful hand to a run ([#107](https://github.com/LaplacianAI/manimvox/issues/107)).
 - [x] **6b, particles:** any asset gives off sparks, dust, bubbles or snow between two marks.
 - [x] **6b, smoke and fire:** simulated once by Blender's fluid solver, then read by every preview, render and farm.
-- [ ] **6c, rigid-body physics.**
+- [x] **6c, rigid-body physics:** models, or parts of one, fall, bounce and knock each other over, worked out once by Blender's rigid-body solver.
 - [ ] **Then:** skills, docs and a gallery video of a realistic shot, and a second engine (Unreal) to prove the plug point.
 
 ## Next
