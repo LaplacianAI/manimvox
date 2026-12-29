@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from manimvox.shots.engines import FRAMING, QUALITIES, _framing, get_engine
+from manimvox.shots.engines import FRAMING, QUALITIES, _framing, _jumps, get_engine
 from manimvox.shots.shot import ShotError, bvh_header, clip_at, gltf_json, load_shot, placed_at, timing
 
 
@@ -364,6 +364,21 @@ def test_the_framing_times_see_a_whole_cycle_of_every_clip(tmp_path):
     assert seen([{**loop, "speed": 0.05}], 60.0, {"go": 0.0})[1] <= FRAMING * 4 + 1
     turning = _shot(tmp_path, [{"asset": "thing", "turn": 30, "from": "start", "to": "end"}])
     assert len(_framing(turning, timing(turning, length=23.0))) == FRAMING
+    # nor many more for several clips, as every model is posed at each, yet some across each one of them
+    marks = {f"m{k}": 7.0 * k for k in range(6)}
+    clips = [{**loop, "speed": 0.2, "from": f"m{k}", "to": f"m{k + 1}" if k < 5 else "end"} for k in range(6)]
+    assert seen(clips, 42.0, marks)[1] <= FRAMING * 4 + 6
+    shot = _shot(tmp_path, clips, marks=tuple(marks))
+    times = _framing(shot, timing(shot, times=marks, length=42.0))
+    assert all(sum(a <= t < a + 5 for t in times) >= 8 for a in marks.values())
+
+
+def test_a_loop_too_short_to_follow_adds_no_readings_for_particles(tmp_path):
+    def restarts(speed):
+        shot = _shot(tmp_path, [{"asset": "thing", "play": "Wave", "loop": True, "speed": speed, "from": "start",
+                                 "to": "end"}])
+        return _jumps(shot, timing(shot, length=60.0), "thing")
+    assert len(restarts(1.0)) == 60 and restarts(20.0) == [0.0]
 
 
 def test_gltf_json_reads_a_glb_too(tmp_path):

@@ -495,12 +495,17 @@ def framed(center, radius, parts, poses):
         pose_as(pose)
         seen.append(points(meshes).astype(numpy.float32))
     bpy.context.scene.frame_set(1)  # the keyed poses again
-    every = numpy.concatenate(seen)
-    low = float(every[:, 2].min())  # the lowest any model goes, for the ground
-    if numpy.linalg.norm(every - numpy.array(center), axis=1).max() <= radius * 1.001:
+    ends = numpy.array([(at.min(axis=0), at.max(axis=0)) for at in seen], dtype=float)
+    lowest, highest = ends[:, 0].min(axis=0), ends[:, 1].max(axis=0)
+    low = float(lowest[2])  # the lowest any model goes, for the ground
+
+    def reach(middle):  # a pose at a time, for the memory too
+        off = (at - middle.astype(numpy.float32) for at in seen)
+        return max(float(numpy.einsum("ij,ij->i", v, v).max()) for v in off) ** 0.5
+    if reach(numpy.array(center)) <= radius * 1.001:
         return center, radius, low
-    middle = (every.min(axis=0) + every.max(axis=0)) / 2
-    return Vector(middle), float(numpy.linalg.norm(every - middle, axis=1).max()), low
+    middle = (lowest + highest) / 2
+    return Vector(middle), reach(middle), low
 
 
 def points(meshes):
@@ -509,10 +514,12 @@ def points(meshes):
     out = []
     for o in meshes:
         shown = o.evaluated_get(graph)
-        mesh = shown.to_mesh()
-        co = numpy.empty(len(mesh.vertices) * 3, dtype=numpy.float64)
+        bends = o.modifiers or o.data.shape_keys or o.parent_type == "ARMATURE"
+        mesh = shown.to_mesh() if bends else o.data  # one that only moves as a whole needs no copy: far quicker
+        co = numpy.empty(len(mesh.vertices) * 3, dtype=numpy.float32)
         mesh.vertices.foreach_get("co", co)
-        shown.to_mesh_clear()
+        if bends:
+            shown.to_mesh_clear()
         m = numpy.array(shown.matrix_world)
         out.append(co.reshape(-1, 3) @ m[:3, :3].T + m[:3, 3])
     return numpy.concatenate(out) if out else numpy.zeros((0, 3))

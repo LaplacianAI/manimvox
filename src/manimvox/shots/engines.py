@@ -129,7 +129,9 @@ def _play(c) -> dict:
 
 PLAY_BLENDER = (4, 4)  # its glTF importer makes one action per animation (the bridge's MOTION_BLENDER)
 FRAMING = 24  # times over a shot with motion where the camera checks that every model is in the frame
-SWING = 8  # and times a second across one cycle of each clip, from FRAMING of them to three times that
+SWING = 8  # and times a second across one cycle of each clip, at least FRAMING of them,
+SWINGS = 3 * FRAMING  # but this many at most for all the clips together: every model is posed and measured at each
+FEWEST = 8  # though no clip has fewer than this
 BIRTHS = 15  # times a second a moving model's surface is read for the particles it gives off
 
 
@@ -167,26 +169,30 @@ def _framing(shot: Shot, when: Timing) -> list[float]:
     if not shot.motion:
         return []
     steps = {when.length * k / (FRAMING - 1) for k in range(FRAMING)}
+    cycles = set()  # so models that play in step count once
     for m in shot.motion:
         a, b = max(0.0, when.times[m.start]), min(when.times[m.end], when.length)
         if m.clip and b > a:
             cycle = min(b - a, m.clip.length / m.speed)
-            n = min(max(math.ceil(cycle * SWING), FRAMING), 3 * FRAMING)
-            steps.update(a + cycle * (k / n) for k in range(n))
-            steps.add(max(a, a + cycle - 1e-4))  # just before a loop starts over
+            cycles.add((a, cycle, min(max(math.ceil(cycle * SWING), FRAMING), SWINGS)))
+    share = min(1.0, SWINGS / max(sum(n for _, _, n in cycles), 1))
+    for a, cycle, n in cycles:
+        n = max(int(n * share), FEWEST)
+        steps.update(a + cycle * (k / n) for k in range(n))
+        steps.add(max(a, a + cycle - 1e-4))  # just before a loop starts over
     return sorted(steps)
 
 
 def _jumps(shot: Shot, when: Timing, aid: str) -> list[float]:
     """When the asset is somewhere else from one moment to the next: a move between two marks at one time, a clip
-    that starts, a loop that starts over."""
+    that starts, a loop that starts over (unless it does so too often for BIRTHS to follow it)."""
     out = []
     for m in shot.motion:
         a, b = when.times[m.start], when.times[m.end]
         if m.asset != aid or not (m.clip or b <= a):
             continue
         out.append(a)
-        if m.clip and m.loop and m.clip.length > 0:
+        if m.clip and m.loop and m.clip.length / m.speed > 1 / BIRTHS:
             step = m.clip.length / m.speed
             out += [a + k * step for k in range(1, math.ceil((b - a) / step - 1e-9))]
     return out
