@@ -24,7 +24,10 @@ underside at [right, up, toward the camera] in metres. Models made apart are pla
 
 `motion` moves any asset between two marks (phase 5a): `play` runs one of its model's own animations (a gear, a
 beating heart, a walking figure), `bvh` puts a motion-capture file on its skeleton, and `turn`, `move` and `scale`
-move the whole model, animated or not. An asset with animations that no `play` runs stands still.
+move the whole model, animated or not. An asset with animations that no `play` runs stands still. `physics`
+(phase 6c) lets the model `fall` from the first mark, or each of the `parts` named by itself, at the speed it moved at
+by then and with a `push` [right, up, toward the camera] in metres a second; it hits the ground and the other models,
+keeping `bounce` (0 to 1) of its speed, and stops where it is at the second mark (see physics.py).
 
 `effects` show the inside of an asset between two marks (phase 6a): `xray` fades it, or the `parts` named, to a
 see-through glow (0 solid, 1 all glow), and `cut` cuts away `amount` of it (0 to 1) from one side (`front` faces the
@@ -65,7 +68,8 @@ KEYS = {
     "camera": {"lens", "elevation", "dof", "moves"},
     "dof": {"focus", "fstop"},
     "move": {"from", "to", "move", "amount", "focus", "shake"},
-    "motion": {"asset", "from", "to", "play", "speed", "loop", "bvh", "bones", "face", "turn", "move", "scale"},
+    "motion": {"asset", "from", "to", "play", "speed", "loop", "bvh", "bones", "face", "turn", "move", "scale",
+               "physics", "push", "bounce", "parts"},
     "effect": {"asset", "parts", "from", "to", "xray", "color", "cut", "amount", "fill", "emit"},
 }
 EFFECTS = ("xray", "cut", "emit")
@@ -73,6 +77,8 @@ EMITS = (*PARTICLES, *FLUIDS)  # what an `emit` can give off
 SIDES = ("front", "back", "left", "right", "top", "bottom")  # as the camera sees the asset when the shot starts
 CLIPS = ("play", "bvh")  # what a motion plays on the model; one at a time on each asset
 MOVES_OF_ASSET = ("turn", "move", "scale")  # what moves the whole model; any number at once, added together
+PHYSICS = ("fall",)  # what a motion's `physics` can do
+BOUNCE = 0.2  # of the speed a falling model hits the ground at, what it leaves it with
 
 
 @dataclass(frozen=True)
@@ -140,10 +146,23 @@ class Motion:
     turn: float = 0.0  # degrees about the vertical, through the model's middle
     move: tuple[float, float, float] = (0.0, 0.0, 0.0)  # right, up, toward the camera, in subject radii
     scale: float = 1.0
+    physics: str | None = None  # one of PHYSICS: from `start` the model is let go, until `end` (see physics.py)
+    push: tuple[float, float, float] = (0.0, 0.0, 0.0)  # the shove as it is let go: right, up, toward, metres a second
+    bounce: float = BOUNCE
+    parts: tuple[str, ...] = ()  # physics: the parts of the model let go, each by itself; () for the whole model
+
+    @property
+    def moves(self) -> bool:
+        """Whether it is a turn, a move or a scale of the whole model."""
+        return self.clip is None and self.physics is None
 
     def text(self) -> str:
         """The motion in a few words, such as "heart play Beat open->close" or "lid turn 30 move [0, 0.5, 0]"."""
-        if self.clip is None:
+        if self.physics:
+            what = " ".join(w for w in (self.physics, f"[{', '.join(self.parts)}]" if self.parts else "",
+                                        f"push [{', '.join(f'{v:g}' for v in self.push)}]" if any(self.push) else "",
+                                        f"bounce {self.bounce:g}" if self.bounce != BOUNCE else "") if w)
+        elif self.clip is None:
             what = " ".join(w for w in (f"turn {self.turn:g}" if self.turn else "",
                                         f"move [{', '.join(f'{v:g}' for v in self.move)}]" if any(self.move) else "",
                                         f"scale {self.scale:g}" if self.scale != 1 else "") if w) or "still"
@@ -236,7 +255,9 @@ def _motion_data(m: Motion, rel) -> list:
     c = m.clip
     clip = None if c is None else [c.index, c.name, c.start, c.length, rel(c.bvh) if c.bvh else None,
                                    [list(b) for b in c.bones], c.face, c.frame_time]
-    return [m.asset, m.start, m.end, clip, m.speed, m.loop, m.turn, list(m.move), m.scale]
+    # the fall only for one: a shot without any has the data it had before
+    return [m.asset, m.start, m.end, clip, m.speed, m.loop, m.turn, list(m.move), m.scale,
+            *([[m.physics, list(m.push), m.bounce, list(m.parts)]] if m.physics else [])]
 
 
 def shot_path(root: Path, name: str) -> Path:
@@ -764,10 +785,11 @@ def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number,
             continue
         plays = [k for k in CLIPS if k in item]
         moves = [k for k in MOVES_OF_ASSET if k in item]
-        if len(plays) + bool(moves) != 1:
+        falls = "physics" in item
+        if len(plays) + bool(moves) + falls != 1:
             both = " (to play a clip and move the model too, give each its own item)" if plays and moves else ""
             errors.append(f"{at} must do one thing: play (one of the model's animations), bvh (a motion-capture "
-                          f"file), or turn, move and scale (the whole model){both}")
+                          f"file), turn, move and scale (the whole model), or physics (let it fall){both}")
             continue
         loose = [k for k in ("speed", "loop") if k in item and not plays] + \
             [k for k in ("bones", "face") if k in item and plays != ["bvh"]]
@@ -775,7 +797,27 @@ def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number,
             errors.append(f"{at}: {', '.join(loose)} {'is' if len(loose) == 1 else 'are'} only for "
                           f"{'bvh' if set(loose) <= {'bones', 'face'} else 'play or bvh'}")
             continue
+        loose = [k for k in ("push", "bounce", "parts") if k in item and not falls]
+        if loose:
+            errors.append(f"{at}: {', '.join(loose)} {'is' if len(loose) == 1 else 'are'} only for physics")
+            continue
         model = assets[aid]
+        if falls:
+            if item["physics"] not in PHYSICS:
+                errors.append(f"{at}.physics must be {' or '.join(PHYSICS)}, got {item['physics']!r}")
+                continue
+            parts = _parts_of(model, item.get("parts"), f"{at}.parts", errors)
+            push = item.get("push", [0, 0, 0])
+            if not (isinstance(push, list) and len(push) == 3):
+                errors.append(f"{at}.push must be [right, up, toward the camera] in metres a second, such as "
+                              f"[3, 0, 0], got {push!r}")
+                push = [0, 0, 0]
+            push = tuple(number(v, f"{at}.push[{k}]", -100, 100, 0.0) for k, v in enumerate(push))
+            bounce = number(item.get("bounce"), f"{at}.bounce", 0, 1, BOUNCE)
+            if parts is not None and _loose(model, parts, f"{at}.parts", errors):
+                out.append(Motion(aid, ends[0], ends[1], physics=item["physics"], push=push, bounce=bounce,
+                                  parts=parts))
+            continue
         if plays == ["play"]:
             clip = _gltf_clip(model, item["play"], f"{at}.play", errors)
         elif plays == ["bvh"]:
@@ -796,8 +838,19 @@ def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number,
         if clip is not None:
             out.append(Motion(aid, ends[0], ends[1], clip, number(item.get("speed"), f"{at}.speed", 0.05, 20, 1.0),
                               loop is True))
-    # one clip at a time on a model: two that overlap would fight over its pose
     order = {m: k for k, m in enumerate(known)}
+    for k, a in enumerate(out):
+        for j, b in enumerate(out):
+            if not a.physics or a.asset != b.asset or j == k:
+                continue
+            if b.physics:
+                if k < j and _overlap(assets[a.asset], a.parts, b.parts):
+                    errors.append(f"motion: {a.asset}{_parts_text(a.parts)} and {b.asset}{_parts_text(b.parts)} fall "
+                                  "in two items; what is let go once falls from then on, so give it one")
+            elif not a.parts and order[b.start] >= order[a.start]:
+                errors.append(f"motion: {b.text()} starts once {a.asset} falls (from {a.start}); from then on only its "
+                              "fall moves it, so start it at an earlier mark")
+    # one clip at a time on a model: two that overlap would fight over its pose
     clips = [m for m in out if m.clip]
     for k, a in enumerate(clips):
         for b in clips[k + 1:]:
@@ -805,6 +858,19 @@ def _motions(raw, assets: dict[str, Path], known: list[str], root: Path, number,
                 errors.append(f"motion: two clips play on {a.asset} at once ({a.start} to {a.end} and {b.start} to "
                               f"{b.end}); one ends at or before the mark where the next starts")
     return out
+
+
+def _loose(model: Path, parts: tuple[str, ...], at: str, errors: list[str]) -> bool:
+    """Whether each of the parts can fall by itself: none is under another, and none hangs on a skeleton."""
+    nodes = _nodes(model)
+    inside = [f"{a} and {b}" for k, a in enumerate(parts) for b in parts[k + 1:] if _overlap(model, (a,), (b,))]
+    boned = [n for n in parts if any("skin" in nodes[k] for k in _meshes_under(nodes, (n,)))]
+    if inside:
+        errors.append(f"{at}: {', '.join(inside)} share meshes (one is under the other), so they cannot fall apart")
+    if boned:
+        errors.append(f"{at}: {', '.join(boned)} bend with a skeleton, so they cannot fall by themselves; let the "
+                      "whole model fall, or give each its own model")
+    return not inside and not boned
 
 
 def gltf_json(path: Path) -> dict:
@@ -1217,7 +1283,7 @@ def placed_at(shot: Shot, when: Timing, asset: str, t: float) -> list[float]:
     scale]. Every turn, move and scale adds its change, eased, between its two marks; scales multiply."""
     turn, x, y, z, scale = 0.0, 0.0, 0.0, 0.0, 1.0
     for m in shot.motion:
-        if m.asset != asset or m.clip:
+        if m.asset != asset or not m.moves:
             continue
         a, b = when.times[m.start], when.times[m.end]
         k = (1.0 if t >= a else 0.0) if b <= a else ease((t - a) / (b - a))  # two marks at one time: a cut

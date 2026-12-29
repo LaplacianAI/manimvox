@@ -66,7 +66,7 @@ Presets name a look so you do not tune numbers. They are optional. `manimvox sho
 
 ## Motion
 
-A shot's `motion` list moves any model between two marks. It is generic: a gear turning, a heart beating, a valve opening, a part sliding out of a machine, a figure walking.
+A shot's `motion` list moves any model between two marks. It is generic: a gear turning, a heart beating, a valve opening, a part sliding out of a machine, a figure walking, a crate falling.
 
 ```json
 "motion": [{"asset": "pump", "play": "Spin", "from": "start", "to": "end", "loop": true},
@@ -77,6 +77,17 @@ A shot's `motion` list moves any model between two marks. It is generic: a gear 
 - **`play`** runs one of the model's own glTF animations, by name, by `#N` (from 0) for an unnamed one, or `true` when it has only one. `speed` (1) plays it faster or slower. `loop` (false) starts it over until `to`; otherwise it plays once and holds its last pose. `shots check` names the animations a model has when you name one it lacks. A model with animations that no `play` runs stands still in its first animation's first pose. Playing a model's own animations needs Blender 4.4 or later. A model whose animations differ only by a number (`Walk`, `Walk.001`) cannot play them, as Blender numbers names so; morph (shape-key) animation is not played.
 - **`bvh`** puts a BVH motion capture on the model's skeleton. Its joints pair with the model's bones by name, ignoring case, `_` and a prefix such as `mixamorig:`; when the names differ, pair them in `"bones": {"Hips": "torso_joint_1"}`. `shots check` warns about joints left without a bone; those stay still. `face` (degrees) turns the figure about the vertical when it faces another way than the model. Record a `.bvh` like any asset: `manimvox assets add FILE --licence ... --credit ...`.
 - **`turn`** (degrees about the vertical), **`move`** (`[right, up, toward the camera]`, in subject radii) and **`scale`** (a factor) move the whole model, eased between the two marks. They work on any model, animated or not, and several may overlap. To play a clip and move the model too, give each its own item.
+- **`physics`** lets a model `fall`: from the first mark it drops, tumbles, slides and hits the ground and the other models, and at the second mark it stops where it is (`end`, usually).
+
+  ```json
+  "motion": [{"asset": "crate", "physics": "fall", "push": [3, 0, 0], "bounce": 0.3, "from": "drop", "to": "end"},
+             {"asset": "wall", "physics": "fall", "parts": ["brick1", "brick2"], "from": "hit", "to": "end"}]
+  ```
+
+  `push` (`[right, up, toward the camera]`, in metres a second) shoves it as it is let go. A model that is moving by then keeps its speed, so let it go part way through a `move`, not at the end of one, where it has come to rest. `bounce` (0 to 1, 0.2 by default) is the share of its speed it bounces back with. `parts` names nodes of the model that each fall by themselves, while the rest stays or goes on moving. From its mark on, only the fall moves a model: its other motion must start before, and a clip stops there, so a figure falls as stiff as a statue. What a clip moves on a falling part stops there too.
+  - **What it hits:** models that do not fall stop it in their real shape, so a bowl catches a ball; they may move, so a hammer knocks a tower over. A model that falls hits things as its outer shell, as if wrapped tight, so a falling bowl catches nothing, and pushes out what is in it as it is let go. Until its own mark it is in the way in its real shape. Models that overlap as they are let go push each other apart, so start them apart or just touching.
+  - **Real size:** things fall by their size in metres, from the asset's `size` or else the model file's own units. Give a falling model a `size`; `shots check` warns when its file makes it tiny or huge, where the file says (not for one of several parts, or with scaled nodes). When the falling model has an `at`, the ground is at height 0 (or lower, under a model that reaches below it), so `"at": [0, 2, 0]` falls 2 metres. Without one the ground is under the lowest model as the shot opens, so a model alone already lies on it: give it an `at`, or a `move` up first. The ground stays there, so a model that moves below it goes into it, and it stops what falls even when `"ground": false` hides it.
+  - **Worked out once**, on this machine, usually in seconds, and kept in `build/shots/NAME/physics-<key>/`; every preview, draft, final and farm render reads it, and the same shot falls the same way each time. (An episode's marks can fall a frame apart in a draft and a final; when the way things fall depends on what moves, the final may then differ a little from the draft, so preview it.) The camera frames wherever things go: a model that is thrown far makes everything smaller, so stop it sooner or push it less.
 
 The camera, the lamps and the ground cover every place the models go during the shot, so nothing walks, moves or grows out of the picture; a model that travels far is framed smaller all through the shot. To follow it close instead, move the camera with it (`dolly`, `pull_out`). Preview a few marks to check.
 
@@ -166,6 +177,8 @@ A farm or a cloud GPU receives the shot's scene and the project files it reads, 
 | Blender is not found | install Blender 4.2 or later, or set `MANIMVOX_BLENDER` to its path; `manimvox doctor` lists what it found |
 | a model is flagged with no licence | `manimvox assets add` it, or record its source and credit |
 | a model that travels looks small | the camera frames its whole path: move the camera with it (`dolly`, `pull_out`) or shrink the motion |
+| a falling model looks slow, or drops in an instant | its size in metres is off: give it a `size` |
+| pieces fly apart as they are let go | they overlap: start them apart or just touching |
 | `playing a model's own animations needs Blender 4.4` | install Blender 4.4 or later |
 | a render on a farm or Modal stops with a question | agree with `--yes` or `MANIMVOX_ALLOW_UPLOAD=1`, after checking the estimate |
 

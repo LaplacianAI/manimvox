@@ -38,6 +38,14 @@ right, up, toward the camera in subject radii, scale]. Only the frames listed in
 `frames` (or given after the job as --frames 1-10,12) are rendered, each to a temporary name and then moved into
 place, so a frame in `out` is always whole.
 
+`physics` (only when something falls) has the "folder" of how it does, relative to `root`, the time in "clock" of every
+entry the tracks have, and the shot's "length"; `level`, that the ground is at height 0 of `places` or lower.
+
+A job with `fall` draws nothing: it works out how models fall, with "times", one for each entry of the tracks before the
+framing ones, and "bodies": {"asset", "part" (a glTF node's name, or null for all of it), "from" and "until" (when it is
+let go, and stopped), "lead" (the two times its speed is read between, null for one at rest), "push" ([right,
+up, toward the camera] in metres a second), "bounce"}. It writes physics.json and steps.npy to `out` (see fallen).
+
 A job with `simulate` draws nothing: it works out the smoke or fire of one effect, {"asset", "parts", "rate" (steps a
 second), "steps", "on" (the steps it is given off in, from the first), "jumps" (the steps at which the asset is
 suddenly somewhere else than on the one before), "amount", "look" (presets.FLUIDS' flow)}, the asset moving as `motion` and `placed` say on
@@ -57,6 +65,7 @@ from pathlib import Path
 import bpy
 import numpy
 from mathutils import Matrix, Quaternion, Vector
+from mathutils.bvhtree import BVHTree
 
 t_start = time.perf_counter()
 
@@ -108,7 +117,7 @@ def import_models(models, root, still=None, places=None, size=2.0):
         meshes = [o for o in objs if o.type == "MESH"]
         if not meshes:
             raise SystemExit(f"{rel}: no mesh in the model")
-        NODES[aid] = set(bpy.data.objects) - before  # every object its file made, empties too, for effects' parts
+        NODES[aid] = under([o for o in bpy.data.objects if o not in before])  # in an order that is always the same
         asset = bpy.data.objects.new(aid, None)
         bpy.context.scene.collection.objects.link(asset)
         asset.parent = holder
@@ -212,7 +221,19 @@ def rendered(o):
             and not any(c.hide_render for c in o.users_collection))
 
 
-NODES = {}  # asset id -> the objects its import made
+def under(objs):
+    """For each of the objects, itself and those under it."""
+    out = {o: [] for o in objs}
+    for o in objs:
+        above = o
+        while above is not None:
+            if above in out:
+                out[above].append(o)
+            above = above.parent
+    return out
+
+
+NODES = {}  # asset id -> every object its import made, empties too, and what is under it, itself included: for `parts`
 SPOTS = {}  # asset id -> the empty that stands it where the shot places it
 ANIMS = {}  # asset id -> {"objects", "actions" (the ones its import made), "slots": {object: {action name: slot}}}
 
@@ -490,11 +511,11 @@ def place_assets(job, parts, radius):
     return framing
 
 
-def framed(center, radius, parts, poses):
+def framed(center, radius, parts, poses, swept=None):
     """The middle and radius the camera frames: the models' bounding sphere as the shot starts, or, when a pose of
     `poses` (the framing times over the whole shot, from bake_motion and place_assets) takes a vertex out of it, the
     sphere around every place the models go, so nothing walks, moves or grows out of the frame; and the lowest any
-    model goes (None with no poses)."""
+    model goes (None with no poses). `swept` are points around all that falling models go through (see fallen)."""
     if not poses:
         return center, radius, None
     meshes = [m for ms in parts.values() for m in ms]
@@ -503,6 +524,8 @@ def framed(center, radius, parts, poses):
         pose_as(pose)
         seen.append(points(meshes).astype(numpy.float32))  # half the memory: there may be a lot of them
     bpy.context.scene.frame_set(1)  # the keyed poses again
+    if swept is not None and len(swept):
+        seen.append(swept.astype(numpy.float32))
     ends = numpy.array([(at.min(axis=0), at.max(axis=0)) for at in seen], dtype=float)
     lowest, highest = ends[:, 0].min(axis=0), ends[:, 1].max(axis=0)
     low = float(lowest[2])  # the lowest any model goes, for the ground
@@ -659,16 +682,12 @@ def effects(job, parts, radius, poses, born, floor):
     """Key each effect track on the frames: an X-ray fade or a cut, on an asset or the parts of it named. Emitters
     come first: they read the models' surfaces before a cut changes them."""
     every = job.get("effects") or []
-    rides = {}  # each cut's meshes and where they go, for the cut and for what is given off them
-    for fx in every:
-        if fx["kind"] == "cut":
-            meshes, clip = chosen(fx["asset"], fx["parts"], parts), fx["asset"] in (job.get("motion") or {})
-            rides[(fx["asset"], *fx["parts"])] = \
-                meshes, clip, riding(bpy.data.objects[fx["asset"]], meshes, len(fx["track"]), poses if clip else [])
+    rides = {(fx["asset"], *fx["parts"]): Ride(job, fx, chosen(fx["asset"], fx["parts"], parts), poses)
+             for fx in every if fx["kind"] == "cut"}  # for the cut and for what is given off what it cuts
     for fx in every:
         if fx["kind"] == "emit":
-            moving = fx["asset"] in {**(job.get("motion") or {}), **(job.get("placed") or {})}
-            cuts = [(c, *rides[(fx["asset"], *c["parts"])]) for c in fx.get("cuts") or []]
+            moving = fx["asset"] in {**(job.get("motion") or {}), **(job.get("placed") or {}), **FALLS}
+            cuts = [(c, rides[(fx["asset"], *c["parts"])]) for c in fx.get("cuts") or []]
             emit(fx, chosen(fx["asset"], fx["parts"], parts), radius,
                  (poses[0], born, job["births"]) if moving and born else ({}, [], []), floor, job["frames"], cuts)
         elif fx["kind"] == "fluid":
@@ -676,11 +695,12 @@ def effects(job, parts, radius, poses, born, floor):
     for fx in every:
         if fx["kind"] in ("emit", "fluid"):
             continue
-        meshes = chosen(fx["asset"], fx["parts"], parts)
         if fx["kind"] == "xray":
-            fade(fx, meshes)
+            fade(fx, chosen(fx["asset"], fx["parts"], parts))
         else:
-            cut(fx, meshes, rides[(fx["asset"], *fx["parts"])][2])
+            ride = rides[(fx["asset"], *fx["parts"])]
+            for on, meshes, middles in ride.pieces():
+                cut(fx, meshes, on, middles, ride.low, ride.high)
 
 
 def chosen(aid, names, parts):
@@ -691,8 +711,7 @@ def chosen(aid, names, parts):
     mine = set(parts[aid])
     out = []
     for name in names:
-        found = [m for o in bpy.data.objects if o in NODES[aid] and o.get(NODE) == name
-                 for m in [o, *o.children_recursive] if m in mine]
+        found = [m for o, all_ in NODES[aid].items() if o.get(NODE) == name for m in all_ if m in mine]
         if not found:
             raise SystemExit(f"{aid}: no drawn mesh is at or under the part {name}")
         out += [m for m in found if m not in out]
@@ -724,7 +743,7 @@ def emit(fx, meshes, radius, poses, floor, frames, cuts):
         return
     birth, life, size, phase, way, force, pick, uv = (v[seen] for v in (birth, life, size, phase, way, force, pick, uv))
     if look["above"]:
-        def around(at):
+        def around(at, _):
             lo, hi = at.min(axis=0), at.max(axis=0)
             return numpy.append((lo + hi) / 2, lo[2])[None]
         middle, reach = follow(meshes, poses, birth, around), look["above"] * radius
@@ -733,7 +752,7 @@ def emit(fx, meshes, radius, poses, floor, frames, cuts):
         start = numpy.column_stack([middle[:, :2] + (uv * 2 - 1) * reach, low + pick * (top - low)])
         off = numpy.zeros_like(start)
     else:
-        kept, start, off = surface(meshes, poses, birth, pick, uv, fx["asset"], cuts)
+        kept, start, off = surface(meshes, poses, birth, pick, uv, cuts)
         if not kept.any():
             return
         birth, life, size, phase, way, force = (v[kept] for v in (birth, life, size, phase, way, force))
@@ -761,7 +780,7 @@ def follow(meshes, poses, birth, read):
         if k not in wanted:
             continue
         pose_as(pose)
-        now = read(points(meshes))
+        now = read(points(meshes), times[k] if born else 0.0)
         if out is None:
             out = numpy.array(numpy.broadcast_to(now, (len(birth), now.shape[1])))
         else:
@@ -793,7 +812,7 @@ def triangles(meshes):
     return numpy.concatenate(tris), numpy.array(sides), numpy.array(whose)
 
 
-def surface(meshes, poses, birth, pick, uv, aid, cuts):
+def surface(meshes, poses, birth, pick, uv, cuts):
     """A place on the meshes for each particle as it is born, and the way straight off it there: `pick` chooses a
     triangle, larger ones more often, and `uv` a point in it. First, which particles there are: none come off what
     one of the `cuts` has taken away by then."""
@@ -807,30 +826,24 @@ def surface(meshes, poses, birth, pick, uv, aid, cuts):
     those = numpy.minimum(numpy.searchsorted(area, pick * area[-1]), len(tris) - 1)
     u, v = numpy.where(uv.sum(axis=1, keepdims=True) > 1, 1 - uv, uv).T[..., None]
     mine, side, whose = tris[those], sides[those][:, None], whose[those]
-    asset = bpy.data.objects[aid]
 
     def spot(c):
         return c[:, 0] + (c[:, 1] - c[:, 0]) * u + (c[:, 2] - c[:, 0]) * v
 
-    def read(at):
+    def read(at, t):
         """The corners of each one's triangle, and how far along each cut's axis it is from the middle the cut rides
-        with (see cut)."""
+        with (see Ride)."""
         out = [at[mine].reshape(len(mine), 9)]
-        if cuts:
-            m = numpy.array(asset.matrix_world.inverted())
-            own = spot(at[mine]) @ m[:3, :3].T + m[:3, 3]
-        for cut_, others, clip, (middles, *_) in cuts:
-            axis = SIDES[cut_["side"]][0]
-            middle = in_asset(asset, others).mean(axis=0) if clip else middles[0]
-            out.append(own[:, [axis]] - middle[axis])
+        for cut_, ride in cuts:
+            out.append(ride.seen(spot(at[mine]), whose, meshes, t)[:, [SIDES[cut_["side"]][0]]])
         return numpy.hstack(out)
     got = follow(meshes, poses, birth, read)
     c, kept = got[:, :9].reshape(-1, 3, 3), numpy.ones(len(birth), dtype=bool)
-    for along, (cut_, others, _, (_, low, high)) in zip(got[:, 9:].T, cuts):
+    for along, (cut_, ride) in zip(got[:, 9:].T, cuts):
         axis, sign = SIDES[cut_["side"]]
-        edge = cut_at(numpy.interp(birth, cut_["times"], cut_["track"]), low, high, axis, sign)
+        edge = cut_at(numpy.interp(birth, cut_["times"], cut_["track"]), ride.low, ride.high, axis, sign)
         past = along < edge if sign < 0 else along > edge
-        kept &= ~(past & numpy.isin(whose, [k for k, o in enumerate(meshes) if o in others]))
+        kept &= ~(past & numpy.isin(whose, [k for k, o in enumerate(meshes) if o in ride.meshes]))
     off = numpy.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]) * side
     off /= numpy.maximum(numpy.linalg.norm(off, axis=1, keepdims=True), 1e-12)
     return kept, spot(c)[kept], off[kept]
@@ -1021,6 +1034,862 @@ def particle_material(look):
     return mat
 
 
+FALLS = {}  # each asset that falls: its bodies
+
+
+class Fallen:
+    """A body as it is played back: a whole model, or the `part` of it named, let go at `start`. All of it hangs from
+    `hung`, which moves it from where it was let go."""
+
+    def __init__(self, body, hung, meshes):
+        self.part, self.start, self.hung, self.meshes = body["part"], body["from"], hung, meshes
+
+    def fallen(self):
+        """How it has moved since it was let go, in the world, as it is posed now."""
+        return self.hung.matrix_world @ self.hung.parent.matrix_world.inverted()
+
+
+def fallen(job, parts, poses):
+    """Move what falls as `tumble` worked it out: each body hangs from an empty of its own, which does nothing until
+    the body is let go and then moves it as it fell. Keys the frames and returns the poses at the framing times and
+    the births' with the falls in them, the points around all they go through until the shot's end (none for a job
+    that has no `length`), and the ground they fell on."""
+    spec, holder = job["physics"], bpy.data.objects[HOLDER]
+    folder = Path(job["root"]) / spec["folder"]
+    made, steps = json.loads((folder / "physics.json").read_text(encoding="utf-8")), numpy.load(folder / "steps.npy")
+    scene, clock, times = bpy.context.scene, spec["clock"], numpy.array(made["times"])
+    drawn = job.get("framing_from", len(clock))
+    poses = [dict(p) for p in poses] or [{} for _ in clock[drawn:]]
+    space = holder.matrix_world.copy()
+    back = space.inverted()
+    # a part goes with the rest of a moving asset until it is let go: where it is by then, before any is taken off
+    riders = [(k, b, part_root(b)) for k, b in enumerate(made["bodies"]) if b["part"] is not None
+              and b["asset"] in {**(job.get("motion") or {}), **(job.get("placed") or {})}]
+    rides = {}
+    for n, t in enumerate(clock):
+        early = [(k, o) for k, b, o in riders if t < b["from"]]
+        if early:
+            if n < drawn:
+                scene.frame_set(n + 1)
+            else:
+                pose_as(poses[n - drawn])
+            rides.update({(k, n): o.matrix_world.copy() for k, o in early})
+    swept = []
+    for k, b in enumerate(made["bodies"]):
+        hung = bpy.data.objects.new(f"{b['asset']} fall {k}", None)
+        scene.collection.objects.link(hung)
+        hung.parent = holder
+        FALLS.setdefault(b["asset"], []).append(Fallen(b, hung, chosen(
+            b["asset"], [b["part"]] if b["part"] else [], parts)))
+        if b["part"] is None:
+            bpy.data.objects[b["asset"]].parent = hung
+        else:
+            top = part_root(b)
+            top.parent = hung  # first: this clears the matrix it stands in its parent by
+            top.animation_data_clear()  # its own motion is in where it is let go
+            for p in poses:
+                p.pop(top.name, None)
+            for name, m in b["under"].items():  # what a clip moves on it stays as it was then
+                o, prev = bpy.data.objects[name], None
+                for n, t in enumerate(clock):
+                    if t >= b["from"] and n < drawn:
+                        prev = matrix_keys(o, Matrix(m), prev, n + 1)
+                    elif t >= b["from"]:
+                        poses[n - drawn][name] = Matrix(m)
+            top.matrix_parent_inverse, top.matrix_basis = back @ Matrix(b["stood"]), Matrix.Identity(4)
+            stood = Matrix(b["stood"]).inverted()
+        at, turn = fell(b, times, steps[:, k], numpy.array(clock))
+        middle, mats = Matrix.Translation(-Vector(b["middle"])), []
+        for n, t in enumerate(clock):
+            if t >= b["from"]:
+                m = Matrix.LocRotScale(Vector(at[n]), Quaternion(turn[n]), None) @ middle
+            elif (k, n) in rides:
+                m = rides[k, n] @ stood
+            else:
+                m = Matrix.Identity(4)
+            mats.append(back @ m @ space)
+        prev = None
+        for n, m in enumerate(mats[:drawn], start=1):
+            prev = matrix_keys(hung, m, prev, n)
+        for p, m in zip(poses, mats[drawn:]):
+            p[hung.name] = m
+        if "length" in spec:
+            swept.append(sweep(b, times, steps[:, k], spec["length"]))
+    scene.frame_set(1)
+    return poses, outer(numpy.concatenate(swept)) if swept else numpy.zeros((0, 3)), made["floor"]
+
+
+def part_root(body):
+    return next(o for o in NODES[body["asset"]] if o.get(NODE) == body["part"])
+
+
+def fell(body, times, steps, at):
+    """Where a body's middle is, and its turn as a quaternion, at each of the times `at`: between the steps either
+    side."""
+    after = numpy.clip(numpy.searchsorted(times, at, side="right"), 1, len(times) - 1)
+    share = numpy.clip((at - times[after - 1]) / (times[after] - times[after - 1]), 0, 1)[:, None]
+    a, b = steps[after - 1], steps[after]
+    turn = a[:, 3:] * (1 - share) + b[:, 3:] * numpy.where((a[:, 3:] * b[:, 3:]).sum(axis=1) < 0, -1, 1)[:, None] * share
+    return a[:, :3] * (1 - share) + b[:, :3] * share, turn / numpy.linalg.norm(turn, axis=1, keepdims=True)
+
+
+def sweep(body, times, steps, length):
+    """The points furthest out of all those the body goes through from when it is let go to the shot's end."""
+    moved = numpy.append(True, numpy.abs(numpy.diff(steps, axis=0)).max(axis=1) > 1e-5)  # not where it lies still
+    at = numpy.append(times[(times >= body["from"]) & (times < length) & moved], length)
+    where, turn = fell(body, times, steps, at)
+    shell = numpy.array(body["shell"])
+    return outer(numpy.concatenate([shell @ numpy.array(Quaternion(q).to_matrix()).T + p for p, q in zip(where, turn)]))
+
+
+def ways_out():
+    """Some 400 directions, evenly spread, and the 26 of a box's faces, edges and corners."""
+    k = numpy.arange(400) + 0.5
+    z, a = 1 - 2 * k / 400, k * math.pi * (1 + 5 ** 0.5)
+    r = numpy.sqrt(1 - z * z)
+    box = [(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1) if (x, y, z) != (0, 0, 0)]
+    return numpy.vstack([numpy.column_stack([r * numpy.cos(a), r * numpy.sin(a), z]), box])
+
+
+def outer(at):
+    """Those of the points that are furthest out some way: all that a hull around them needs."""
+    ways, keep = ways_out(), set()
+    for k in range(0, len(ways), 32):  # some at a time, for the memory
+        keep.update((at @ ways[k:k + 32].T).argmax(axis=0).tolist())
+    return at[sorted(keep)]
+
+
+SKIN = 0.005  # how far apart the solver keeps two shapes: a stand-in is that much smaller than its model
+FINEST = 20_000  # vertices of a model that others fall on: more only slow the solver down
+HZ = 1000  # the solver's own steps a second: always as long, however long a frame is, or what presses on each other bursts
+
+
+GRAVITY = 9.81
+LONGEST = 0.2  # seconds of the solver's own a frame takes at most: in a much longer one a stack creeps
+WATCH = 1 / 30  # and while something that bounces moves
+SETTLE = 0.004  # and the frames in which a hit comes to its end
+KICK, KICKS = 0.001, 8  # and the one in which bodies are made to bounce, and how many are at once
+HIT = 0.3  # a sudden change of speed smaller than this is no hit, and a bounce smaller than this none
+
+
+class Solver:
+    """Blender's rigid-body solver (Bullet), in a scene of its own, a frame at a time, each as long as it is asked for.
+
+    How long and how fine a frame is, and which bodies are held in it, are keyed (set plainly, they would start the solver
+    over), and take effect while it stands still, before that frame: Blender does not say whether the solver of a frame
+    sees what is keyed on the same one, and it sometimes would not."""
+
+    def __init__(self, floor):
+        self.scene = scene = bpy.data.scenes.new("solver")
+        scene.render.fps, scene.render.fps_base, scene.gravity = 1, 1.0, (0, 0, -GRAVITY)
+        with bpy.context.temp_override(scene=scene):
+            bpy.ops.rigidbody.world_add()
+        self.world = world = scene.rigidbody_world
+        world.collection = bpy.data.collections.new("solids")
+        scene.collection.children.link(world.collection)
+        world.solver_iterations = 20
+        world.use_split_impulse = True  # what overlaps is moved apart, not shot apart
+        world.point_cache.frame_start, world.point_cache.frame_end = 1, 1_000_000
+        self.frame, self.now = 0, None
+        self.length = keyed(scene, "rigidbody_world.time_scale")
+        self.passes = keyed(scene, "rigidbody_world.substeps_per_frame")
+        bpy.ops.mesh.primitive_cube_add(size=1)
+        slab = solid(world, bpy.context.object.data, "BOX", "PASSIVE", 0.0)
+        slab.scale, slab.location = (2000, 2000, 10), (0, 0, floor - 5)
+        self.kickers = []
+
+    def end(self):
+        for o in list(self.scene.collection.all_objects):
+            bpy.data.objects.remove(o)
+        bpy.data.scenes.remove(self.scene)
+
+    def kick(self, bodies, seconds):
+        """Change the speed of each of the bodies, at most KICKS, as its `bounce` says, over the next frame, which is
+        `seconds` long: by a force field that reaches no further than the middle of that body, and is gone after it."""
+        while len(self.kickers) < len(bodies):
+            o = bpy.data.objects.new("kick", None)
+            self.scene.collection.objects.link(o)
+            self.scene.view_layers[0].update()
+            with bpy.context.temp_override(scene=self.scene, view_layer=self.scene.view_layers[0], object=o,
+                                           active_object=o):
+                bpy.ops.object.forcefield_toggle()
+            f = o.field
+            f.type, f.shape, f.falloff_power, f.flow, f.noise = "FORCE", "POINT", 0, 0, 0
+            f.use_max_distance, f.distance_max = True, SKIN * 2
+            self.kickers.append((o, keyed(o, "field.strength")))
+        for (o, strength), b in zip(self.kickers, bodies):
+            change = b.bounce()
+            size = float(numpy.linalg.norm(change))
+            o.location = b.at - change / max(size, 1e-9) * SKIN
+            key(strength, b.object.rigid_body.mass * size / seconds)
+
+    def go(self, t):
+        seconds = 1e-3 if self.now is None else t - self.now
+        self.frame, self.now = self.frame + 1, t
+        key(self.length, min(seconds, 100.0))
+        key(self.passes, max(1, math.ceil(seconds * HZ - 1e-6)))
+        self.scene.view_layers[0].update()
+        self.scene.frame_set(self.frame)
+        for o, strength in self.kickers:
+            o.location = (0, 0, 1e5)
+            key(strength, 0.0)
+        return self.scene.view_layers[0].depsgraph
+
+
+def keyed(thing, path):
+    """The curve that keys this property of `thing`, with the one key that `key` sets."""
+    thing.keyframe_insert(path, frame=1)
+    action, slot = thing.animation_data.action, getattr(thing.animation_data, "action_slot", None)
+    if hasattr(action, "fcurves"):  # Blender before 5
+        return next(c for c in action.fcurves if c.data_path == path)
+    return next(c for layer in action.layers for s in layer.strips for c in s.channelbag(slot).fcurves
+                if c.data_path == path)
+
+
+def key(curve, value):
+    curve.keyframe_points[0].co = (1, value)
+    curve.update()
+
+
+class Body:
+    """A falling model, or part of one, as the solver has it: a hull around it as it is let go, which until then goes
+    where the model goes.
+
+    The solver takes no speed, but a body that is moved for three short frames keeps the speed it was moved at: that is
+    how one is let go moving, or pushed. Bullet's own bounce depends on where in its steps a body happens to touch. So
+    here it stops everything dead, and what bounces is given `bounce` times the hit it took once more (see
+    Solver.kick)."""
+
+    def __init__(self, spec, parts):
+        self.spec = spec
+        self.top = bpy.data.objects[spec["asset"]] if spec["part"] is None else part_root(spec)
+        self.meshes = chosen(spec["asset"], [spec["part"]] if spec["part"] else [], parts)
+
+    def let_go(self, lead, clip):
+        """Read, on the frame it is let go, its shape and where it stands; and how fast it was going, from the two frames
+        of `lead` and the seconds between them (None for one at rest). `clip` says a clip may carry it."""
+        scene = bpy.context.scene
+        here = scene.frame_current
+        self.stood = self.top.matrix_world.copy()
+        at = points(self.meshes)
+        self.clip, self.mean = clip, at.mean(axis=0)
+        # in its own axes: a box is a box though it is turned
+        own = SPOTS[self.spec["asset"]].matrix_world if self.spec["part"] is None else self.stood
+        self.shape, self.middle, self.volume = hull(outer(at), numpy.array(own.to_quaternion().to_matrix()))
+        self.shell = outer(at) - self.middle
+        self.size = float(numpy.linalg.norm(self.shell, axis=1).max())
+        self.under = {o.name: [list(row) for row in o.matrix_basis] for o in NODES[self.spec["asset"]][self.top]
+                      if o is not self.top and o.animation_data} if self.spec["part"] else {}
+        self.speed, self.spin = numpy.zeros(3), numpy.zeros(3)  # units, and radians about each axis, a second
+        if lead is not None:
+            seen = []
+            for frame in lead[0]:
+                scene.frame_set(frame)
+                seen.append((self.top.matrix_world.copy(), points(self.meshes) if clip else None))
+            (was, before), (now, after) = seen
+            if clip:  # a clip moves its bones, not itself: as the whole of it goes
+                went, there = rigid(before, after), Vector(self.middle + after.mean(axis=0) - self.mean)
+            else:
+                went, there = now @ was.inverted(), now @ self.stood.inverted() @ Vector(self.middle)
+            self.speed = numpy.array(there - went.inverted() @ there) / lead[1]
+            self.spin = turned_by(Quaternion(), went.to_quaternion()) / lead[1]
+            scene.frame_set(here)
+
+    def ready(self, pace):
+        """Set it as it is let go, in the solver's own time."""
+        right, up, toward = self.spec["push"]
+        self.speed, self.spin = self.speed / pace + numpy.array((right, -toward, up)) * pace, self.spin / pace
+        self.gone, self.stop = self.spec["from"] * pace, self.spec["until"] * pace
+        self.at, self.turn, self.now = numpy.array(self.middle), Quaternion(), None
+        self.hit, self.hits, self.kick = numpy.zeros(3), 0, numpy.zeros(3)
+        self.free, self.struck, self.within = False, False, set()
+        self.shoved, self.sent = False, self.speed
+        mesh, axes, _, _ = self.shape
+        turn = numpy.array(axes.to_matrix())
+        self.corners = numpy.array([v.co for v in mesh.vertices]) @ turn.T
+        faces = [(numpy.array(f.center) @ turn.T, numpy.array(f.normal) @ turn.T) for f in mesh.polygons]
+        self.sides = numpy.array([n if c @ n > 0 else -n for c, n in faces])
+
+    def add(self, solver, most):
+        mesh, self.axes, kind, skin = self.shape
+        self.object = solid(solver.world, mesh, kind, "ACTIVE", skin)
+        r = self.object.rigid_body
+        # what lies still sleeps until it is hit or its support moves, so a tall stack does not creep
+        r.use_deactivation, r.deactivate_linear_velocity, r.deactivate_angular_velocity = True, 0.1, 0.1
+        r.mass = max(self.volume / most, 0.01) * 10  # by its size, though never too unlike for the solver
+        r.linear_damping = 0.0  # no air
+        r.kinematic = True
+        self.held = keyed(self.object, "rigid_body.kinematic")
+
+    def hand_over(self, at, lead):
+        """Be let go at the time `at` as it is now, one that falls already too, in a solver that starts then: for three
+        frames, each `lead` long, it comes along the way it goes, so nothing is in its way that was not before."""
+        if at > self.stop:  # it stays where it stopped
+            self.stop = -math.inf
+        if not (self.within or self.shoved):  # else as fast as it went before it was moved out of another body
+            self.sent = self.speed
+        self.gone, self.lead, self.then = at, lead, (self.at, self.turn)
+
+    def short(self):
+        """How long each of the three frames that give it its speed is: Bullet loses a very small turn in rounding."""
+        return 0.005 if numpy.linalg.norm(self.spin) > 0.05 else 0.001
+
+    def stand(self, t):
+        """Go to where it is at `t`, unless it falls by itself then."""
+        left, free = self.gone - t, False
+        if t > self.stop + 1e-9:
+            where = Vector(self.at), self.turn
+        elif -1e-9 < left < self.lead * 3.5:
+            where = gone_on(*self.then, self.speed, self.spin, -left)
+        elif left > 0:
+            where = Vector(self.middle), Quaternion()
+        else:
+            free = True
+        key(self.held, not free)
+        if not free:
+            stand_at(self.object, where[0], where[1] @ self.axes)
+        self.free = free
+
+    def read(self, graph, t):
+        """Where it is now, and how fast it goes; and what hit it, if anything did."""
+        loc, turn, _ = self.object.evaluated_get(graph).matrix_world.decompose()
+        loc, turn = numpy.array(loc), turn @ self.axes.inverted()
+        seconds, falls = t - self.now if self.now is not None else 0.0, numpy.array((0, 0, -GRAVITY))
+        if self.free and seconds < 1e-4:  # two stops that all but meet: too short to tell a speed from rounding
+            self.speed = self.speed + falls * seconds
+        elif self.free:
+            # at the end of the frame: its average speed over it and half of what gravity adds
+            speed = (loc - self.at) / seconds + falls * seconds / 2
+            change = speed - self.speed - falls * seconds - self.kick
+            if float(numpy.linalg.norm(change)) > HIT + GRAVITY * 1.5 * seconds:  # more than what it lies on
+                if not self.hits:
+                    self.came = self.speed
+                self.hit, self.hits = self.hit + change, self.hits + 1
+                self.struck = True
+            else:
+                self.struck = False
+                if not self.due():
+                    self.hit, self.hits = numpy.zeros(3), 0
+            if self.within:  # let go in another body: the solver moves them apart, which is no hit to bounce off,
+                self.hit, self.hits, self.struck = numpy.zeros(3), 0, False
+                self.within = self.meets(self.within, SKIN / 4)
+                self.shoved = not self.within  # and once they are, it goes no faster for it
+            self.speed = speed
+            if seconds > 2e-3:  # in less, a turn is lost in rounding
+                self.spin = turned_by(self.turn, turn) / seconds
+        self.at, self.turn, self.now, self.kick = loc, turn, t, numpy.zeros(3)
+
+    def deep_in(self, other):
+        """How far this body and the other are in each other: the least they overlap, straight off any side of either."""
+        apart = self.at - other.at
+        if numpy.linalg.norm(apart) > self.size + other.size:
+            return 0.0
+        mine, its = (numpy.array(b.turn.to_matrix()) for b in (self, other))
+        ways = numpy.vstack([self.sides @ mine.T, other.sides @ its.T])
+        a, b = (self.corners @ mine.T + apart) @ ways.T, other.corners @ its.T @ ways.T
+        return float(numpy.minimum(a.max(axis=0) - b.min(axis=0), b.max(axis=0) - a.min(axis=0)).min())
+
+    def meets(self, bodies, deep):
+        return {b for b in bodies if b is not self and self.deep_in(b) > deep}
+
+    def lively(self):
+        return self.free and self.spec["bounce"] > 0 and (self.hits > 0 or float(numpy.linalg.norm(self.speed)) > HIT)
+
+    def due(self):
+        """Whether it was hit so that it bounces."""
+        return self.free and (self.shoved or float(numpy.linalg.norm(self.hit)) * self.spec["bounce"] > HIT)
+
+    def settled(self):
+        """Whether that hit is over: none in the last frame, or it goes on and on, as in a heap."""
+        return not self.struck or self.hits > 4
+
+    def bounce(self):
+        """The change of speed that makes it bounce off what it hit, though no faster than it came or than the hit
+        sent it: in a heap, where each hits the next, their speeds would only grow."""
+        if self.shoved:
+            self.shoved, self.hit, self.hits, self.kick = False, numpy.zeros(3), 0, self.sent - self.speed
+            return self.kick
+        way = self.hit / numpy.linalg.norm(self.hit)
+        after = float(self.speed @ way)
+        before = after - float(numpy.linalg.norm(self.hit))
+        # a hit that stops it dead leaves it no speed away from what it hit: a little is the solver pushing it out
+        slip = way * (after if 0 < after < -0.35 * before else 0.0)
+        speed = self.speed - slip + (self.hit - slip) * self.spec["bounce"]
+        most = max(float(numpy.linalg.norm(self.came)), float(numpy.linalg.norm(self.speed)))
+        self.kick = speed * min(1.0, most / max(float(numpy.linalg.norm(speed)), 1e-9)) - self.speed
+        self.hit, self.hits = numpy.zeros(3), 0
+        return self.kick
+
+
+def rigid(a, b):
+    """The move and turn that best take the points `a` to `b`."""
+    ma, mb = a.mean(axis=0), b.mean(axis=0)
+    u, _, v = numpy.linalg.svd((a - ma).T @ (b - mb))
+    turn = v.T @ numpy.diag([1, 1, numpy.sign(numpy.linalg.det(v.T @ u.T)) or 1]) @ u.T
+    return Matrix.Translation(mb) @ Matrix(turn.tolist()).to_4x4() @ Matrix.Translation(-ma)
+
+
+def turned_by(a, b):
+    """The turn that takes the quaternion `a` to `b`, the short way: its axis times its angle."""
+    d = b @ a.inverted()
+    v = numpy.array((d.x, d.y, d.z)) * (-1 if d.w < 0 else 1)
+    size = float(numpy.linalg.norm(v))
+    return v * (2 * math.asin(min(size, 1.0)) / size) if size > 1e-7 else numpy.zeros(3)
+
+
+def gone_on(loc, turn, speed, spin, seconds):
+    """Where something is `seconds` after (or, less than 0, before) it is at `loc`, turned by `turn`."""
+    angle = float(numpy.linalg.norm(spin)) * seconds
+    return Vector(numpy.array(loc) + speed * seconds), \
+        (Quaternion(Vector(spin), angle) if angle else Quaternion()) @ turn
+
+
+def hull(at, axes):
+    """What the solver has for the points: a box when they are one, else a convex mesh around them, SKIN smaller, about
+    its centre of mass. Returns its mesh, how its axes are turned, its kind and its skin; that centre; its volume."""
+    import bmesh  # Blender's own
+
+    _, _, ways = numpy.linalg.svd(at - at.mean(axis=0), full_matrices=False)
+    if len(at) > 2 and numpy.ptp(at @ ways[2]) < 0.6 * numpy.ptp(at @ axes, axis=0).min():
+        axes = ways.T * [1, 1, numpy.linalg.det(ways)]  # thin, though not along its own axes: along it and straight off it
+    own = at @ axes
+    low, high = own.min(axis=0), own.max(axis=0)
+    size = float((high - low).max())
+    if size <= 0:
+        raise SystemExit("physics: a falling model has no size")
+    # a card or a sheet is made thick enough not to be through another between two of the solver's steps
+    off = numpy.maximum(min(SKIN, size / 10) - (high - low) / 2, 0)
+    if off.any():
+        own = numpy.concatenate([own - off, own + off])
+        low, high = low - off, high + off
+    half = (high - low) / 2
+    skin = min(SKIN, float(half.min()) / 4)
+    middle = (low + high) / 2
+    if numpy.all(numpy.abs(numpy.abs(own - middle) - half) < size * 1e-3) and len({tuple(p) for p in own > middle}) == 8:
+        # box against box is what Bullet does best: flat on flat, where a hull lands on one corner and hops
+        return (box_mesh(half), Matrix(axes.tolist()).to_quaternion(), "BOX", skin), axes @ middle, float(half.prod()) * 8
+    own = (own - (low + high) / 2) * (1 - skin / half) + (low + high) / 2
+    bm = bmesh.new()
+    for v in own @ axes.T:
+        bm.verts.new(v)
+    bmesh.ops.convex_hull(bm, input=bm.verts)
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+    volume, middle = 0.0, Vector()
+    inside = sum((v.co for v in bm.verts), Vector()) / len(bm.verts)
+    for f in bm.faces:
+        a, b, c = (v.co - inside for v in f.verts[:3])
+        v = abs(a.dot(b.cross(c))) / 6
+        volume, middle = volume + v, middle + (a + b + c) / 4 * v
+    if volume <= 0:
+        raise SystemExit("physics: a falling model has no volume, nor a surface to give one")
+    middle = inside + middle / volume
+    bmesh.ops.translate(bm, verts=bm.verts, vec=-middle)
+    mesh = bpy.data.meshes.new("body")
+    bm.to_mesh(mesh)
+    bm.free()
+    return (mesh, Quaternion(), "CONVEX_HULL", skin), numpy.array(middle), volume
+
+
+def box_mesh(half):
+    mesh = bpy.data.meshes.new("box")
+    mesh.from_pydata([[x * half[0], y * half[1], z * half[2]] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], [],
+                     [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)])
+    return mesh
+
+
+class Wall:
+    """A model that does not fall, for the others to fall on, in its real shape: one that stands still, `rides` on an
+    object that moves without changing its size, or bends, its vertices put in place on each step."""
+
+    def __init__(self, meshes, rides=None, bends=False, until=math.inf):
+        self.meshes, self.rides, self.bends = meshes, rides, bends
+        self.until = until  # when it is let go itself, in seconds of the shot: from then on it is a Body
+        self.at, (self.faces, sides, _) = points(meshes), triangles(meshes)
+        self.faces[sides < 0] = self.faces[sides < 0][:, ::-1]  # a mirrored part's run the other way round
+
+    def shape(self, starts):
+        """Work out what the solver has for it: a slab for each large flat face, and a mesh of the rest. `starts` is where
+        what falls is let go, as this wall has it."""
+        self.origin = self.rides.matrix_world.copy() if self.rides else Matrix.Identity(4)
+        loc, turn, _ = self.origin.decompose()
+        m = numpy.array(Matrix.LocRotScale(loc, turn, None).inverted())  # its size stays in its vertices
+        at, tris = self.at @ m[:3, :3].T + m[:3, 3], self.faces
+        found, tris = ([], tris) if self.bends else slabs(at, tris, starts)
+        self.shapes = [(mesh, kind, middle, axes) for mesh, axes, kind, middle in found]
+        if len(tris):
+            self.keep, tris = thinned(at, tris)
+            mesh = mesh_of(len(self.keep), tris)
+            mesh.vertices.foreach_set("co", at[self.keep].astype(numpy.float32).ravel())
+            mesh.update()
+            self.shapes.append((mesh, "MESH", Vector(), Quaternion()))
+        self.at = self.faces = None  # not kept, for the memory
+
+    def add(self, world):
+        self.solids = []
+        for mesh, kind, middle, axes in self.shapes:
+            o = solid(world, mesh, kind, "PASSIVE", 0.0)
+            o.rigid_body.kinematic, o.rigid_body.use_deform = bool(self.rides or self.bends), self.bends
+            self.solids.append((o, middle, axes))
+        self.stand(*self.origin.decompose()[:2])
+
+    def stand(self, loc, turn):
+        for o, middle, axes in self.solids:
+            stand_at(o, loc + turn @ middle, turn @ axes)
+
+    def bend(self, at):
+        shape = self.shapes[0][0]  # one that bends has no slabs
+        shape.vertices.foreach_set("co", at.astype(numpy.float32).ravel())
+        shape.update()
+
+
+class Bends:
+    """The walls that bend, on each step, and between two as they go straight from one to the next. To the solver what
+    bends does not move, it is only somewhere else at once, and flings away what it is then too deep in: so while a body
+    is near, a frame is no longer than such a wall takes to go twice SKIN."""
+    LEAST = 0.001  # seconds
+
+    def __init__(self, walls, times):
+        self.walls, self.times, self.known = [w for w in walls if w.bends], times, {}
+
+    def on(self, k):
+        """Each wall's vertices on step `k`."""
+        if k not in self.known:
+            bpy.context.scene.frame_set(k + 1)
+            self.known = {j: at for j, at in self.known.items() if j >= k - 1}  # two at a time, for the memory
+            self.known[k] = [points(w.meshes)[w.keep] for w in self.walls]
+        return self.known[k]
+
+    def between(self, t):
+        k = min(max(int(numpy.searchsorted(self.times, t, side="right")), 1), len(self.times) - 1)
+        return self.on(k - 1), self.on(k), self.times[k - 1], self.times[k]
+
+    def stand(self, t):
+        if self.walls:
+            before, after, a, b = self.between(t)
+            share = min(max((t - a) / (b - a), 0.0), 1.0)
+            for w, p, q in zip(self.walls, before, after):
+                w.bend(p + (q - p) * share)
+
+    def longest(self, t, bodies):
+        """How long the frame from `t` on may be."""
+        if not self.walls or t >= self.times[-1]:
+            return math.inf
+        out = math.inf
+        before, after, a, b = self.between(t)
+        for p, q in zip(before, after):
+            far = float(numpy.linalg.norm(q - p, axis=1).max())
+            low, high = numpy.minimum(p.min(axis=0), q.min(axis=0)), numpy.maximum(p.max(axis=0), q.max(axis=0))
+            if far > 0 and any(numpy.linalg.norm(x.at - numpy.clip(x.at, low, high)) < x.size + 10 * SKIN
+                               for x in bodies if x.free):
+                out = min(out, max(2 * SKIN * (b - a) / far, self.LEAST))
+        return out
+
+
+SLABS = 64  # a wall has slabs on this many of its flat faces, the largest
+DEEP = 16 * SKIN  # and each is no deeper than this
+
+
+def joined(n, pairs):
+    """For each of `n` things the least number of those it is one with, by the pairs that are."""
+    group = numpy.arange(n)
+    while len(pairs):
+        least = numpy.minimum(group[pairs[:, 0]], group[pairs[:, 1]])
+        now = group.copy()
+        for k in (0, 1):
+            numpy.minimum.at(now, group[pairs[:, k]], least)
+        now = now[now]
+        if (now == group).all():
+            break
+        group = now
+    return group
+
+
+def inside(shape, at):
+    """Whether a point is inside a closed shape: a line from it goes through the surface an odd number of times."""
+    way, hits = Vector((0.123, 0.271, 0.955)).normalized(), 0  # along no side a model is likely to have
+    while hits < 1000:
+        at = shape.ray_cast(at, way)[0]
+        if at is None:
+            break
+        at, hits = at + way * SKIN / 100, hits + 1
+    return hits % 2 == 1
+
+
+def slabs(at, tris, starts):
+    """A slab under each large flat face of a mesh, for what lands flat on it: Bullet meets a mesh a triangle and a corner
+    at a time, and a box then hops and slides off. Only for a face that has no hole or bay, as it is filled. `starts` is
+    where what falls is let go. Returns each one's mesh, how it is turned, its kind and its middle; and the triangles of
+    the rest."""
+    _, same = numpy.unique(numpy.round(at / (numpy.ptp(at, axis=0).max() * 1e-5)), axis=0, return_inverse=True)
+    same = same.reshape(-1)  # where a file splits a vertex, for its normals say, it is one all the same
+    off = numpy.cross(at[tris[:, 1]] - at[tris[:, 0]], at[tris[:, 2]] - at[tris[:, 0]])
+    area = numpy.linalg.norm(off, axis=1)
+    good = area > area.sum() * 1e-9
+    tris, off, area = tris[good], off[good] / area[good][:, None], area[good] / 2
+    if not len(tris):
+        return [], tris
+    shape, rest = BVHTree.FromPolygons(at.tolist(), tris.tolist()), numpy.ones(len(tris), dtype=bool)
+    # the triangles either side of an edge are of one face when they are of one plane
+    edges = numpy.sort(same[tris[:, [0, 1, 1, 2, 2, 0]]].reshape(-1, 2), axis=1)
+    whose = numpy.repeat(numpy.arange(len(tris)), 3)
+    order = numpy.lexsort(edges.T)
+    edges, whose = edges[order], whose[order]
+    pairs = numpy.column_stack([whose[:-1], whose[1:]])[(edges[:-1] == edges[1:]).all(axis=1)]
+    # a shell with no open edge is solid, unless something that falls starts inside it: then it is a room
+    shell = joined(len(tris), pairs)
+    _, first, times = numpy.unique(edges, axis=0, return_index=True, return_counts=True)
+    closed = numpy.ones(len(tris), dtype=bool)
+    closed[shell[whose[first[times % 2 == 1]]]] = False
+    closed = closed[shell] & (not any(inside(shape, p) for p in starts))
+    pairs = pairs[(off[pairs[:, 0]] * off[pairs[:, 1]]).sum(axis=1) > 0.99999]
+    face = joined(len(tris), pairs)
+    out, size = [], numpy.bincount(face, weights=area)
+    for k in numpy.argsort(-size, kind="stable")[:SLABS]:
+        if size[k] < max(size.sum() * 0.005, (8 * SKIN) ** 2):
+            break
+        mine = face == k
+        z = off[mine][0]
+        x = numpy.cross(z, (1.0, 0, 0) if abs(z[0]) < 0.9 else (0, 1.0, 0))
+        x /= numpy.linalg.norm(x)
+        axes = numpy.column_stack([x, numpy.cross(z, x), z])
+        own = at[numpy.unique(tris[mine])] @ axes
+        if numpy.ptp(own[:, 2]) > SKIN:  # it bends a little at each edge
+            continue
+        rim = around(own[:, :2])
+        if len(rim) < 3 or area_of(rim) - size[k] > max(area_of(rim) * 1e-5, SKIN ** 2 / 4):  # something is missing
+            continue
+        # turned along the side that makes the smallest rectangle around it
+        turns = []
+        for a, b in zip(rim, numpy.roll(rim, -1, axis=0)):
+            c, d = (b - a) / max(numpy.linalg.norm(b - a), 1e-12)
+            way = numpy.array([[c, -d], [d, c]])
+            turns.append((numpy.ptp(rim @ way, axis=0).prod(), way))
+        whole, way = min(turns, key=lambda t: t[0])
+        rim, axes = rim @ way, numpy.column_stack([axes[:, :2] @ way, z])
+        low, high = rim.min(axis=0), rim.max(axis=0)
+        # as deep as the model is there, up to DEEP, or something thin and fast is through it between two steps. One that is
+        # not closed may be a sheet, or a room seen from inside, which a slab sticks into: where nothing is close behind it
+        # is only SKIN deep
+        start = float(own[:, 2].min()) - SKIN / 10
+        behind = [shape.ray_cast(Vector(axes @ [*(rim.mean(axis=0) * (1 - k) + p * k), start]), Vector(-z))[3]
+                  for p in rim for k in (0.0, 0.5, 0.95)]
+        far, else_ = (DEEP, DEEP) if closed[mine].all() else (4 * SKIN, SKIN)
+        deep = max(min(SKIN if d is None else d if d <= far else else_ for d in behind), SKIN / 10)
+        half = numpy.array([*(high - low) / 2, deep / 2])
+        middle = numpy.array([*(low + high) / 2, float(own[:, 2].max()) - deep / 2])
+        if area_of(rim) > 0.98 * whole:
+            mesh, kind = box_mesh(half), "BOX"
+        else:
+            mesh, kind = bpy.data.meshes.new("slab"), "CONVEX_HULL"
+            mesh.from_pydata([[*(p - middle[:2]), z] for z in (-deep / 2, deep / 2) for p in rim], [], [])
+        rest &= ~mine
+        out.append((mesh, Matrix(axes.tolist()).to_quaternion(), kind, Vector(axes @ middle)))
+    return out, tris[rest]
+
+
+def around(at):
+    """The corners of the convex outline of points in a plane, in order."""
+    at = numpy.unique(at, axis=0)
+    out = []
+    for line in (at, at[::-1]):
+        half = []
+        for p in line:
+            while len(half) > 1 and (half[-1][0] - half[-2][0]) * (p[1] - half[-2][1]) \
+                    <= (half[-1][1] - half[-2][1]) * (p[0] - half[-2][0]):
+                half.pop()
+            half.append(p)
+        out += half[:-1]
+    return numpy.array(out)
+
+
+def area_of(rim):
+    x, y = rim.T
+    return abs(float((x * numpy.roll(y, -1) - y * numpy.roll(x, -1)).sum())) / 2
+
+
+def thinned(at, tris):
+    """The vertices to keep of a mesh so that it has at most FINEST, one in each cell of a grid, and its triangles
+    between them."""
+    cell = float(numpy.linalg.norm(at.max(axis=0) - at.min(axis=0))) / 1000
+    if len(at) > FINEST and not cell:
+        raise SystemExit("physics: a model that grows from nothing is too detailed to be hit; start it at a small size")
+    keep, to = numpy.arange(len(at)), numpy.arange(len(at))
+    while len(keep) > FINEST:
+        cells = numpy.floor((at - at.min(axis=0)) / cell).astype(numpy.int64)
+        _, keep, to = numpy.unique(cells @ [1, 1 << 20, 1 << 40], return_index=True, return_inverse=True)
+        cell *= 1.4
+    tris = to.reshape(-1)[tris]
+    return keep, tris[(tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 2] != tris[:, 0])]
+
+
+def solid(world, mesh, shape, kind, skin):
+    o = bpy.data.objects.new("solid", mesh)
+    o.rotation_mode = "QUATERNION"
+    world.collection.objects.link(o)
+    r = o.rigid_body
+    r.type, r.collision_shape, r.use_margin, r.collision_margin = kind, shape, True, skin
+    r.friction, r.restitution = 0.6, 0.0
+    return o
+
+
+def stand_at(o, loc, turn):
+    o.location, o.rotation_quaternion = loc, turn
+
+
+def tumble(job):
+    """Work out how the models that fall do, with Blender's rigid-body solver (Bullet), and write where each is on
+    every step. `fall` has the time of each step and the bodies: each an asset, or a part of it, that is let go at
+    `from` and stopped at `until`."""
+    spec, out = job["fall"], Path(job["out"])
+    _, _, floor, parts, _, _ = stand({**job, "ground": True})  # the ground stops them, seen or not
+    scene, times = bpy.context.scene, spec["times"]
+    metre = bpy.data.objects[HOLDER].scale.x  # in the units of the scene, where all models are of one size
+    frame = {t: k for k, t in enumerate(times, start=1)}
+    clips, moving = set(job["motion"]), {*job["motion"], *job["placed"]}
+    bodies = []
+    for b in spec["bodies"]:
+        body = Body(b, parts)
+        scene.frame_set(frame[b["from"]])
+        lead = None if b["lead"] is None else ([frame[t] for t in b["lead"]], b["lead"][1] - b["lead"][0])
+        body.let_go(lead if b["asset"] in moving else None, b["part"] is None and b["asset"] in clips)
+        bodies.append(body)
+    scene.frame_set(1)
+    walls = []
+
+    def wall(aid, meshes, on, until=math.inf):
+        """The walls these meshes of an asset are, which move with the object `on` unless a clip moves each by itself."""
+        if aid not in clips:
+            walls.append(Wall(meshes, on if aid in moving else None, until=until))
+        else:
+            for m in meshes:
+                bent = bool(m.modifiers or m.data.shape_keys or m.parent_type == "ARMATURE")
+                walls.append(Wall([m], None if bent else m, bent, until))
+    loose = {m for b in bodies for m in b.meshes}
+    for aid, meshes in parts.items():
+        if any(m not in loose for m in meshes):
+            wall(aid, [m for m in meshes if m not in loose], bpy.data.objects[aid])
+    first = min(b.spec["from"] for b in bodies)
+    for b in bodies:
+        if b.spec["from"] > first:  # until it falls it is in the way as it is
+            wall(b.spec["asset"], b.meshes, b.top, b.spec["from"])
+    # where all that moves is on each step
+    tracks = {w: [] for w in walls if w.rides}
+    for k in range(1, len(times) + 1) if tracks else ():
+        scene.frame_set(k)
+        for w, track in tracks.items():
+            track.append(w.rides.matrix_world.copy())
+    scene.frame_set(1)
+    for w in walls:
+        if w.rides and any(abs(a - b) > 1e-3 * abs(b) for m in tracks[w]
+                           for a, b in zip(m.to_scale(), tracks[w][0].to_scale())):
+            w.rides, w.bends = None, True  # it grows: the solver keeps a shape's size, so its vertices move instead
+            del tracks[w]
+
+    # Bullet works best with things that fall as they do around us, whatever their size: a scene where a metre is
+    # `metre` units is worked out in a time of its own, in which gravity is GRAVITY units
+    pace = metre ** 0.5
+    for b in bodies:
+        b.ready(pace)
+    for w in walls:
+        starts = []
+        for b in bodies:
+            loc, turn, _ = (tracks[w][frame[b.spec["from"]] - 1] if w.rides else Matrix.Identity(4)).decompose()
+            starts.append(turn.inverted() @ (Vector(b.middle) - loc))
+        w.shape(starts)
+    most = max(b.volume for b in bodies)
+
+    def along(track, t):
+        """Where something is at the time `t` of the solver, between the steps either side: its place and turn."""
+        t /= pace
+        k = min(max(int(numpy.searchsorted(times, t, side="right")), 1), len(track) - 1)
+        share = min(max((t - times[k - 1]) / (times[k] - times[k - 1]), 0.0), 1.0)
+        (a, p, _), (b, q, _) = track[k - 1].decompose(), track[k].decompose()
+        return a.lerp(b, share), p.slerp(q, share)
+
+    agenda = {t * pace: k for k, t in enumerate(times)}  # the times to stop at: each step's, and others, with None
+    steps = numpy.zeros((len(times), len(bodies), 7), dtype=numpy.float32)
+    for k, b in enumerate(bodies):
+        steps[:, k] = (*b.at, *b.turn)
+    told = t0 = time.perf_counter()
+    done = 0
+
+    def run(solver, on, bends, falls, end):
+        """Go on to the time `end`, with the walls `on` and the bodies that fall."""
+        nonlocal told, done
+
+        def go(t):
+            for w in on:
+                if w.rides:
+                    w.stand(*along(tracks[w], t))
+            bends.stand(t)
+            for b in falls:
+                b.stand(t)
+            graph = solver.go(t)
+            for b in falls:
+                b.read(graph, t)
+        while agenda and min(agenda) <= end:
+            t, over = min(agenda), []
+            left = t if solver.now is None else t - solver.now
+            soon = t
+            if solver.now is not None:
+                soon = min(t, solver.now + LONGEST, solver.now + bends.longest(solver.now, falls))
+                hit = [b for b in falls if b.due()]
+                if hit and left > 1e-4:
+                    over = [b for b in hit if b.settled()][:KICKS]
+                    soon = min(soon, solver.now + (KICK if over else SETTLE))
+                elif any(b.lively() for b in falls):  # what may bounce is watched closely
+                    soon = min(soon, solver.now + WATCH)
+            if over:
+                solver.kick(over, soon - solver.now)
+            if soon < t - 1e-6:
+                go(soon)
+                continue
+            step = agenda.pop(t)
+            if solver.now is None or left > 1e-6:
+                go(t)
+            if step is None:
+                continue
+            for k, b in enumerate(bodies):
+                if b in falls:
+                    steps[step, k] = (*b.at, *b.turn)
+            done += 1
+            if time.perf_counter() - told > STEP_EVERY or done == len(times):
+                told = time.perf_counter()
+                say(event="step", n=done, of=len(times), ms=round((told - t0) * 1000))
+
+    # The solver keeps the shape a body starts with. So for each time that something is let go there is a new one, in which
+    # that is a Body and no longer a Wall, and what falls already falls on as it did.
+    solver, on, bends, falls = None, [], None, []
+    for at in sorted({b.gone for b in bodies}):
+        late = [b for b in bodies if b.spec["from"] * pace == at]
+        if solver:
+            agenda.setdefault(at - 0.005, None)  # the last frame is short: its speed is read at the end of it
+            run(solver, on, bends, falls, at)
+            solver.end()
+        falls = [*falls, *late]
+        lead = max(b.short() for b in falls)
+        for b in falls:
+            b.hand_over(at, lead)
+        agenda.update({t: agenda.get(t) for t in (*(at - k * lead for k in (3, 2, 1)), at, at + lead)})
+        solver, on = Solver(floor), [w for w in walls if w.until * pace > at]
+        for w in on:
+            w.add(solver.world)
+        for b in falls:
+            b.add(solver, most)
+        for b in falls:
+            b.within = b.meets(falls, 3 * SKIN) | b.meets(b.within, SKIN / 4)
+        bends = Bends(on, [t * pace for t in times])
+    run(solver, on, bends, falls, math.inf)
+    if not numpy.isfinite(steps).all():
+        raise SystemExit("physics: the solver lost a falling model; start its models apart from each other")
+    out.mkdir(parents=True, exist_ok=True)
+    numpy.save(out / "steps.npy", steps)
+    (out / "physics.json").write_text(json.dumps({
+        "times": times, "floor": floor, "bodies": [
+            {"asset": b.spec["asset"], "part": b.spec["part"], "from": b.spec["from"], "middle": b.middle.tolist(),
+             "stood": [list(row) for row in b.stood], "under": b.under, "shell": b.shell.tolist()} for b in bodies]}), encoding="utf-8")
+
+
 CELLS = 1_500_000  # the most a simulation has: a larger space is worked out in larger cells
 STEP_EVERY = 15.0  # seconds between two reports of how far it is
 
@@ -1034,7 +1903,7 @@ def simulate(job):
     _, radius, floor, parts, _, _ = stand(job)
     scene = bpy.context.scene
     meshes = chosen(spec["asset"], spec["parts"], parts)
-    moves = spec["asset"] in job["motion"] or spec["asset"] in job["placed"]
+    moves = spec["asset"] in {*job["motion"], *job["placed"], *FALLS}
     lows, highs = [], []
     for k in {*range(1, spec["on"], 3), spec["on"]} if moves else (1,):  # where it is while it gives any off
         scene.frame_set(k)
@@ -1301,24 +2170,21 @@ def mixed(mat, other):
     return m
 
 
-def cut(fx, meshes, ride):
-    """Cut the meshes at a plane that moves in from the side named, on the asset so the cut moves with it: at 0 it
-    stands clear of the meshes, at 1 it has passed them all, and it rides along with what a clip carries (`ride`,
-    from riding). An open cut hides what is past the plane in the materials, so what is inside shows; a filled one
-    cuts with Blender's exact boolean, which closes the cut face of a closed mesh (a solid section)."""
-    asset = bpy.data.objects[fx["asset"]]
+def cut(fx, meshes, on, middles, low, high):
+    """Cut the meshes at a plane that moves in from the side named, `on` what they move with so the cut moves with it:
+    at 0 it stands clear of the meshes, at 1 it has passed them all, and it rides along with their middle on each frame,
+    from which they reach from `low` to `high` (see Ride). An open cut hides what is past the plane in the materials, so
+    what is inside shows; a filled one cuts with Blender's exact boolean, which closes the cut face of a closed mesh (a
+    solid section)."""
     bpy.context.scene.frame_set(1)
     axis, sign = SIDES[fx["side"]]
-    # a model a clip carries (a walk) takes its cut along: the plane rides with its middle, and sweeps as far as
-    # its limbs reach over the shot
-    middles, low, high = ride
     edge = [float(m[axis] + cut_at(v, low, high, axis, sign)) for v, m in zip(fx["track"], middles)]
     if fx.get("fill"):
-        filled(fx, meshes, asset, middles, float(max(high - low)) * 2, axis, sign, edge)
+        filled(fx, meshes, on, middles, float(max(high - low)) * 2, axis, sign, edge)
         return
     plane = bpy.data.objects.new(f"{fx['asset']} cut", None)
     bpy.context.scene.collection.objects.link(plane)
-    plane.parent = asset
+    plane.parent = on
     for n, e in enumerate(edge, start=1):
         plane.location = Vector([e if k == axis else 0.0 for k in range(3)])
         plane.keyframe_insert("location", frame=n)
@@ -1340,7 +2206,7 @@ def cut(fx, meshes, ride):
 
 def cut_at(v, low, high, axis, sign):
     """Where along its axis a cut of `v` stands, on something that reaches from `low` to `high`: at 0 and at 1 clear
-    of it by its largest side, so that a limb that for a moment reaches further (see riding) is whole at 0 and gone
+    of it by its largest side, so that a limb that for a moment reaches further (see Ride) is whole at 0 and gone
     at 1."""
     v, clear = numpy.asarray(v), max(high - low)
     along = v * (high[axis] - low[axis]) + numpy.where(v <= 0, -clear, numpy.where(v >= 1, clear, 0.0))
@@ -1354,28 +2220,85 @@ def in_asset(asset, meshes):
     return points(meshes) @ m[:3, :3].T + m[:3, 3]
 
 
-def riding(asset, meshes, frames, poses):
-    """Where the meshes are, in the asset's space: their middle (the mean of their vertices, which a swinging arm
-    hardly moves) on each frame, and how far below and above it they reach along each axis, with a little to spare.
-    For a model a clip carries that is over `poses`, those at the framing times: the same whichever frames are drawn,
-    so a preview cuts where the render does. With none, it is where it is on the first frame throughout."""
-    def spans():  # its middle, and how far it reaches below and above it
-        at = in_asset(asset, meshes)
-        middle = at.mean(axis=0)
-        return middle, at.min(axis=0) - middle, at.max(axis=0) - middle
-    drawn, seen = [], []
-    for n in range(1, (frames if poses else 1) + 1):
+class Ride:
+    """What a cut moves with: the asset, and in it the middle of the meshes it cuts (the mean of their vertices, which a
+    swinging arm hardly moves), from which they reach from `low` to `high`, with a little to spare. For a model a clip
+    carries, that is over the framing times: the same whichever frames are drawn, so a preview cuts where the render
+    does. Else it is where it is throughout.
+
+    Parts that fall take their piece of the cut along, as it was when they were let go, and the rest is cut as if
+    nothing fell. So the middle is that of what stays, or, when all of it falls, of what is let go last."""
+
+    def __init__(self, job, fx, meshes, poses):
+        self.asset, self.meshes, self.frames = bpy.data.objects[fx["asset"]], meshes, len(fx["track"])
+        self.clip, self.moves = (fx["asset"] in (job.get(k) or {}) for k in ("motion", "placed"))
+        self.loose = [(b, mine) for b in FALLS.get(fx["asset"], []) if b.part
+                      for mine in [[m for m in meshes if m in b.meshes]] if mine]
+        self.loose.sort(key=lambda x: x[0].start)
+        gone = {m for _, mine in self.loose for m in mine}
+        self.rest = [m for m in meshes if m not in gone]
+        self.by = self.rest or self.loose[-1][1]
+        clock = job["physics"]["clock"] if self.loose else []
+        times = clock[self.frames:self.frames + len(poses)]
+        if self.clip:
+            self.middles = [self.at(n)[0] for n in range(1, self.frames + 1)]
+        else:
+            self.middles = None
+        seen = []
+        for k, pose in enumerate(poses if self.clip else poses[:1] if self.loose else [{}]):
+            pose_as(pose)
+            here = [m for m in meshes if m not in gone] + [m for b, mine in self.loose if times[k] <= b.start
+                                                           for m in mine]
+            if here:
+                middle, at = in_asset(self.asset, self.by).mean(axis=0), in_asset(self.asset, here)
+                seen.append((at.min(axis=0) - middle, at.max(axis=0) - middle))
+                self.middles = self.middles or [middle] * self.frames
+        below, above = numpy.min([a for a, _ in seen], axis=0), numpy.max([b for _, b in seen], axis=0)
+        spare = (float(max(above - below)) or 1.0) * 1e-3
+        self.low, self.high = below - spare, above + spare
+        self.homes = {}  # where the asset, and the middle in it, are as each part is let go: a framing time
+        for b, _ in self.loose:
+            pose_as(poses[min(range(len(times)), key=lambda k: abs(times[k] - b.start))])
+            self.homes[b] = self.asset.matrix_world.copy(), in_asset(self.asset, self.by).mean(axis=0)
+        self.clock = clock
+        bpy.context.scene.frame_set(1)
+
+    def at(self, n):
         bpy.context.scene.frame_set(n)
-        drawn.append(spans())
-    for pose in poses:
-        pose_as(pose)
-        seen.append(spans())
-    bpy.context.scene.frame_set(1)
-    middles = [middle for middle, _, _ in drawn]
-    below, above = (numpy.array([s[k] for s in seen or drawn]) for k in (1, 2))
-    below, above = below.min(axis=0), above.max(axis=0)
-    spare = (float(max(above - below)) or 1.0) * 1e-3
-    return middles + [middles[-1]] * (frames - len(middles)), below - spare, above + spare
+        return in_asset(self.asset, self.by).mean(axis=0), self.asset.matrix_world.copy()
+
+    def pieces(self):
+        """What each piece of the cut stands on, the meshes it cuts, and their middle on each frame."""
+        out = [(self.asset, self.rest, self.middles)] if self.rest else []
+        spaces = {}
+        for b, mine in self.loose:
+            o = bpy.data.objects.new(f"{self.asset.name} piece", None)
+            bpy.context.scene.collection.objects.link(o)
+            home, middle = self.homes[b]
+            spaces[b] = o, home, [None]
+            out.append((o, mine, [middle if t >= b.start else m for t, m in zip(self.clock, self.middles)]))
+        for n in range(1, self.frames + 1) if spaces else ():
+            bpy.context.scene.frame_set(n)
+            for b, (o, home, prev) in spaces.items():
+                m = b.fallen() @ home if self.clock[n - 1] >= b.start else self.asset.matrix_world
+                prev[0] = matrix_keys(o, m, prev[0], n)
+        bpy.context.scene.frame_set(1)
+        return out
+
+    def seen(self, spots, whose, meshes, t):
+        """The spots as the cut sees them at the time `t`, on whose pose the models stand: from its middle, along the
+        asset's axes. `whose` says which of the `meshes` each is on."""
+        def within(m, at):
+            m = numpy.array(m.inverted())
+            return at @ m[:3, :3].T + m[:3, 3]
+        middle = in_asset(self.asset, self.by).mean(axis=0) if self.clip else self.middles[0]
+        out = within(self.asset.matrix_world, spots) - middle
+        for b, mine in self.loose:
+            if t >= b.start:
+                here = numpy.isin(whose, [k for k, m in enumerate(meshes) if m in mine])
+                home, was = self.homes[b]
+                out[here] = within(b.fallen() @ home, spots[here]) - was
+        return out
 
 
 def filled(fx, meshes, asset, middles, big, axis, sign, edge):
@@ -1553,16 +2476,28 @@ def stand(job):
         pose_as(poses[0])
     placed = place_assets(job, parts, radius)
     poses = [{**a, **b} for a, b in zip(poses, placed)] if poses and placed else poses or placed
+    level = bpy.data.objects[HOLDER].matrix_world.translation.z  # height 0 of `places`
+    floor = min(floor, level) if job.get("level") else floor
+    swept = None
+    if job.get("physics"):
+        poses, swept, floor = fallen(job, parts, poses)
     # the camera, the lamps and the ground all hold every place the models go
     born = poses[len(poses) - len(job["births"]):] if job.get("births") else []  # the last ones: see emit
     poses = poses[:len(poses) - len(born)]
-    view, reach, low = framed(center, radius, parts, poses)
-    floor = (floor if low is None else min(floor, low)) if job.get("ground", True) else None
+    view, reach, low = framed(center, radius, parts, poses, swept)
+    if not job.get("ground", True):
+        floor = None
+    elif low is not None and swept is None and "fall" not in job:  # but what falls is stopped by the ground as it was
+        floor = min(floor, low)
     return (view, reach), radius, floor, parts, poses, born
 
 
 def main():
     job = job_from_argv()
+    if "fall" in job:
+        tumble(job)
+        say(event="done", ms=round((time.perf_counter() - t_start) * 1000))
+        return
     if "simulate" in job:
         simulate(job)
         say(event="done", ms=round((time.perf_counter() - t_start) * 1000))

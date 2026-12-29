@@ -899,7 +899,7 @@ class ShotCheckResult:
     marks: list[str]  # in order, without start and end
     moves: list[str]  # each camera move as "kind from->to amount"
     warnings: list[str]  # files with no source or licence on record
-    motion: list[str] = field(default_factory=list)  # what moves each asset, as "asset play Walk from->to"
+    motion: list[str] = field(default_factory=list)  # what moves each asset, as "asset play Walk from->to" or "asset fall from->to"
     places: list[str] = field(default_factory=list)  # where each placed asset stands, as "gear at [1.5, 0, 0] size 0.4"
     effects: list[str] = field(default_factory=list)  # each effect, as "body cut front 0.5 [skin] open->close"
 

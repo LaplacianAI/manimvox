@@ -314,7 +314,7 @@ def check_shot(root: Path, name: str) -> tuple[Shot, list[str]]:
                  for m in shot.motion if m.clip and m.clip.unpaired]
     _m, _l, faults = project_presets(root / FOLDER, lambda v, at, errs: hdri_in(root, v, at, errs))
     warnings += [f"{f} (no shot can use it until it is fixed)" for fs in faults.values() for f in fs]
-    return shot, warnings + _units(shot)
+    return shot, warnings + _units(shot) + _drops(shot)
 
 
 UNITS_APART = 100  # models whose files' sizes differ this many times are likely in different units (mm and m)
@@ -336,3 +336,21 @@ def _units(shot: Shot) -> list[str]:
     return [(f"assets {small} and {big} differ about {sizes[big] / sizes[small]:,.0f} times in size in their files "
              f"({sizes[small]:.4g} and {sizes[big]:.4g} along the longest side), likely different units; give each "
              "a size in metres (assets.ID.size) unless that is meant")]
+
+
+DROPS = (0.01, 50)  # metres: a falling model shorter or longer than these is likely in another unit
+
+
+def _drops(shot: Shot) -> list[str]:
+    """A warning for a falling model with no `size` whose file makes it tiny or huge: things fall by their real size,
+    so a cup drawn 80 units high would fall as slowly as a tower."""
+    from .shot import model_size
+
+    out = []
+    for aid in dict.fromkeys(m.asset for m in shot.motion if m.physics):
+        long = None if shot.places.get(aid) and shot.places[aid].size else model_size(shot.assets[aid])
+        if long and not DROPS[0] <= long <= DROPS[1]:
+            out.append(f"{aid} falls as something {long:.4g} m long, its size in its file, so it looks "
+                       f"{'slow' if long > DROPS[1] else 'very quick'}; give it its size in metres (assets.{aid}.size) "
+                       "unless that is meant")
+    return out

@@ -290,7 +290,7 @@ def drifted(fx, radius, floor, start, speed, birth, life, size, phase):
         g["bpy"].context.scene.frame_set(n)
         seen["low"] = min(seen["low"], float(g["points"]([o])[:, 2].min()) - floor)
 
-def framing(center, radius, parts, poses):
+def framing(center, radius, parts, poses, *more):
     seen["view"] = framed(center, radius, parts, poses)
     seen["meshes"] = [m for ms in parts.values() for m in ms]
     return seen["view"]

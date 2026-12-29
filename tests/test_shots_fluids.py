@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from manimvox.shots import fluids
+from manimvox.shots import fluids, sims
 from manimvox.shots.blender_app import BlenderError
 from manimvox.shots.engines import QUALITIES, BlenderEngine, EngineStatus, get_engine
 from manimvox.shots.presets import DESCRIBE_FLUIDS, FLUIDS
@@ -46,7 +46,7 @@ def test_smoke_is_simulated_from_its_first_mark_until_it_has_gone_and_each_frame
     last = round((gone - 1.0) * fluids.RATE) + 1
     assert fx["steps"] == [0, 1, 16, last - 15, last, 0]
     assert fx["left"] == [1, 1, 1, 0.5, 0, 0]  # it thins out, and is never cut off
-    spec = sim["simulate"]
+    spec = sim.job["simulate"]
     assert spec["steps"] == last and spec["on"] == fluids.RATE and spec["asset"] == "box"
     assert set(DESCRIBE_FLUIDS) == set(FLUIDS)
 
@@ -58,10 +58,10 @@ def test_from_the_start_it_is_already_in_the_air_and_the_model_stands_still_unti
     ((_, sim),) = job.sims.items()
     before = round(FLUIDS["smoke"]["before"] * fluids.RATE)
     assert job.input["effects"][0]["steps"] == [before + 1]
-    along = [p[1] for p in sim["placed"]["box"]]
+    along = [p[1] for p in sim.job["placed"]["box"]]
     assert set(along[:before + 1]) == {0.0} and along[before + 10] > 0
     # after the steps comes how the shot opens, which the model is stood by as in a render
-    assert sim["framing_from"] == sim["simulate"]["steps"] == len(along) - 1 and along[-1] == 0
+    assert sim.job["framing_from"] == sim.job["simulate"]["steps"] == len(along) - 1 and along[-1] == 0
 
 
 def test_one_that_gives_nothing_off_is_not_simulated(tmp_path):
@@ -110,7 +110,7 @@ def solver(monkeypatch):
         (out / fluids.DONE).write_text("{}")
         return []
     solver.fails, solver.runs = False, runs
-    monkeypatch.setattr(fluids, "run_job", run)
+    monkeypatch.setattr(sims, "run_job", run)
     monkeypatch.setattr(BlenderEngine, "_app", lambda self: Path("blender"))
     return solver
 
@@ -137,15 +137,15 @@ def test_a_simulation_runs_once_whole_or_not_at_all_and_a_farm_gets_only_the_ste
 def test_only_the_newest_simulations_of_a_shot_are_kept_and_all_of_the_last_day(tmp_path, solver):
     root, shot = _shot(tmp_path, [SMOKE])
     folders, now = [], time.time()
-    for k in range(fluids.KEEP + 3):
+    for k in range(sims.KEEP + 3):
         job = _job(root, shot, [1.5], at={"open": 1.0, "close": 2.0 + k / 10})
         get_engine("blender").prepare(job, root, [1])
         folders += job.sims
     assert all((root / f).is_dir() for f in folders)  # a series that uses a shot in many ways finds them all again
     for k, f in enumerate(folders):
-        os.utime(root / f, (now - 2 * fluids.RECENT + k,) * 2)
+        os.utime(root / f, (now - 2 * sims.RECENT + k,) * 2)
     get_engine("blender").prepare(job, root, [1])
-    assert [f for f in folders if (root / f).is_dir()] == folders[-fluids.KEEP - 1:]
+    assert [f for f in folders if (root / f).is_dir()] == folders[-sims.KEEP - 1:]
     half = root / "build" / "shots" / "demo" / ".fluid-0123-999999999-1"  # left by a manimvox that was stopped
     half.mkdir()
     get_engine("blender").prepare(_job(root, shot, [1.5], at={"open": 1.0, "close": 9.0}), root, [1])
@@ -185,12 +185,12 @@ def test_a_jump_is_a_step_of_its_own(tmp_path):
     root, shot = _shot(tmp_path, [SMOKE], motion=[
         {"asset": "box", "move": [5, 0, 0], "from": "open", "to": "close"}])
     ((_, sim),) = _job(root, shot, [1.5], at={"open": 1.0, "close": 2.0}).sims.items()
-    assert sim["simulate"]["jumps"] == []
+    assert sim.job["simulate"]["jumps"] == []
     shot = _again(root, [{**SMOKE, "from": "start"}], motion=[
         {"asset": "box", "move": [5, 0, 0], "from": "open", "to": "close"}])
     ((_, sim),) = _job(root, shot, [1.5], at={"open": 1.01, "close": 1.01}).sims.items()
-    (step,) = sim["simulate"]["jumps"]
-    along = [p[1] for p in sim["placed"]["box"]]
+    (step,) = sim.job["simulate"]["jumps"]
+    along = [p[1] for p in sim.job["placed"]["box"]]
     assert along[step - 2] == 0 and along[step - 1] == 5  # the steps are numbered from 1
 
 
@@ -205,9 +205,9 @@ def test_every_restart_of_a_loop_is_a_jump_though_it_comes_right_on_a_step(tmp_p
                                               "from": "open", "to": "end"}])
         for start in (0.2, 0.6, 1.0, 1.7, 2.0):
             ((_, sim),) = _job(root, shot, [start + 1], at={"open": start, "close": 9.0}, length=10.0).sims.items()
-            at = [t for _, t in sim["motion"]["box"]["track"][:sim["framing_from"]]]
+            at = [t for _, t in sim.job["motion"]["box"]["track"][:sim.job["framing_from"]]]
             back = {k + 1 for k in range(1, len(at)) if at[k] < at[k - 1]}
-            seen, missed = seen + len(back), missed + len(back ^ set(sim["simulate"]["jumps"]))
+            seen, missed = seen + len(back), missed + len(back ^ set(sim.job["simulate"]["jumps"]))
     assert seen > 100 and missed == 0
 
 
@@ -370,7 +370,7 @@ def test_blender_a_loop_that_jumps_back_leaves_no_fire_on_the_way(tmp_path, brie
     # from just before it is at the top; a step after it is back there is smoke at the foot and at the top only
     job = _job(root, shot, [0.3], at={"open": 0.22, "close": 0.36}, length=0.45)
     ((_, sim),) = job.sims.items()
-    cells = _where(tmp_path, job, root, sim["simulate"]["jumps"][0] + 1, levels=True)
+    cells = _where(tmp_path, job, root, sim.job["simulate"]["jumps"][0] + 1, levels=True)
     empty = max(len(run) for run in "".join("x" if c else "." for c in cells).strip(".").split("x"))
     assert empty > len(cells) / 3, cells
 
