@@ -217,9 +217,9 @@ def test_blender_snow_falls_around_a_model_wherever_it_goes(tmp_path):
     assert _apart(snow.crop(ahead), bare.crop(ahead)) > 0.1
 
 
-def _two_bones(path):
+def _two_bones(path, lift=2):
     """A real glTF: two cubes, 2 apart, each on a bone of its own of one skin, and a clip for each bone (Left, Right)
-    that lifts it 2 in 1 s."""
+    that lifts it `lift` in 1 s."""
     import base64
     import struct
 
@@ -228,7 +228,7 @@ def _two_bones(path):
     tris = one + [k + 8 for k in one]
     parts = [b"".join(struct.pack("<3f", *p) for p in pos), struct.pack(f"<{len(tris)}H", *tris),
              b"".join(struct.pack("<4B", 1 + k // 8, 0, 0, 0) for k in range(16)), struct.pack("<4f", 1, 0, 0, 0) * 16,
-             struct.pack("<2f", 0, 1), struct.pack("<6f", 0, 0, 0, 0, 2, 0)]
+             struct.pack("<2f", 0, 1), struct.pack("<6f", 0, 0, 0, 0, lift, 0)]
     kinds = [(5126, 16, "VEC3", {"min": [-0.5] * 3, "max": [2.5, 0.5, 0.5]}), (5123, len(tris), "SCALAR", {}),
              (5121, 16, "VEC4", {}), (5126, 16, "VEC4", {}), (5126, 2, "SCALAR", {"min": [0], "max": [1]}),
              (5126, 2, "VEC3", {})]

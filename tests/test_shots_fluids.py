@@ -146,7 +146,7 @@ def test_only_the_newest_simulations_of_a_shot_are_kept_and_all_of_the_last_day(
         os.utime(root / f, (now - 2 * fluids.RECENT + k,) * 2)
     get_engine("blender").prepare(job, root, [1])
     assert [f for f in folders if (root / f).is_dir()] == folders[-fluids.KEEP - 1:]
-    half = root / "build" / "shots" / "demo" / ".fluid-0123-999999999"  # left by a manimvox that was stopped
+    half = root / "build" / "shots" / "demo" / ".fluid-0123-999999999-1"  # left by a manimvox that was stopped
     half.mkdir()
     get_engine("blender").prepare(_job(root, shot, [1.5], at={"open": 1.0, "close": 9.0}), root, [1])
     assert os.name == "nt" or not half.exists()
@@ -194,6 +194,23 @@ def test_a_jump_is_a_step_of_its_own(tmp_path):
     assert along[step - 2] == 0 and along[step - 1] == 5  # the steps are numbered from 1
 
 
+def test_every_restart_of_a_loop_is_a_jump_though_it_comes_right_on_a_step(tmp_path):
+    from .test_shots_motion import _animated_cube
+
+    root, _ = _shot(tmp_path, [])
+    _animated_cube(root / "research" / "assets" / "m.gltf", lift=6)
+    missed, seen = 0, 0
+    for speed in (0.5, 1, 1.25, 2, 3):
+        shot = _again(root, [SMOKE], motion=[{"asset": "box", "play": "Rise", "loop": True, "speed": speed,
+                                              "from": "open", "to": "end"}])
+        for start in (0.2, 0.6, 1.0, 1.7, 2.0):
+            ((_, sim),) = _job(root, shot, [start + 1], at={"open": start, "close": 9.0}, length=10.0).sims.items()
+            at = [t for _, t in sim["motion"]["box"]["track"][:sim["framing_from"]]]
+            back = {k + 1 for k in range(1, len(at)) if at[k] < at[k - 1]}
+            seen, missed = seen + len(back), missed + len(back ^ set(sim["simulate"]["jumps"]))
+    assert seen > 100 and missed == 0
+
+
 def test_a_preview_says_that_it_simulates(tmp_path, solver, monkeypatch, capsys):
     from manimvox.cli import main
 
@@ -228,6 +245,13 @@ def test_the_question_before_a_farm_render_counts_the_simulation(tmp_path, solve
         render.render_shot(root, "demo", where="farm", engine="blender", times=AT, length=2.0,
                            confirm=lambda q: asked.append(q) or False)
     assert len(solver.runs) == 1 and "12 project files" in asked[0]  # the model, fluid.json and a step for each of 10
+
+
+@pytest.fixture
+def brief(monkeypatch):
+    """Smoke and fire that are gone soon after their second mark, so a test simulates little that it does not see."""
+    for look in FLUIDS.values():
+        monkeypatch.setitem(look, "after", 0.3)
 
 
 def _draw(root, shot, times, out, length=1.2):
@@ -304,7 +328,7 @@ def _where(tmp_path, job, root, step, levels=False):
 
 
 @pytest.mark.blender
-def test_blender_smoke_comes_off_the_part_named_where_it_is(tmp_path):
+def test_blender_smoke_comes_off_the_part_named_where_it_is(tmp_path, brief):
     from .test_shots import _blender
 
     _blender()
@@ -319,7 +343,7 @@ def test_blender_smoke_comes_off_the_part_named_where_it_is(tmp_path):
 
 
 @pytest.mark.blender
-def test_blender_a_flat_model_on_the_ground_burns(tmp_path):
+def test_blender_a_flat_model_on_the_ground_burns(tmp_path, brief):
     from .test_shots import _blender
 
     _blender()
@@ -334,7 +358,7 @@ def test_blender_a_flat_model_on_the_ground_burns(tmp_path):
 
 
 @pytest.mark.blender
-def test_blender_a_loop_that_jumps_back_leaves_no_fire_on_the_way(tmp_path):
+def test_blender_a_loop_that_jumps_back_leaves_no_fire_on_the_way(tmp_path, brief):
     from .test_shots import _blender
     from .test_shots_motion import _animated_cube
 
@@ -349,3 +373,29 @@ def test_blender_a_loop_that_jumps_back_leaves_no_fire_on_the_way(tmp_path):
     cells = _where(tmp_path, job, root, sim["simulate"]["jumps"][0] + 1, levels=True)
     empty = max(len(run) for run in "".join("x" if c else "." for c in cells).strip(".").split("x"))
     assert empty > len(cells) / 3, cells
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize("model", ["skinned", "nested"])
+def test_blender_a_fast_model_leaves_no_gaps_however_it_is_moved(tmp_path, brief, model):
+    from .test_shots import _blender
+    from .test_shots_particles import _two_bones
+
+    _blender()
+    root, _ = _shot(tmp_path, [])
+    path = root / "research" / "assets" / "m.gltf"
+    if model == "skinned":
+        _two_bones(path, lift=12)
+        motion, effect = {"play": "Left", "speed": 6}, SMOKE
+    else:
+        doc = json.loads(path.read_text())  # its core hangs five nodes deep
+        n = len(doc["nodes"])
+        doc["nodes"][0]["children"] = [1, n]
+        doc["nodes"] += [{"name": f"in{k}", "children": [n + k + 1 if k < 3 else 2]} for k in range(4)]
+        path.write_text(json.dumps(doc))
+        motion, effect = {"move": [0, 4, 0]}, {**SMOKE, "parts": ["core"]}
+    shot = _again(root, [effect], motion=[{"asset": "box", "from": "open", "to": "close", **motion}])
+    job = _job(root, shot, [0.5], at={"open": 0.3, "close": 0.5}, length=0.6)
+    cells = _where(tmp_path, job, root, 7, levels=True)
+    trail = "".join("x" if c else "." for c in cells).strip(".")
+    assert len(trail) > len(cells) / 4 and "." not in trail, trail

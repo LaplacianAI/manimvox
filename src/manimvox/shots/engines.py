@@ -412,8 +412,7 @@ class BlenderEngine(RenderEngine):
         for e in shot.effects:
             shown = fluids.track(e, when, times) if e.emit in FLUIDS else None
             if shown and any(shown[0]):
-                folder, sim = fluids.simulation(shot, e, when, lambda steps, aid=e.asset: scene(steps, aid),
-                                                _jumps(shot, when, e.asset), root)
+                folder, sim = fluids.simulation(shot, e, when, lambda steps, aid=e.asset: scene(steps, aid), root)
                 sims[folder] = sim
                 look = {k: v for k, v in FLUIDS[e.emit].items() if k in ("color", "strength", "glow")}
                 data["effects"].append({"asset": e.asset, "kind": "fluid", "folder": folder, "steps": shown[0],

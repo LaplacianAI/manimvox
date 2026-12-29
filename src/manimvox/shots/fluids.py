@@ -12,6 +12,7 @@ import json
 import math
 import os
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -48,11 +49,9 @@ def track(e, when: Timing, times: list[float]) -> tuple[list[int], list[float]] 
     return steps, [round(min(max((gone - t) / OUT, 0.0), 1.0), 6) for t in times]
 
 
-def simulation(shot: Shot, e, when: Timing, scene: Callable[[list[float]], dict], jumps: list[float],
-               root: Path) -> tuple[str, dict]:
+def simulation(shot: Shot, e, when: Timing, scene: Callable[[list[float]], dict], root: Path) -> tuple[str, dict]:
     """The folder of `e`'s simulation, relative to the project, and the bridge's job for it. `scene` gives the
-    models, and the motion of `e`'s, at some times of the shot (see engines.BlenderEngine), and `jumps` when that one is
-    somewhere else from one moment to the next.
+    models, and the motion of `e`'s, at some times of the shot (see engines.BlenderEngine).
 
     It goes on until all of it is gone, though the shot may end sooner, or, when it lasts to the shot's end, to a whole
     second after that. So a shot that gets a frame longer, as an episode's final may be than its draft, does not
@@ -65,16 +64,27 @@ def simulation(shot: Shot, e, when: Timing, scene: Callable[[list[float]], dict]
     n = math.ceil((b - a) * RATE - 1e-6) + 1
     times = [a + k / RATE for k in range(n)]
     look = FLUIDS[e.emit]
-    job = {**scene([max(t, 0.0) for t in times]), "ground": shot.ground,
-           "simulate": {"asset": e.asset, "parts": list(e.parts), "rate": RATE, "steps": n, "amount": e.amount,
-                        "on": n if stop >= when.length else sum(t < stop for t in times),
-                        "jumps": [k + 1 for k in range(1, n) if any(times[k - 1] < j <= times[k] for j in jumps)],
-                        "look": look["flow"]}}
+    job = {**scene([max(t, 0.0) for t in times]), "ground": shot.ground}
+    job["simulate"] = {
+        "asset": e.asset, "parts": list(e.parts), "rate": RATE, "steps": n, "amount": e.amount,
+        "on": n if stop >= when.length else sum(t < stop for t in times),
+        "jumps": _jumps(shot, e.asset, when, times, (job["motion"].get(e.asset) or {}).get("track")),
+        "look": look["flow"]}
     bvh = [m.clip.bvh for m in shot.motion if m.clip and m.clip.bvh]
     files = [file_digest(Path(p)) for p in dict.fromkeys([*shot.assets.values(), *shot.parts, *bvh])]
     bridge = hashlib.sha256(BRIDGE.read_bytes()).hexdigest()
     key = hashlib.sha256(json.dumps([job, files, bridge], sort_keys=True).encode()).hexdigest()[:16]
     return (BUILD / shot.name / f"fluid-{key}").as_posix(), job
+
+
+def _jumps(shot: Shot, aid: str, when: Timing, times: list[float], clips: list | None) -> list[int]:
+    """The steps (from 1) at which the asset is suddenly somewhere else than on the one before: a move between two
+    marks at one time, another clip, a loop that starts over (`clips` has the clip and its time on each step)."""
+    at_once = [when.times[m.start] for m in shot.motion
+               if m.asset == aid and not m.clip and when.times[m.end] <= when.times[m.start]]
+    return [k + 1 for k in range(1, len(times))
+            if any(times[k - 1] < t <= times[k] for t in at_once)
+            or (clips and (clips[k][0] != clips[k - 1][0] or clips[k][1] < clips[k - 1][1]))]
 
 
 def step_file(n: int) -> str:
@@ -103,7 +113,7 @@ def ready(root: Path, sims: dict[str, dict], blender: Callable[[], Path],
         for old in there.parent.glob(".fluid-*"):  # left by one that was interrupted
             if not _alive(old):
                 shutil.rmtree(old, ignore_errors=True)
-        work = there.with_name(f".{there.name}-{os.getpid()}")
+        work = there.with_name(f".{there.name}-{os.getpid()}-{threading.get_ident()}")
         shutil.rmtree(work, ignore_errors=True)
         try:
             run_job({**job, "root": str(root), "out": str(work)}, work, app, lambda e: _told(e, note))
@@ -123,8 +133,8 @@ def _told(event: dict, note: Callable[[str], None]) -> None:
 
 def _alive(work: Path) -> bool:
     """Whether the manimvox that is working in this folder still runs."""
-    pid = work.name.rpartition("-")[2]
-    if not pid.isdigit() or int(pid) == os.getpid():
+    pid = work.name.split("-")[-2]  # .fluid-KEY-PID-THREAD
+    if not pid.isdigit():
         return False
     if os.name == "nt":  # there os.kill ends the process instead of asking: an old folder is left alone
         return True

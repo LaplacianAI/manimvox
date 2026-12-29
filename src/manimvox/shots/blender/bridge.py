@@ -39,8 +39,8 @@ right, up, toward the camera in subject radii, scale]. Only the frames listed in
 place, so a frame in `out` is always whole.
 
 A job with `simulate` draws nothing: it works out the smoke or fire of one effect, {"asset", "parts", "rate" (steps a
-second), "steps", "on" (the steps it is given off in, from the first), "jumps" (the steps before which the asset is
-suddenly somewhere else), "amount", "look" (presets.FLUIDS' flow)}, the asset moving as `motion` and `placed` say on
+second), "steps", "on" (the steps it is given off in, from the first), "jumps" (the steps at which the asset is
+suddenly somewhere else than on the one before), "amount", "look" (presets.FLUIDS' flow)}, the asset moving as `motion` and `placed` say on
 each step, and writes a volume file for each step and fluid.json to `out`.
 
 Each event is printed on its own line as `MANIMVOX {json}`, so the caller reads progress and timings from stdout
@@ -774,10 +774,9 @@ def follow(meshes, poses, birth, read):
     return out
 
 
-def surface(meshes, poses, birth, pick, uv, aid, cuts):
-    """A place on the meshes for each particle as it is born, and the way straight off it there: `pick` chooses a
-    triangle, larger ones more often, and `uv` a point in it. First, which particles there are: none come off what
-    one of the `cuts` has taken away by then."""
+def triangles(meshes):
+    """The meshes' triangles as they are drawn now, by the vertices `points` gives; for each, which way round it runs
+    (-1 for a mirrored part's) and which of the meshes it is of."""
     graph, tris, sides, whose, base = bpy.context.evaluated_depsgraph_get(), [], [], [], 0
     for k, o in enumerate(meshes):
         shown = o.evaluated_get(graph)
@@ -791,7 +790,14 @@ def surface(meshes, poses, birth, pick, uv, aid, cuts):
         tris.append(t.reshape(-1, 3) + base)
         base += len(mesh.vertices)
         shown.to_mesh_clear()
-    tris = numpy.concatenate(tris)
+    return numpy.concatenate(tris), numpy.array(sides), numpy.array(whose)
+
+
+def surface(meshes, poses, birth, pick, uv, aid, cuts):
+    """A place on the meshes for each particle as it is born, and the way straight off it there: `pick` chooses a
+    triangle, larger ones more often, and `uv` a point in it. First, which particles there are: none come off what
+    one of the `cuts` has taken away by then."""
+    tris, sides, whose = triangles(meshes)
     pose_as(poses[0])  # not the frame drawn, whose triangles may be stretched otherwise
     at = points(meshes)
     p, q, r = (at[tris[:, k]] for k in range(3))
@@ -800,7 +806,7 @@ def surface(meshes, poses, birth, pick, uv, aid, cuts):
         raise SystemExit("emit: the asset has no surface to give particles off")
     those = numpy.minimum(numpy.searchsorted(area, pick * area[-1]), len(tris) - 1)
     u, v = numpy.where(uv.sum(axis=1, keepdims=True) > 1, 1 - uv, uv).T[..., None]
-    mine, side, whose = tris[those], numpy.array(sides)[those][:, None], numpy.array(whose)[those]
+    mine, side, whose = tris[those], sides[those][:, None], whose[those]
     asset = bpy.data.objects[aid]
 
     def spot(c):
@@ -1028,10 +1034,9 @@ def simulate(job):
     _, radius, floor, parts, _, _ = stand(job)
     scene = bpy.context.scene
     meshes = chosen(spec["asset"], spec["parts"], parts)
-    scene.render.fps, scene.render.fps_base = spec["rate"], 1.0
-    scene.frame_start, scene.frame_end = 1, n
+    moves = spec["asset"] in job["motion"] or spec["asset"] in job["placed"]
     lows, highs = [], []
-    for k in {*range(1, n + 1, 3), n}:
+    for k in {*range(1, n + 1, 3), n} if moves else (1,):
         scene.frame_set(k)
         at = points(meshes)
         lows.append(at.min(axis=0))
@@ -1049,9 +1054,16 @@ def simulate(job):
     most = math.ceil(float(max(high - low)) / cell)
     cell = float(max(high - low)) / most
     size = numpy.ceil((high - low) / cell - 1e-6) * cell
-    bpy.ops.mesh.primitive_cube_add(size=1, location=(low + size / 2).tolist())
-    space = bpy.context.object
-    space.scale = size.tolist()
+    # the solver works in a scene of its own, so the models are posed for a step before it takes that step
+    solver = bpy.data.scenes.new("solver")
+    solver.render.fps, solver.render.fps_base = spec["rate"], 1.0
+    solver.frame_start, solver.frame_end = 1, n
+    corners = numpy.array([(x, y, z) for x in (0, 1) for y in (0, 1) for z in (0, 1)]) * size + low
+    walls = bpy.data.meshes.new("space")
+    walls.from_pydata(corners.tolist(), [], [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4),
+                                             (1, 5, 7, 3)])
+    space = bpy.data.objects.new("space", walls)
+    solver.collection.objects.link(space)
     mod = space.modifiers.new("space", "FLUID")
     mod.fluid_type = "DOMAIN"
     d = mod.domain_settings
@@ -1065,22 +1077,15 @@ def simulate(job):
     d.dissolve_speed = max(1, round(look["fades"] * spec["rate"]))
     d.cache_type, d.cache_data_format, d.cache_directory = "REPLAY", "OPENVDB", str(out / "cache")
     d.cache_frame_start, d.cache_frame_end = 1, n
-    moves = spec["asset"] in job["motion"] or spec["asset"] in job["placed"]
-    for o in meshes:
-        mod = o.modifiers.new("flow", "FLUID")
-        mod.fluid_type = "FLOW"
-        f = mod.flow_settings
-        f.flow_type, f.flow_behavior = ("BOTH" if look["fuel"] else "SMOKE"), "INFLOW"
-        f.density, f.temperature = min(look["density"] * spec["amount"], 10.0), 1.0
-        f.fuel_amount = look["fuel"] * spec["amount"]
-        f.surface_distance, f.subframes = 1.0, 0
-        if moves:  # places in between, so a quick one leaves no gaps, but none on the way of a jump
-            for k in {1, *(j + by for j in spec["jumps"] for by in (-1, 0, 1))}:
-                f.subframes = 0 if k in spec["jumps"] else 2
-                f.keyframe_insert("subframes", frame=k)
-        for k, on in ((1, True), (spec["on"], True), (spec["on"] + 1, False)):
-            f.use_inflow = on
-            f.keyframe_insert("use_inflow", frame=k)
+    source = Source(meshes, solver)
+    f = source.flow
+    f.flow_type, f.flow_behavior = ("BOTH" if look["fuel"] else "SMOKE"), "INFLOW"
+    f.density, f.temperature = min(look["density"] * spec["amount"], 10.0), 1.0
+    f.fuel_amount = look["fuel"] * spec["amount"]
+    f.surface_distance, f.subframes = 1.0, 0
+    for k, on in ((1, True), (spec["on"], True), (spec["on"] + 1, False)):
+        f.use_inflow = on
+        f.keyframe_insert("use_inflow", frame=k)
     # thinner towards the sides and the top, so none of it ends at a wall
     span = numpy.round(size / cell).astype(int)
     ways = [numpy.arange(m) + 0.5 for m in span]
@@ -1093,7 +1098,10 @@ def simulate(job):
     told = t0 = time.perf_counter()
     made = [out / "cache" / "data" / f"fluid_data_{k:04d}.vdb" for k in range(1, n + 1)]
     for k in range(1, n + 1):
-        scene.frame_set(k)
+        if k == 1 or (moves and k <= spec["on"]):
+            scene.frame_set(k)
+            source.stand(points(meshes), cell, k in spec["jumps"])
+        solver.frame_set(k)
         if not made[k - 1].is_file():
             raise SystemExit(f"Blender's fluid solver wrote nothing for step {k} of {n}")
         if k > 1:  # the solver has read the step before by now
@@ -1105,6 +1113,51 @@ def simulate(job):
     shutil.rmtree(out / "cache", ignore_errors=True)
     (out / "fluid.json").write_text(json.dumps({"low": low.tolist(), "size": size.tolist(), "cell": cell,
                                                 "unit": unit}), encoding="utf-8")
+
+
+class Source:
+    """What gives off a fluid, as one mesh in the solver's scene, stood where the models are on each step. A quick one
+    is there several times over, on its way from the step before, so what it gives off has no gaps. (The solver has
+    steps in between of its own, but none for a mesh its skeleton moves or one that hangs a few nodes deep.)"""
+    MOST = 16  # times over
+    POINTS = 3_000_000  # and vertices in all, so a heavy model does not fill the memory
+
+    def __init__(self, meshes, scene):
+        self.tris = triangles(meshes)[0]
+        if not len(self.tris):
+            raise SystemExit("emit: the asset has no surface to give smoke or fire off")
+        self.object = bpy.data.objects.new("source", bpy.data.meshes.new("source"))
+        scene.collection.objects.link(self.object)
+        mod = self.object.modifiers.new("flow", "FLUID")
+        mod.fluid_type = "FLOW"
+        self.flow = mod.flow_settings
+        self.was, self.shapes = None, {}
+
+    def stand(self, at, cell, jumped):
+        times = 1
+        if self.was is not None and not jumped:
+            far = float(numpy.linalg.norm(at - self.was, axis=1).max())
+            times = max(1, min(math.ceil(far / cell), self.MOST, self.POINTS // len(at)))
+        if times not in self.shapes:
+            self.shapes[times] = mesh_of(len(at) * times, numpy.concatenate(
+                [self.tris + k * len(at) for k in range(times)]))
+        shape = self.shapes[times]
+        every = [at] if times == 1 else [self.was + (at - self.was) * (k / times) for k in range(1, times + 1)]
+        shape.vertices.foreach_set("co", numpy.concatenate(every).astype(numpy.float32).ravel())
+        shape.update()
+        self.object.data, self.was = shape, at
+
+
+def mesh_of(count, tris):
+    """A mesh of `count` vertices, still to be placed, and these triangles."""
+    mesh = bpy.data.meshes.new("mesh")
+    mesh.vertices.add(count)
+    mesh.loops.add(tris.size)
+    mesh.polygons.add(len(tris))
+    mesh.loops.foreach_set("vertex_index", tris.ravel())
+    mesh.polygons.foreach_set("loop_start", numpy.arange(0, tris.size, 3))
+    mesh.update(calc_edges=True)
+    return mesh
 
 
 FAINT = 0.004  # less smoke or flame than this in a cell is none: what is empty costs a render nothing
