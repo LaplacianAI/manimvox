@@ -31,8 +31,9 @@ see-through glow (0 solid, 1 all glow), and `cut` cuts away `amount` of it (0 to
 camera as the shot starts), the cut moving with the asset: open, so what is inside shows, or with `fill` closed
 like a solid section. Each item takes its effect from where it was to its own
 value, eased between its marks. `emit` gives off particles from the asset (or the `parts` named) from one mark to the
-other: presets.PARTICLES, such as sparks or snow, `amount` (0 to 4) times as many as usual. They live on for a while
-after the second mark, and from `start` they are already in the air as the shot opens."""
+other: presets.PARTICLES, such as sparks or snow, `amount` (0 to 4) times as many as usual, or smoke or fire
+(presets.FLUIDS), simulated once (see fluids.py). They live on for a while after the second mark, and from `start` they
+are already in the air as the shot opens."""
 from __future__ import annotations
 
 import functools
@@ -44,7 +45,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote
 
 from . import shakes
-from .presets import FILE_FAULT, MOVES, PARTICLES, hex_linear, project_presets
+from .presets import FILE_FAULT, FLUIDS, MOVES, PARTICLES, hex_linear, project_presets
 
 VERSION = 1
 FOLDER = "shots"  # in the project: shots/<name>.json
@@ -68,6 +69,7 @@ KEYS = {
     "effect": {"asset", "parts", "from", "to", "xray", "color", "cut", "amount", "fill", "emit"},
 }
 EFFECTS = ("xray", "cut", "emit")
+EMITS = (*PARTICLES, *FLUIDS)  # what an `emit` can give off
 SIDES = ("front", "back", "left", "right", "top", "bottom")  # as the camera sees the asset when the shot starts
 CLIPS = ("play", "bvh")  # what a motion plays on the model; one at a time on each asset
 MOVES_OF_ASSET = ("turn", "move", "scale")  # what moves the whole model; any number at once, added together
@@ -165,7 +167,7 @@ class Effect:
     side: str | None = None  # cut: the side cut from, one of SIDES
     color: tuple[float, ...] | None = None  # xray: the glow's colour, emit: the particles'; None for the preset's
     fill: bool = False  # cut: close the cut face of a closed mesh (a solid section), rather than show inside it
-    emit: str | None = None  # emit: what it gives off, a key of presets.PARTICLES
+    emit: str | None = None  # emit: what it gives off, one of EMITS
 
     def group(self) -> tuple:
         """What one track of values drives: an asset's kind of effect on one set of parts."""
@@ -529,7 +531,7 @@ def _effects(raw, assets: dict[str, Path], known: list[str], number, obj, errors
         kinds = [k for k in EFFECTS if k in item]
         if len(kinds) != 1:
             errors.append(f"{at} must do one thing: xray (0 solid to 1 all glow), cut (a side, with amount) or emit "
-                          f"({', '.join(PARTICLES)})")
+                          f"({', '.join(EMITS)})")
             continue
         loose = [f"{k} is only for {' and '.join(of)}" for k, of in (
             ("color", ("xray", "emit")), ("amount", ("cut", "emit")), ("fill", ("cut",)))
@@ -550,8 +552,8 @@ def _effects(raw, assets: dict[str, Path], known: list[str], number, obj, errors
                               color=color))
         elif kinds == ["emit"]:
             what = item["emit"]
-            if not isinstance(what, str) or what not in PARTICLES:
-                errors.append(f"{at}.emit must be one of {', '.join(PARTICLES)}, got {what!r}")
+            if not isinstance(what, str) or what not in EMITS:
+                errors.append(f"{at}.emit must be one of {', '.join(EMITS)}, got {what!r}")
                 continue
             out.append(Effect(aid, ends[0], ends[1], "emit", number(item.get("amount"), f"{at}.amount", 0, 4, 1.0),
                               parts, color=color, emit=what))

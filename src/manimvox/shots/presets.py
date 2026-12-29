@@ -130,6 +130,27 @@ DESCRIBE_PARTICLES = {
     "snow": "flakes falling all around the asset: cold, winter",
 }
 
+# ---- smoke and fire --------------------------------------------------------------------------------------------
+# What an `emit` effect gives off by a real simulation (see fluids.py). `before` seconds are worked out ahead of a shot
+# it is there from the start of, and it thins out for `after` seconds once its second mark stops it. `flow` is for the
+# simulation, whose key it is in: `fuel` burns (0 for none), `density` of smoke comes off the surface, `heat` lifts it,
+# `swirl` makes it curl, it is gone `fades` seconds after it came off, and it is followed up for `rise` of the source's
+# sizes and a little more, in cells of its size over `cells`. The rest is only how it is drawn: `color`, how thick it is
+# to look through (`strength`) and how brightly its flames shine (`glow`).
+FLUIDS: dict[str, dict] = {
+    "smoke": {"before": 4.0, "after": 5.0, "color": [0.42, 0.42, 0.44], "strength": 9.0, "glow": 0.0,
+              "flow": {"fuel": 0.0, "density": 1.0, "heat": 2.0, "swirl": 0.1, "fades": 5.0, "rise": 2.4,
+                       "cells": 16}},
+    "fire": {"before": 2.0, "after": 3.0, "color": [1.0, 0.2, 0.02], "strength": 1.6, "glow": 4.0,
+             "flow": {"fuel": 1.0, "density": 0.6, "heat": 1.0, "swirl": 0.35, "fades": 2.0, "rise": 1.9,
+                      "cells": 20}},
+}
+
+DESCRIBE_FLUIDS = {
+    "smoke": "smoke rising and curling off the surface, simulated: a chimney, an exhaust, something overheating",
+    "fire": "flames with a little smoke, simulated: burning, an engine, a torch",
+}
+
 
 # ---- camera moves ----------------------------------------------------------------------------------------------
 # a camera move: what `amount` means, its default, and the range it may take

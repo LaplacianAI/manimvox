@@ -945,8 +945,8 @@ class PresetsResult:
 
 @_tool
 def list_presets(project: str) -> PresetsResult:
-    """EXPERIMENTAL: the materials (assets.<id>.material), lights (world.light), camera moves, handheld shakes
-    and particles (effects' emit) a shot can name, with the project's own materials and lights from shots/presets.json. Presets are optional: with
+    """EXPERIMENTAL: the materials (assets.<id>.material), lights (world.light), camera moves, handheld shakes,
+    particles, smoke and fire (effects' emit) a shot can name, with the project's own materials and lights from shots/presets.json. Presets are optional: with
     no material a model keeps its own; with no light the HDRI alone lights it. Needs the experimental feature
     "shots".
 
@@ -969,7 +969,7 @@ def list_presets(project: str) -> PresetsResult:
          for n, (d, dflt, _) in ps.MOVES.items()],
         [f for fs in faults.values() for f in fs],  # every fault, though a shot reports only those it names
         [PresetInfo(n, d + (" (the default)" if n == shakes.DEFAULT else "")) for n, d in shakes.SHAKES.items()],
-        [PresetInfo(n, d) for n, d in ps.DESCRIBE_PARTICLES.items()])
+        [PresetInfo(n, d) for n, d in {**ps.DESCRIBE_PARTICLES, **ps.DESCRIBE_FLUIDS}.items()])
 
 
 @dataclass
