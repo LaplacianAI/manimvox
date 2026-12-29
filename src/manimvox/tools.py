@@ -945,8 +945,8 @@ class PresetsResult:
 
 @_tool
 def list_presets(project: str) -> PresetsResult:
-    """EXPERIMENTAL: the materials (assets.<id>.material), lights (world.light), camera moves, handheld shakes
-    and particles (effects' emit) a shot can name, with the project's own materials and lights from shots/presets.json. Presets are optional: with
+    """EXPERIMENTAL: the materials (assets.<id>.material), lights (world.light), camera moves, handheld shakes,
+    particles, smoke and fire (effects' emit) a shot can name, with the project's own materials and lights from shots/presets.json. Presets are optional: with
     no material a model keeps its own; with no light the HDRI alone lights it. Needs the experimental feature
     "shots".
 
@@ -969,7 +969,7 @@ def list_presets(project: str) -> PresetsResult:
          for n, (d, dflt, _) in ps.MOVES.items()],
         [f for fs in faults.values() for f in fs],  # every fault, though a shot reports only those it names
         [PresetInfo(n, d + (" (the default)" if n == shakes.DEFAULT else "")) for n, d in shakes.SHAKES.items()],
-        [PresetInfo(n, d) for n, d in ps.DESCRIBE_PARTICLES.items()])
+        [PresetInfo(n, d) for n, d in {**ps.DESCRIBE_PARTICLES, **ps.DESCRIBE_FLUIDS}.items()])
 
 
 @dataclass
@@ -988,7 +988,8 @@ def preview_shot(project: str, name: str, at: str = "start", times: list[str] | 
                  length: float | None = None) -> ShotPreviewResult:
     """EXPERIMENTAL: render one frame of the shot shots/<name>.json at preview quality (960x540, EEVEE, a few
     seconds) and return the PNG: look at it, fix the shot, preview again. A shot that is not valid is an error
-    listing every fault. Needs the experimental feature "shots" and a working engine (see shots_status).
+    listing every fault. The first preview with smoke or fire simulates it first, which takes minutes. Needs the
+    experimental feature "shots" and a working engine (see shots_status).
 
     Args:
         project: The project folder.
@@ -1028,7 +1029,8 @@ def render_shot(project: str, name: str, quality: str = "draft", times: list[str
     """EXPERIMENTAL: render every frame of the shot shots/<name>.json. A draft is 854x480 at 10 fps in EEVEE; a
     final is 1920x1080 at 30 fps in Cycles and takes about a minute a frame on a laptop GPU, so render a final only
     when the user wants one, here or on the render farm they chose (where). Frames are cached, and an interrupted
-    render goes on from the frames already there. Needs the experimental feature "shots".
+    render goes on from the frames already there. Smoke and fire are simulated once first, on this machine, which takes
+    minutes. Needs the experimental feature "shots".
 
     Args:
         project: The project folder.

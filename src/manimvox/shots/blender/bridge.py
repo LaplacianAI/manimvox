@@ -29,12 +29,19 @@ frame, [which clip, the clip's time in seconds]; `effects` lists effect tracks: 
 (its value on every frame, 0 to 1)}, and emitters: {"asset", "kind": "emit", "parts", "look" (presets.PARTICLES on the
 MIT side, and "lives", the shortest and longest life), "window" (the seconds it gives off particles between), "clock"
 (the time of every frame), "seed", and "cuts" when the asset has any: for each its "parts", its "side", and its value
-in "track" at each of "times"}; `births` are times whose entries end each track of `motion` and `placed`, after the
+in "track" at each of "times"}, and smoke or fire: {"asset", "kind": "fluid", "folder" (of its simulation, relative
+to `root`), "steps" (the step to show on every frame, from 1, 0 for none), "left" (how much of it is left, 0 to 1),
+"look"}; `births` are times whose entries end each track of `motion` and `placed`, after the
 framing ones: when a moving model that gives off particles is read; `still` names each model's first animation, whose first pose it
 stands in when no clip plays; `placed` maps an asset id to, for every frame, [turn in degrees,
 right, up, toward the camera in subject radii, scale]. Only the frames listed in
 `frames` (or given after the job as --frames 1-10,12) are rendered, each to a temporary name and then moved into
 place, so a frame in `out` is always whole.
+
+A job with `simulate` draws nothing: it works out the smoke or fire of one effect, {"asset", "parts", "rate" (steps a
+second), "steps", "on" (the steps it is given off in, from the first), "jumps" (the steps at which the asset is
+suddenly somewhere else than on the one before), "amount", "look" (presets.FLUIDS' flow)}, the asset moving as `motion` and `placed` say on
+each step, and writes a volume file for each step and fluid.json to `out`.
 
 Each event is printed on its own line as `MANIMVOX {json}`, so the caller reads progress and timings from stdout
 among Blender's own messages."""
@@ -42,6 +49,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -663,8 +671,10 @@ def effects(job, parts, radius, poses, born, floor):
             cuts = [(c, *rides[(fx["asset"], *c["parts"])]) for c in fx.get("cuts") or []]
             emit(fx, chosen(fx["asset"], fx["parts"], parts), radius,
                  (poses[0], born, job["births"]) if moving and born else ({}, [], []), floor, job["frames"], cuts)
+        elif fx["kind"] == "fluid":
+            FLUIDS.append(fluid(fx, Path(job["root"]) / fx["folder"]))
     for fx in every:
-        if fx["kind"] == "emit":
+        if fx["kind"] in ("emit", "fluid"):
             continue
         meshes = chosen(fx["asset"], fx["parts"], parts)
         if fx["kind"] == "xray":
@@ -764,10 +774,9 @@ def follow(meshes, poses, birth, read):
     return out
 
 
-def surface(meshes, poses, birth, pick, uv, aid, cuts):
-    """A place on the meshes for each particle as it is born, and the way straight off it there: `pick` chooses a
-    triangle, larger ones more often, and `uv` a point in it. First, which particles there are: none come off what
-    one of the `cuts` has taken away by then."""
+def triangles(meshes):
+    """The meshes' triangles as they are drawn now, by the vertices `points` gives; for each, which way round it runs
+    (-1 for a mirrored part's) and which of the meshes it is of."""
     graph, tris, sides, whose, base = bpy.context.evaluated_depsgraph_get(), [], [], [], 0
     for k, o in enumerate(meshes):
         shown = o.evaluated_get(graph)
@@ -781,7 +790,14 @@ def surface(meshes, poses, birth, pick, uv, aid, cuts):
         tris.append(t.reshape(-1, 3) + base)
         base += len(mesh.vertices)
         shown.to_mesh_clear()
-    tris = numpy.concatenate(tris)
+    return numpy.concatenate(tris), numpy.array(sides), numpy.array(whose)
+
+
+def surface(meshes, poses, birth, pick, uv, aid, cuts):
+    """A place on the meshes for each particle as it is born, and the way straight off it there: `pick` chooses a
+    triangle, larger ones more often, and `uv` a point in it. First, which particles there are: none come off what
+    one of the `cuts` has taken away by then."""
+    tris, sides, whose = triangles(meshes)
     pose_as(poses[0])  # not the frame drawn, whose triangles may be stretched otherwise
     at = points(meshes)
     p, q, r = (at[tris[:, k]] for k in range(3))
@@ -790,7 +806,7 @@ def surface(meshes, poses, birth, pick, uv, aid, cuts):
         raise SystemExit("emit: the asset has no surface to give particles off")
     those = numpy.minimum(numpy.searchsorted(area, pick * area[-1]), len(tris) - 1)
     u, v = numpy.where(uv.sum(axis=1, keepdims=True) > 1, 1 - uv, uv).T[..., None]
-    mine, side, whose = tris[those], numpy.array(sides)[those][:, None], numpy.array(whose)[those]
+    mine, side, whose = tris[those], sides[those][:, None], whose[those]
     asset = bpy.data.objects[aid]
 
     def spot(c):
@@ -1002,6 +1018,239 @@ def particle_material(look):
     links.new(nodes.new("ShaderNodeBsdfTransparent").outputs[0], mix.inputs[1])
     links.new(shine.outputs[0], mix.inputs[2])
     links.new(mix.outputs[0], out.inputs["Surface"])
+    return mat
+
+
+CELLS = 1_500_000  # the most a simulation has: a larger space is worked out in larger cells
+STEP_EVERY = 15.0  # seconds between two reports of how far it is
+
+
+def simulate(job):
+    """Work out the smoke or fire one asset, or the parts of it named, gives off, with Blender's fluid solver
+    (Mantaflow), and write each step's volume to `out`. The solver keeps no step but the last in memory, so they are
+    worked out one after another, in the space around the source wherever it goes, open at its sides and top."""
+    spec, out = job["simulate"], Path(job["out"])
+    look, n = spec["look"], spec["steps"]
+    _, radius, floor, parts, _, _ = stand(job)
+    scene = bpy.context.scene
+    meshes = chosen(spec["asset"], spec["parts"], parts)
+    moves = spec["asset"] in job["motion"] or spec["asset"] in job["placed"]
+    lows, highs = [], []
+    for k in {*range(1, spec["on"], 3), spec["on"]} if moves else (1,):  # where it is while it gives any off
+        scene.frame_set(k)
+        at = points(meshes)
+        lows.append(at.min(axis=0))
+        highs.append(at.max(axis=0))
+    # everything is in the source's own size, so a chimney smokes as a chimney and a house on fire as a house; one that
+    # grows or shrinks counts as large as it gets
+    unit = max(float(numpy.linalg.norm(b - a)) / 2 for a, b in zip(lows, highs))
+    unit = min(max(unit, radius * 0.15), radius)
+    side = unit * 0.9 + radius * 0.2
+    low = numpy.min(lows, axis=0) - (side, side, unit * 0.4)
+    high = numpy.max(highs, axis=0) + (side, side, unit * look["rise"] + radius * 0.6)
+    if floor is not None:  # as low as the source goes
+        floor = min(floor, float(numpy.min(lows, axis=0)[2]))
+        # some way under the ground: nothing is given off in the solver's outermost cells, where a rug would lie
+        low[2] = max(low[2], floor - max(unit * 0.25, radius / 15))
+    cell = max(unit / look["cells"], radius / 60, float(numpy.prod(high - low) / CELLS) ** (1 / 3))
+    most = math.ceil(float(max(high - low)) / cell)
+    cell = float(max(high - low)) / most
+    size = numpy.ceil((high - low) / cell - 1e-6) * cell
+    # the solver works in a scene of its own, so the models are posed for a step before it takes that step
+    solver = bpy.data.scenes.new("solver")
+    solver.render.fps, solver.render.fps_base = spec["rate"], 1.0
+    solver.frame_start, solver.frame_end = 1, n
+    corners = numpy.array([(x, y, z) for x in (0, 1) for y in (0, 1) for z in (0, 1)]) * size + low
+    walls = bpy.data.meshes.new("space")
+    walls.from_pydata(corners.tolist(), [], [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4),
+                                             (1, 5, 7, 3)])
+    space = bpy.data.objects.new("space", walls)
+    solver.collection.objects.link(space)
+    mod = space.modifiers.new("space", "FLUID")
+    mod.fluid_type = "DOMAIN"
+    d = mod.domain_settings
+    d.domain_type, d.resolution_max, d.use_adaptive_domain, d.use_noise = "GAS", most, False, False
+    for face in ("front", "back", "left", "right", "top"):
+        setattr(d, f"use_collision_border_{face}", False)
+    d.use_collision_border_bottom = floor is not None and bool(low[2] < floor)
+    d.cfl_condition, d.timesteps_max = 4.0, 2  # twice as quick as its own settings, for much the same flames
+    d.vorticity, d.alpha, d.beta = look["swirl"], 0.0, look["heat"]
+    d.use_dissolve_smoke, d.use_dissolve_smoke_log = True, False
+    d.dissolve_speed = max(1, round(look["fades"] * spec["rate"]))
+    d.cache_type, d.cache_data_format, d.cache_directory = "REPLAY", "OPENVDB", str(out / "cache")
+    d.cache_frame_start, d.cache_frame_end = 1, n
+    source = Source(meshes, solver)
+    f = source.flow
+    f.flow_type, f.flow_behavior = ("BOTH" if look["fuel"] else "SMOKE"), "INFLOW"
+    f.density, f.temperature = min(look["density"] * spec["amount"], 10.0), 1.0
+    f.fuel_amount = look["fuel"] * spec["amount"]
+    f.surface_distance, f.subframes = 1.0, 0
+    for k, on in ((1, True), (spec["on"], True), (spec["on"] + 1, False)):
+        f.use_inflow = on
+        f.keyframe_insert("use_inflow", frame=k)
+    # thinner towards the sides and the top, so none of it ends at a wall
+    span = numpy.round(size / cell).astype(int)
+    ways = [numpy.arange(m) + 0.5 for m in span]
+    ways = [numpy.minimum(ways[0], span[0] - ways[0]), numpy.minimum(ways[1], span[1] - ways[1]), span[2] - ways[2]]
+    x, y, z = (numpy.clip(w / (min(span) * 0.18), 0, 1).astype(numpy.float32) for w in ways)
+    if floor is not None:
+        z[low[2] + (numpy.arange(span[2]) + 0.5) * cell < floor] = 0  # and none under the ground
+    thin = x[:, None, None] * y[None, :, None] * z[None, None, :]
+    names = ("density", "flame") if look["fuel"] else ("density",)
+    told = t0 = time.perf_counter()
+    made = [out / "cache" / "data" / f"fluid_data_{k:04d}.vdb" for k in range(1, n + 1)]
+    for k in range(1, n + 1):
+        if k == 1 or (moves and k <= spec["on"]):
+            scene.frame_set(k)
+            source.stand(points(meshes), cell, k in spec["jumps"])
+        solver.frame_set(k)
+        if not made[k - 1].is_file():
+            raise SystemExit(f"Blender's fluid solver wrote nothing for step {k} of {n}")
+        if k > 1:  # the solver has read the step before by now
+            keep_step(made[k - 2], out / f"{k - 1:05d}.vdb", names, thin, cell)
+        if time.perf_counter() - told > STEP_EVERY or k == n:
+            told = time.perf_counter()
+            say(event="step", n=k, of=n, ms=round((told - t0) * 1000))
+    keep_step(made[-1], out / f"{n:05d}.vdb", names, thin, cell)
+    shutil.rmtree(out / "cache", ignore_errors=True)
+    (out / "fluid.json").write_text(json.dumps({"low": low.tolist(), "size": size.tolist(), "cell": cell,
+                                                "unit": unit}), encoding="utf-8")
+
+
+class Source:
+    """What gives off a fluid, as one mesh in the solver's scene, stood where the models are on each step. A quick one
+    is there several times over, on its way from the step before, so what it gives off has no gaps. (The solver has
+    steps in between of its own, but none for a mesh its skeleton moves or one that hangs a few nodes deep.)"""
+    MOST = 16  # times over
+    POINTS = 3_000_000  # and vertices in all, so a heavy model does not fill the memory
+
+    def __init__(self, meshes, scene):
+        self.tris = triangles(meshes)[0]
+        if not len(self.tris):
+            raise SystemExit("emit: the asset has no surface to give smoke or fire off")
+        self.object = bpy.data.objects.new("source", bpy.data.meshes.new("source"))
+        scene.collection.objects.link(self.object)
+        mod = self.object.modifiers.new("flow", "FLUID")
+        mod.fluid_type = "FLOW"
+        self.flow = mod.flow_settings
+        self.was, self.times = None, 0
+
+    def stand(self, at, cell, jumped):
+        times = 1
+        if self.was is not None and not jumped:
+            far = float(numpy.linalg.norm(at - self.was, axis=1).max())
+            times = max(1, min(math.ceil(far / cell), self.MOST, self.POINTS // len(at)))
+        if times != self.times:
+            old, self.times = self.object.data, times
+            self.object.data = mesh_of(len(at) * times, numpy.concatenate(
+                [self.tris + k * len(at) for k in range(times)]))
+            bpy.data.meshes.remove(old)
+        every = [at] if times == 1 else [self.was + (at - self.was) * (k / times) for k in range(1, times + 1)]
+        shape = self.object.data
+        shape.vertices.foreach_set("co", numpy.concatenate(every).astype(numpy.float32).ravel())
+        shape.update()
+        self.was = at
+
+
+def mesh_of(count, tris):
+    """A mesh of `count` vertices, still to be placed, and these triangles."""
+    mesh = bpy.data.meshes.new("mesh")
+    mesh.vertices.add(count)
+    mesh.loops.add(tris.size)
+    mesh.polygons.add(len(tris))
+    mesh.loops.foreach_set("vertex_index", tris.ravel())
+    mesh.polygons.foreach_set("loop_start", numpy.arange(0, tris.size, 3))
+    mesh.update(calc_edges=True)
+    return mesh
+
+
+FAINT = 0.004  # less smoke or flame than this in a cell is none: what is empty costs a render nothing
+
+
+def keep_step(made, path, names, thin, cell):
+    """Keep of a step the solver wrote only the grids drawn, `names`, times `thin`, in a small file."""
+    try:
+        import openvdb
+    except ImportError:  # its older name
+        try:
+            import pyopenvdb as openvdb
+        except ImportError:
+            raise SystemExit(f"smoke and fire need Blender's OpenVDB module, which Blender {bpy.app.version_string} "
+                             "has not: use a newer one") from None
+    grids = []
+    for name in names:
+        cells = numpy.zeros(thin.shape, dtype=numpy.float32)
+        openvdb.read(str(made), name).copyToArray(cells)
+        cells *= thin
+        cells[cells < FAINT] = 0
+        grid = openvdb.FloatGrid()
+        grid.copyFromArray(cells)
+        grid.name, grid.saveFloatAsHalf = name, True
+        grid.transform = openvdb.createLinearTransform(voxelSize=cell)
+        grids.append(grid)
+    openvdb.write(str(path), grids=grids)
+    made.unlink()
+
+
+FLUIDS = []  # each effect's volume object, and its file on every frame
+
+
+def fluid(fx, folder):
+    """The volume of one simulated effect, standing where it was worked out; `show_fluids` gives it each frame's
+    step."""
+    made = json.loads((folder / "fluid.json").read_text(encoding="utf-8"))
+    volume = bpy.data.volumes.new("fluid")
+    o = bpy.data.objects.new("fluid", volume)
+    bpy.context.scene.collection.objects.link(o)
+    o.location = [v + made["cell"] / 2 for v in made["low"]]  # a file's cells are named by their middles
+    volume.materials.append(fluid_material(fx, made))
+    return o, [str(folder / f"{k:05d}.vdb") if k else None for k in fx["steps"]]
+
+
+def show_fluids(n):
+    for o, files in FLUIDS:
+        o.hide_render = files[n - 1] is None
+        if files[n - 1] and not os.path.isfile(files[n - 1]):  # Blender itself would only draw nothing
+            raise SystemExit(f"the simulated smoke or fire of frame {n} is gone ({files[n - 1]}): render again")
+        if files[n - 1] and o.data.filepath != files[n - 1]:
+            o.data.filepath = files[n - 1]
+
+
+def fluid_material(fx, made):
+    """Smoke, and flames that glow by how hot they are, by how much of it is left on each frame."""
+    look = fx["look"]
+    mat = bpy.data.materials.new("fluid")
+    mat.use_nodes = True
+    mat.node_tree.nodes.clear()
+    s = Sums(mat.node_tree)
+    left = s.tree.nodes.new("ShaderNodeValue").outputs[0]
+    for n, v in enumerate(fx["left"], start=1):
+        left.default_value = v
+        left.keyframe_insert("default_value", frame=n)
+
+    def grid(name):
+        a = s.tree.nodes.new("ShaderNodeAttribute")
+        a.attribute_name = name
+        return s.math("MULTIPLY", a.outputs["Fac"], left)
+    volume = s.tree.nodes.new("ShaderNodeVolumePrincipled")
+    volume.inputs["Density Attribute"].default_value = ""
+    volume.inputs["Blackbody Intensity"].default_value = 0.0
+    # by the source's size, so a small one is as thick to look through as a large one
+    s.tree.links.new(s.math("MULTIPLY", grid("density"), look["strength"] / made["unit"]), volume.inputs["Density"])
+    color = look["color"]
+    volume.inputs["Color"].default_value = (*(color if not look["glow"] else (0.05, 0.045, 0.045)), 1)
+    if look["glow"]:
+        hot = grid("flame")
+        ramp = s.tree.nodes.new("ShaderNodeValToRGB")
+        stops = ramp.color_ramp.elements
+        stops[0].color = tuple(0.5 * c for c in color) + (1,)
+        stops[1].position, stops[1].color = 0.9, tuple(c ** 0.45 for c in color) + (1,)
+        stops.new(0.4).color = (*color, 1)
+        s.tree.links.new(hot, ramp.inputs[0])
+        s.tree.links.new(ramp.outputs[0], volume.inputs["Emission Color"])
+        s.tree.links.new(s.math("MULTIPLY", s.math("POWER", hot, 1.6), look["glow"] / made["unit"]),
+                         volume.inputs["Emission Strength"])
+    s.tree.links.new(volume.outputs[0], s.tree.nodes.new("ShaderNodeOutputMaterial").inputs["Volume"])
     return mat
 
 
@@ -1266,6 +1515,9 @@ def use_engine(job):
         else:
             raise SystemExit("this Blender has no EEVEE engine")
         scene.eevee.taa_render_samples = job.get("samples", 64)
+        if FLUIDS:
+            scene.eevee.volumetric_tile_size, scene.eevee.volumetric_samples = "2", 128
+            scene.eevee.use_volumetric_shadows = True
         device = eevee_device()
     scene.render.use_motion_blur = bool(job.get("motion_blur", False))
     w, h = job["size"]
@@ -1287,15 +1539,14 @@ def eevee_device():
         return "EEVEE (device not started yet)"
 
 
-def main():
-    job = job_from_argv()
+def stand(job):
+    """Load the job's models and key their motion on every frame. Returns the middle and the radius of what the camera
+    frames, the models' own radius, the ground's height (None for no ground), each asset's meshes, and the poses at
+    the framing times and at the births'."""
     clear_scene()
     # every track keyed here is already eased, or keyed on every frame: straight lines between keys
     bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"
     center, radius, floor, parts = import_models(job["models"], job["root"], job.get("still"), job.get("places"))
-    world_hdri(hdri_file(job["hdri"], job["root"]), job.get("hdri_strength", 1.0), job.get("hdri_rotation", 0),
-               job.get("background"))
-    materials(parts, job.get("materials") or {})
     poses = unplaced(bake_motion, job)
     bpy.context.scene.frame_set(1)
     if poses:  # as the shot opens, whatever frame is drawn first: each one's middle, for its turn
@@ -1306,8 +1557,21 @@ def main():
     born = poses[len(poses) - len(job["births"]):] if job.get("births") else []  # the last ones: see emit
     poses = poses[:len(poses) - len(born)]
     view, reach, low = framed(center, radius, parts, poses)
-    lamps(view, reach, job.get("lamps") or [])
     floor = (floor if low is None else min(floor, low)) if job.get("ground", True) else None
+    return (view, reach), radius, floor, parts, poses, born
+
+
+def main():
+    job = job_from_argv()
+    if "simulate" in job:
+        simulate(job)
+        say(event="done", ms=round((time.perf_counter() - t_start) * 1000))
+        return
+    (view, reach), radius, floor, parts, poses, born = stand(job)
+    world_hdri(hdri_file(job["hdri"], job["root"]), job.get("hdri_strength", 1.0), job.get("hdri_rotation", 0),
+               job.get("background"))
+    materials(parts, job.get("materials") or {})
+    lamps(view, reach, job.get("lamps") or [])
     if floor is not None:  # under the models wherever they go: a model that moves down is not buried
         ground(floor, view, reach)
     camera(view, reach, parts, job, floor)
@@ -1319,6 +1583,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     for n in job["frames"]:
         t0 = time.perf_counter()
+        show_fluids(n)
         bpy.context.scene.frame_set(n)
         path = out / f"{n:05d}.png"
         part = out / f".{n:05d}.part.png"  # the name it is written by, so a cut-short frame is never taken whole

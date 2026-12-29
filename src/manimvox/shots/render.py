@@ -218,6 +218,7 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
         status = target.status(root, eng)
         if not status.ready:
             raise ShotsError(status.detail)
+        eng.prepare(job, root, todo, note)  # before a farm's question: it says how much is sent
     if todo and target.remote:
         try:
             files = sum(Path(p).stat().st_size for p in job.files)
@@ -264,6 +265,7 @@ def preview_shot(root: Path, name: str, at: str | float = "start", *, engine: st
         work = root / OUT / name / f".preview-{key}"
         for old in (root / OUT / name).glob(".preview-*"):  # left by an interrupted preview
             shutil.rmtree(old, ignore_errors=True)
+        eng.prepare(job, root, [1], note)
         device = eng.run(job, root, work, [1], note)
         cached.parent.mkdir(parents=True, exist_ok=True)
         (work / frame_name(1)).replace(cached)

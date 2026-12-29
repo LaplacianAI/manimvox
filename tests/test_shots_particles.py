@@ -4,7 +4,7 @@ import json
 import pytest
 
 from manimvox.shots.engines import QUALITIES, get_engine
-from manimvox.shots.presets import DESCRIBE_PARTICLES, PARTICLES, PARTICLES_LIVES, PARTICLES_MOST
+from manimvox.shots.presets import DESCRIBE_PARTICLES, FLUIDS, PARTICLES, PARTICLES_LIVES, PARTICLES_MOST
 from manimvox.shots.shot import ShotError, load_shot, timing
 
 from .test_shots_effects import MODEL, _boxes
@@ -101,7 +101,7 @@ def test_a_long_emit_gives_off_no_more_than_the_most(tmp_path):
 
 
 @pytest.mark.parametrize(("effect", "match"), [
-    ({"emit": "lava"}, r"effects\[0\].emit must be one of sparks, dust, bubbles, snow, got 'lava'"),
+    ({"emit": "lava"}, r"effects\[0\].emit must be one of sparks, dust, bubbles, snow, smoke, fire, got 'lava'"),
     ({"emit": ["snow"]}, r"emit must be one of"),
     ({"emit": "snow", "amount": 5}, r"effects\[0\].amount must be a number from 0 to 4"),
     ({"emit": "snow", "fill": True}, r"fill is only for cut"),
@@ -119,11 +119,11 @@ def test_the_particles_are_listed_and_checked(tmp_path, monkeypatch, capsys):
     from manimvox.cli import main
 
     root, _ = _shot(tmp_path, [{"asset": "box", "emit": "snow", "from": "open", "to": "close"}])
-    assert [p.name for p in tools.list_presets(str(root)).particles] == list(PARTICLES)
+    assert [p.name for p in tools.list_presets(str(root)).particles] == [*PARTICLES, *FLUIDS]
     assert tools.check_shot(str(root), "demo").effects == ["box emit snow 1 open->close"]
     monkeypatch.chdir(root)
     assert main(["shots", "presets"]) == 0
-    assert "particles:\n  sparks" in capsys.readouterr().out
+    assert "particles, smoke and fire:\n  sparks" in capsys.readouterr().out
 
 
 def _look(root, effects, times, out, marks=None, **more):
@@ -217,9 +217,9 @@ def test_blender_snow_falls_around_a_model_wherever_it_goes(tmp_path):
     assert _apart(snow.crop(ahead), bare.crop(ahead)) > 0.1
 
 
-def _two_bones(path):
+def _two_bones(path, lift=2):
     """A real glTF: two cubes, 2 apart, each on a bone of its own of one skin, and a clip for each bone (Left, Right)
-    that lifts it 2 in 1 s."""
+    that lifts it `lift` in 1 s."""
     import base64
     import struct
 
@@ -228,7 +228,7 @@ def _two_bones(path):
     tris = one + [k + 8 for k in one]
     parts = [b"".join(struct.pack("<3f", *p) for p in pos), struct.pack(f"<{len(tris)}H", *tris),
              b"".join(struct.pack("<4B", 1 + k // 8, 0, 0, 0) for k in range(16)), struct.pack("<4f", 1, 0, 0, 0) * 16,
-             struct.pack("<2f", 0, 1), struct.pack("<6f", 0, 0, 0, 0, 2, 0)]
+             struct.pack("<2f", 0, 1), struct.pack("<6f", 0, 0, 0, 0, lift, 0)]
     kinds = [(5126, 16, "VEC3", {"min": [-0.5] * 3, "max": [2.5, 0.5, 0.5]}), (5123, len(tris), "SCALAR", {}),
              (5121, 16, "VEC4", {}), (5126, 16, "VEC4", {}), (5126, 2, "SCALAR", {"min": [0], "max": [1]}),
              (5126, 2, "VEC3", {})]

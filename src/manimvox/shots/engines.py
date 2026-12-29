@@ -12,10 +12,11 @@ import math
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from .presets import MATERIALS, PARTICLES, PARTICLES_LIVES, PARTICLES_MOST
+from . import fluids
+from .presets import FLUIDS, MATERIALS, PARTICLES, PARTICLES_LIVES, PARTICLES_MOST
 from .shot import (
     BUILTIN_HDRIS,
     Shot,
@@ -66,6 +67,7 @@ class Job:
     times: list[float]  # seconds into the shot, one per frame: frame n (from 1) is times[n - 1]
     input: dict
     files: list[Path]
+    sims: dict[str, dict] = field(default_factory=dict)  # smoke and fire to work out first: folder -> job (fluids.py)
 
     @property
     def frames(self) -> int:
@@ -102,6 +104,10 @@ class RenderEngine:
 
     def compile(self, shot: Shot, when: Timing, quality: Quality, times: list[float], root: Path) -> Job:
         raise NotImplementedError
+
+    def prepare(self, job: Job, root: Path, frames: list[int], note: Callable[[str], None] = lambda _: None) -> None:
+        """Work out, on this machine, what `frames` of `job` read that is not in the project yet, and add it to the
+        job's files; called once before `run`, wherever that is."""
 
     def run(self, job: Job, root: Path, out: Path, frames: list[int],
             progress: Callable[[str], None] = lambda _: None) -> str:
@@ -205,7 +211,7 @@ def _births(shot: Shot, when: Timing, times: list[float]) -> list[float]:
     are always whole steps from 0, so a frame drawn alone reads the surface at the very times the render does."""
     moving, steps = {m.asset for m in shot.motion}, set()
     for e in shot.effects:
-        if e.kind == "emit" and e.asset in moving:
+        if e.emit in PARTICLES and e.asset in moving:
             a, b = max(0.0, when.times[e.start]), min(when.times[e.end], when.length)
             longest = PARTICLES[e.emit]["life"] * PARTICLES_LIVES[1] + 0.2
             for t in times:
@@ -219,7 +225,7 @@ def _births(shot: Shot, when: Timing, times: list[float]) -> list[float]:
 
 def _effects(shot: Shot, when: Timing, times: list[float]) -> list[dict]:
     """Each effect track: the asset, its kind, the parts it is on, the cut's side or the glow's colour and
-    strength, and its value on every frame. Then each `emit` (see _emit)."""
+    strength, and its value on every frame. Then each `emit` of particles (see _emit)."""
     xray = MATERIALS["xray"]
     out = []
     for group in dict.fromkeys(e.group() for e in shot.effects if e.kind != "emit"):
@@ -233,7 +239,7 @@ def _effects(shot: Shot, when: Timing, times: list[float]) -> list[dict]:
             color = next((e.color for e in items if e.color), None)
             track.update(color=list(color or xray["Color"]), strength=xray["Strength"])
         out.append(track)
-    return out + [_emit(shot, e, k, when, times) for k, e in enumerate(e for e in shot.effects if e.kind == "emit")]
+    return out + [_emit(shot, e, k, when, times) for k, e in enumerate(e for e in shot.effects if e.emit in PARTICLES)]
 
 
 def _emit(shot: Shot, e, seed: int, when: Timing, times: list[float]) -> dict:
@@ -394,7 +400,30 @@ class BlenderEngine(RenderEngine):
             data["effects"] = _effects(shot, when, times)
         if births:
             data["births"] = births
-        return Job(self.name, quality, list(times), data, shot.depends())
+        sims = {}
+
+        def scene(steps, aid):  # the models, and the motion of the one that gives off a fluid, for its simulation:
+            # each step, and then the shot's opening, which a turn is about (the bridge's `stand`)
+            motion, placed, still = _motion(shot, when, [*steps, 0.0], rel)
+            return {"models": data["models"], "still": still, "framing_from": len(steps),
+                    "motion": {k: v for k, v in motion.items() if k == aid},
+                    "placed": {k: v for k, v in placed.items() if k == aid},
+                    **({"places": data["places"]} if shot.places else {})}
+        for e in shot.effects:
+            shown = fluids.track(e, when, times) if e.emit in FLUIDS else None
+            if shown and any(shown[0]):
+                folder, sim = fluids.simulation(shot, e, when, lambda steps, aid=e.asset: scene(steps, aid), root)
+                sims[folder] = sim
+                look = {k: v for k, v in FLUIDS[e.emit].items() if k in ("color", "strength", "glow")}
+                data["effects"].append({"asset": e.asset, "kind": "fluid", "folder": folder, "steps": shown[0],
+                                        "left": shown[1], "look": {**look, **({"color": list(e.color)} if e.color
+                                                                              else {})}})
+        return Job(self.name, quality, list(times), data, shot.depends(), sims)
+
+    def prepare(self, job, root, frames, note=lambda _: None):
+        if job.sims:
+            fluids.ready(root, job.sims, self._app, note)
+            job.files += fluids.files(root, job.input["effects"], frames)
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:
         from .blender_app import run_job

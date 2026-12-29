@@ -329,7 +329,7 @@ def _cmd_shots(args) -> int:
 
             r = list_presets(str(root))
             for title, items in (("materials", r.materials), ("lights", r.lights), ("camera moves", r.moves),
-                                 ("handheld shakes", r.shakes), ("particles", r.particles)):
+                                 ("handheld shakes", r.shakes), ("particles, smoke and fire", r.particles)):
                 print(f"{title}:")
                 for item in items:
                     print(f"  {item.name:<13} {item.description}" + ("  (this project's own)" if item.own else ""))
@@ -350,14 +350,15 @@ def _cmd_shots(args) -> int:
         times = parse_times(args.time)
         if args.shots_command == "preview":
             r = preview_shot(root, args.name, args.at, engine=args.engine, times=times, length=args.length,
-                             out=Path(args.out) if args.out else None)
+                             out=Path(args.out) if args.out else None,
+                             note=lambda m: m.startswith("shots:") and print(m, flush=True))
             t = r.timing.at(args.at)
             how = f"drawn in {r.seconds:.1f} s on {r.device or r.engine}" if r.drawn else "unchanged, from the cache"
             print(f"wrote {r.path} ({args.name} at {t:g} s of {r.timing.length:g} s, {how})")
             return 0
         r = render_shot(root, args.name, args.quality, engine=args.engine, where=args.where, confirm=_confirm(args),
                         times=times, length=args.length,
-                        note=print if args.verbose else (lambda m: m.startswith("shots:") and print(m)))
+                        note=lambda m: (args.verbose or m.startswith("shots:")) and print(m, flush=True))
         q = QUALITIES[args.quality]
         rate = "" if r.device.startswith("Flamenco") else f" ({r.seconds / r.drawn:.1f} s a frame)" if r.drawn else ""
         how = (f"{r.drawn} drawn in {r.seconds:.1f} s{rate} on {r.device or r.engine}" if r.drawn
@@ -730,8 +731,8 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_subparsers(dest="shots_command", required=True)
     st = g.add_parser("status", help="the render engines, whether each works here, and which this project uses")
     st.set_defaults(func=_cmd_shots)
-    pr = g.add_parser("presets", help="the materials, lights, camera moves, shakes and particles a shot can name, the "
-                                     "project's own (shots/presets.json) included")
+    pr = g.add_parser("presets", help="the materials, lights, camera moves, shakes, particles, smoke and fire a shot "
+                                     "can name, the project's own (shots/presets.json) included")
     pr.set_defaults(func=_cmd_shots)
     ck = g.add_parser("check", help="check shots/NAME.json: the schema, its files and their licence records")
     ck.add_argument("name", help="the shot: shots/<name>.json")
