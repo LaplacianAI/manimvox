@@ -2,6 +2,10 @@
 
 A realistic 3D shot is a lit, textured, film-quality picture of a model: a scanned heart, a machine, a room. [Blender](https://www.blender.org/) renders it, and manimvox lays it under Manim's picture, so labels, arrows and equations stay crisp on top, timed to the narration. Manim's own 3D ([3D models and data](3d.md)) is for diagrams and cut-aways; a shot is for when the thing should look real.
 
+![Four frames: a torch whose body has gone see-through, showing two cells and a bulb; a candle burning; a ball hitting a stack of crates, and the crates falling](assets/shots-examples.jpg)
+
+These are drafts of the three examples in the [directing guide](https://github.com/LaplacianAI/manimvox/blob/main/skills/manimvox-animation/references/shots.md), which holds their whole files: the models, the shots and the narration.
+
 Shots are experimental: they are off unless you turn them on, and they may change. A project that does not use them is not affected. Planned work is in the [roadmap](roadmap.md).
 
 ## Turn them on
@@ -107,6 +111,19 @@ The camera, the lamps and the ground cover every place the models go during the 
 - **`parts`** (optional) names nodes of the model's glTF, each with what is under it: cut the skin to show the organs, or X-ray the ribs to show the heart. `shots check` lists the parts a model has when you name another. A skinned mesh (one a skeleton moves, as a figure's clothes) is named itself, not a node above it, since Blender moves it under its skeleton. Without `parts` the effect is on the whole asset.
 - Each `xray` or `cut` takes its effect from where the last one of its kind left it to its own value, eased between its marks, so `xray` 1 and then `xray` 0 fades it out and back. Two `xray` or `cut` items on the same parts may follow each other but not overlap; cuts on the same parts come from one side, filled or not alike.
 
+## Direct it
+
+The keys above say what a shot can do. These habits make one work; the [directing guide](https://github.com/LaplacianAI/manimvox/blob/main/skills/manimvox-animation/references/shots.md) your agent reads has the rest, with three complete examples to copy.
+
+- **Use a shot for what must be seen to be believed:** an inside, heat, weight, a collapse. A relation or a number is clearer, and drawn in seconds, as a diagram.
+- **Plan the footage in seconds, then hours.** Hours are seconds of footage x 30 x seconds a frame / 3600. The examples took about 50 seconds a frame on an Apple M1, and 65 with a little smoke or fire, so 17 seconds of footage is 7 to 9 hours. `manimvox shots render NAME --quality final --length 0.1` measures yours.
+- **Name the model's parts.** X-rays, cuts, smoke and falls act on named nodes; one welded mesh cannot be opened.
+- **Stills before footage.** Preview the framing and light first, then each mark, then a moment between marks for anything quick. Add falls and smoke last.
+- **Leave room.** The camera frames the models, not their smoke, and it frames everywhere a thrown piece goes.
+- **Give smoke and fire a small source,** such as a wick, a spout or a vent. A wide surface gives off a thick column.
+- **Label with Manim, when the camera has stopped.** Labels do not follow the model.
+- **Say what is simplified.** People believe a realistic picture. A fall or a flame here is simulated for its look and is not a measurement.
+
 ## Models and credits
 
 Every model and HDRI needs a licence and a credit. `manimvox assets add` fetches one and records it; see [Licences](3d.md#licences) for the sources it takes: Poly Haven (CC0), Smithsonian 3D, BodyParts3D (anatomy), a file on your machine such as a Fab or Megascans download, and a model made in Blender (below). `shots check` warns about a model with no record. Show the credit on screen.
@@ -177,6 +194,8 @@ A farm or a cloud GPU receives the shot's scene and the project files it reads, 
 | Blender is not found | install Blender 4.2 or later, or set `MANIMVOX_BLENDER` to its path; `manimvox doctor` lists what it found |
 | a model is flagged with no licence | `manimvox assets add` it, or record its source and credit |
 | a model that travels looks small | the camera frames its whole path: move the camera with it (`dolly`, `pull_out`) or shrink the motion |
+| a hard line across the background | that is the far edge of the ground: raise `elevation` to 18 or more, or use a longer `lens` |
+| smoke or fire leaves the picture | the camera frames only the models: `pull_out` while it rises |
 | a falling model looks slow, or drops in an instant | its size in metres is off: give it a `size` |
 | pieces fly apart as they are let go | they overlap: start them apart or just touching |
 | `playing a model's own animations needs Blender 4.4` | install Blender 4.4 or later |

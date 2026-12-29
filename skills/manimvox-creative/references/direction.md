@@ -29,6 +29,8 @@ Once one storyline is picked, add a Direction section to `DIRECTION.md` with eac
 - one accent, and where it may appear (for example: only on the thing the narration is naming);
 - font sizes: title, body and label, in points.
 
+**Realistic footage, if any.** When the user wants a realistic 3D shot, or the story turns on seeing a real thing, list each shot, the line it is under and its seconds, and the hours the total takes to render: see [directing a realistic shot](../../manimvox-animation/references/shots.md). It needs an experimental feature and Blender, so it is the user's choice.
+
 **Motion by role.** Give run times for enter, move and exit. Exits run 40 to 50% shorter than entrances: with a 0.8 s enter, a 0.4 s exit. Once a title lands it holds still; it does not drift or pulse.
 
 **Opening shot.** Frame 0 is the thumbnail, so it is never a card and never blank. Open on the subject in a situation the viewer knows: a slow page loading, a full inbox, a spinning wheel.

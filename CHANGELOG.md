@@ -4,6 +4,10 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **A guide to directing a realistic 3D shot** (experimental, feature `shots`), for agents in the `manimvox-animation` skill and for people in the docs: when a shot earns its render time, how to work out the hours before the script is fixed, how to preview, frame and label one, and three complete examples to copy (look inside, something given off, something falls). The router, direction and command-line skills point to it.
+
 ## [0.13.0] - 2026-12-29
 
 ### Added

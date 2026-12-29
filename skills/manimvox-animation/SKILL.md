@@ -1,6 +1,6 @@
 ---
 name: manimvox-animation
-description: "Motion patterns for manimvox episodes in Manim: carrying an object from one scene into the next, revealing items as they are named, tables lit row by row, graphs drawn node by node, before and after, zooming into a part, sequence diagrams, 3D scenes with a camera that tilts and orbits (Episode3D) and 3D models from glTF, OBJ or STL files, and recipes for what the kit lacks (coloured words, a plane without LaTeX, live numbers). Use when designing or improving the visuals of an episode."
+description: "Motion patterns for manimvox episodes in Manim: carrying an object from one scene into the next, revealing items as they are named, tables lit row by row, graphs drawn node by node, before and after, zooming into a part, sequence diagrams, 3D scenes with a camera that tilts and orbits (Episode3D) 3D models from glTF, OBJ or STL files, realistic Blender shots of a real thing (its inside, smoke, fire, a fall), and recipes for what the kit lacks (coloured words, a plane without LaTeX, live numbers). Use when designing or improving the visuals of an episode."
 license: MIT
 ---
 
@@ -24,7 +24,11 @@ How things move in an episode. A scene is picture and voice together, so each pa
 
 ## 3D
 
-When depth is the idea (a surface, a landscape, vectors in space, stacked layers), subclass `Episode3D` and tilt the camera while a line is spoken. Pin labels to the screen with `pin()`; the kit keeps its header flat and draws every card flat. Use it for one or two scenes, not the whole video. [references/three-d.md](references/three-d.md) has the camera calls, the limits and a drafted pattern. For a real object (an organ, a machine, a building), load a 3D model file (glTF from Blender, OBJ, STL): the `mesh-model` block when Manim's camera should orbit it and the narration points at its parts, or `from_model` for a lit, realistic clip; the same file has both routes. Fetch the file with `manimvox assets add <url>`, not `curl`, and credit it on screen from the recorded credit line. With the experimental feature `shots` on (ask the user first) and Blender installed, `self.shot(NAME)` shows a film-quality render of a shot file (lit by an HDRI, the camera moving between marks placed on the narration) under the picture, with Manim's labels on top: see [shots](../manimvox-cli/references/shots.md).
+When depth is the idea (a surface, a landscape, vectors in space, stacked layers), subclass `Episode3D` and tilt the camera while a line is spoken. Pin labels to the screen with `pin()`; the kit keeps its header flat and draws every card flat. Use it for one or two scenes, not the whole video. [references/three-d.md](references/three-d.md) has the camera calls, the limits and a drafted pattern. For a real object (an organ, a machine, a building), load a 3D model file (glTF from Blender, OBJ, STL): the `mesh-model` block when Manim's camera should orbit it and the narration points at its parts, or `from_model` for a lit, realistic clip; the same file has both routes. Fetch the file with `manimvox assets add <url>`, not `curl`, and credit it on screen from the recorded credit line.
+
+## Realistic shots (experimental)
+
+When the viewer must believe a real thing or see something happen to it (its inside, fire, smoke, a fall), `self.shot(NAME)` puts a film-quality render of a shot file, made by Blender, under Manim's labels, its camera and events on the narration's marks. It needs the experimental feature `shots` and Blender, so ask the user first. A final takes about a minute a frame: agree on the seconds of footage with the outline. [references/shots.md](references/shots.md) says when a shot earns its time, how to plan, look at and label one, and has three complete examples (look inside, something given off, something falls); the keys and commands are in [shots](../manimvox-cli/references/shots.md).
 
 ## Rules for motion
 
