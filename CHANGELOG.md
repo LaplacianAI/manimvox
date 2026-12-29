@@ -4,6 +4,8 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
 ### Added
 
 - **Particles in realistic 3D shots (experimental, feature `shots`).** An effect's `emit` gives off `sparks`, `dust`, `bubbles` or `snow` from an asset, or the `parts` of it named, between two marks: `amount` (0 to 4) is how many, `color` tints them. They leave the surface where it is at that moment, so a moving model leaves them behind, and none come off what a `cut` has taken away. Where each one is follows from its age alone, so a preview of one frame shows the particles the whole render has there, on any machine, and motion blur works. A preview now also poses a model that plays two clips, or a clip while it turns, as the render does. And it places a `cut` on a model that a clip moves where the render does. `manimvox shots presets` and `list_presets` list them. Part of [#91](https://github.com/LaplacianAI/manimvox/issues/91).
@@ -234,7 +236,8 @@ The first release.
 - **For agents:** eleven agent skills, the CLI as typed tools, adapters for eight Python agent frameworks, and plugin manifests for Claude Code, Codex, Cursor and Gemini CLI.
 - CI on Linux, macOS and Windows; releases published to PyPI with trusted publishing.
 
-[Unreleased]: https://github.com/LaplacianAI/manimvox/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/LaplacianAI/manimvox/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/LaplacianAI/manimvox/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/LaplacianAI/manimvox/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/LaplacianAI/manimvox/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/LaplacianAI/manimvox/compare/v0.9.0...v0.10.0
