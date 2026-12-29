@@ -1309,7 +1309,6 @@ class Body:
         self.corners = numpy.array([v.co for v in mesh.vertices]) @ turn.T
         faces = [(numpy.array(f.center) @ turn.T, numpy.array(f.normal) @ turn.T) for f in mesh.polygons]
         self.sides = numpy.array([n if c @ n > 0 else -n for c, n in faces])
-        self.reach = numpy.array([abs(c @ n) for c, n in faces])
 
     def add(self, solver, most):
         mesh, self.axes, kind, skin = self.shape
@@ -1373,23 +1372,25 @@ class Body:
                     self.hit, self.hits = numpy.zeros(3), 0
             if self.within:  # let go in another body: the solver moves them apart, which is no hit to bounce off,
                 self.hit, self.hits, self.struck = numpy.zeros(3), 0, False
-                self.within = self.meets(self.within, 0.0)
+                self.within = self.meets(self.within, SKIN / 4)
                 self.shoved = not self.within  # and once they are, it goes no faster for it
             self.speed = speed
             if seconds > 2e-3:  # in less, a turn is lost in rounding
                 self.spin = turned_by(self.turn, turn) / seconds
         self.at, self.turn, self.now, self.kick = loc, turn, t, numpy.zeros(3)
 
-    def holds(self, other, deep):
-        """Whether a corner or the middle of the other body is more than `deep` inside this one."""
-        if numpy.linalg.norm(other.at - self.at) > self.size + other.size:
-            return False
+    def deep_in(self, other):
+        """How far this body and the other are in each other: the least they overlap, straight off any side of either."""
+        apart = self.at - other.at
+        if numpy.linalg.norm(apart) > self.size + other.size:
+            return 0.0
         mine, its = (numpy.array(b.turn.to_matrix()) for b in (self, other))
-        at = (numpy.vstack([other.corners, numpy.zeros(3)]) @ its.T + other.at - self.at) @ mine
-        return bool((self.reach - at @ self.sides.T).min(axis=1).max() > deep)
+        ways = numpy.vstack([self.sides @ mine.T, other.sides @ its.T])
+        a, b = (self.corners @ mine.T + apart) @ ways.T, other.corners @ its.T @ ways.T
+        return float(numpy.minimum(a.max(axis=0) - b.min(axis=0), b.max(axis=0) - a.min(axis=0)).min())
 
     def meets(self, bodies, deep):
-        return {b for b in bodies if b is not self and (self.holds(b, deep) or b.holds(self, deep))}
+        return {b for b in bodies if b is not self and self.deep_in(b) > deep}
 
     def lively(self):
         return self.free and self.spec["bounce"] > 0 and (self.hits > 0 or float(numpy.linalg.norm(self.speed)) > HIT)
@@ -1876,7 +1877,7 @@ def tumble(job):
         for b in falls:
             b.add(solver, most)
         for b in falls:
-            b.within = b.meets(falls, 3 * SKIN) | b.meets(b.within, 0.0)
+            b.within = b.meets(falls, 3 * SKIN) | b.meets(b.within, SKIN / 4)
         bends = Bends(on, [t * pace for t in times])
     run(solver, on, bends, falls, math.inf)
     if not numpy.isfinite(steps).all():

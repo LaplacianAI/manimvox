@@ -739,6 +739,18 @@ def test_blender_models_that_overlap_a_little_part_and_are_not_shot_apart(tmp_pa
 
 
 @pytest.mark.blender
+@pytest.mark.parametrize(("at", "most"), [([0, 0.45, 0], 0.4), ([0.3, 0, 0], 0.3)])
+def test_blender_boxes_in_line_that_start_in_each_other_part_gently(tmp_path, drawn, at, most):
+    """All the corners of one are on a side of the other then, or outside it: none is in it."""
+    assets = {"crate": {"file": "a/crate.gltf", "at": [0, 0, 0]}, "other": {"file": "a/crate.gltf", "at": at}}
+    got, _ = drawn(_shot(tmp_path, [{**FALL, "bounce": 0.5}, {**FALL, "asset": "other", "bounce": 0.5}],
+                         assets=assets), [k / 10 for k in range(40)])
+    for name in ("crate/c", "other/c"):
+        way = [f[name]["middle"] for f in got["frames"]]
+        assert max(math.dist(w, way[0]) for w in way) < most
+
+
+@pytest.mark.blender
 def test_blender_what_a_clip_moves_on_a_falling_part_stops_with_it(tmp_path, drawn):
     root, _ = _shot(tmp_path, [])
     model = _animated_cube(root / "a" / "table.gltf", xs=(0.0, 3.0), clips=(("Rise", 1),))
