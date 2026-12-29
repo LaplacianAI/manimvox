@@ -161,6 +161,16 @@ def test_one_that_is_put_elsewhere_that_moment_goes_as_it_went_until_then(tmp_pa
     assert lead([loop, {**FALL, "from": "close"}], {}) == [1.9899, 1.9999]
 
 
+def test_a_loop_starts_over_between_two_steps_close_together_so_it_hits_nothing_on_its_way_back(tmp_path):
+    root, _ = _shot(tmp_path, [])
+    _animated_cube(root / "a" / "table.gltf")
+    loop = {"asset": "table", "play": "Rise", "loop": True, "from": "start", "to": "end"}
+    fall = _fall(_job(*_shot(tmp_path, [FALL, loop]), [0.0]))
+    times, at = fall["fall"]["times"], [t for _, t in fall["motion"]["table"]["track"]]
+    back = [b - a for a, b, p, q in zip(times, times[1:], at, at[1:]) if q < p]
+    assert len(back) >= 3 and max(back) == pytest.approx(physics.JUMP, abs=1e-6)
+
+
 def test_a_fall_with_no_time_to_happen_is_not_worked_out(tmp_path):
     root, shot = _shot(tmp_path, [{**FALL, "from": "close"}])
     for at in ({"close": 4.0}, {"close": 4.0, "open": 4.0}):
@@ -585,6 +595,111 @@ def test_blender_a_box_that_lands_flat_on_a_model_stays_there(tmp_path, drawn, b
     got, _ = drawn(_shot(tmp_path, [{**FALL, "bounce": 0}], assets=assets), [0.0, 3.9])
     first, last = (f["crate/c"]["middle"] for f in got["frames"])
     assert math.dist(first[:2], last[:2]) < 0.05 and first[2] - last[2] == pytest.approx(3, abs=0.02)
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize("way", [1, -1])
+def test_blender_what_falls_into_an_open_crate_reaches_its_floor(tmp_path, drawn, way):
+    root, _ = _shot(tmp_path, [])
+    corners = [(x / 2, y * 0.6, z / 2) for y in (0, 1) for x, z in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    walls = [(0, 1, 2, 3), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)]  # in one sheet, with no lid
+    tris = [k for a, b, c, d in walls for t in ((a, b, c), (a, c, d)) for k in t[::way]]  # seen from outside, or inside
+    _solids(root / "a" / "table.gltf", {"tub": ((0, 0, 0), corners)}, {"tub": tris})
+    _solids(root / "a" / "crate.gltf", {"c": ((0, 0, 0), (0.96, 0.2, 0.96))})
+    assets = {"crate": {"file": "a/crate.gltf", "at": [0, 0.8, 0]}, "table": {"file": "a/table.gltf", "at": [0, 0, 0]}}
+    got, _ = drawn(_shot(tmp_path, [FALL], assets=assets), [3.9])
+    assert got["frames"][0]["crate/c"]["low"][2] == pytest.approx(got["floor"] / got["metre"], abs=0.02)
+
+
+@pytest.mark.blender
+def test_blender_a_hole_stays_open_and_a_mirrored_shelf_is_where_it_is_drawn(tmp_path, drawn):
+    root, _ = _shot(tmp_path, [])
+    rim = [(x * s, z * s) for s in (2.5, 0.25) for x, z in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    tris = [k for a in range(4) for b in [(a + 1) % 4] for k in (a, 4 + b, b, a, 4 + a, 4 + b)]
+    _solids(root / "a" / "table.gltf", {"plate": ((0, 0, 0), [(x, 1, z) for x, z in rim])}, {"plate": tris})
+    _solids(root / "a" / "shelf.gltf", {"low": ((0, 0.25, 0), (1, 0.5, 1)), "back": ((0, 1.2, 0.45), (1, 1.4, 0.1))})
+    doc = json.loads((root / "a" / "shelf.gltf").read_text())
+    doc["nodes"][-1]["scale"] = [-1, 1, 1]
+    (root / "a" / "shelf.gltf").write_text(json.dumps(doc))
+    small = {"file": "a/crate.gltf", "size": 0.2}
+    assets = {"table": {"file": "a/table.gltf"}, "shelf": {"file": "a/shelf.gltf", "at": [5, 0, 0]},
+              "crate": {**small, "at": [0, 1.5, 0]}, "other": {**small, "at": [5, 1, -0.1]}}
+    got, _ = drawn(_shot(tmp_path, [FALL, {**FALL, "asset": "other"}], assets=assets), [3.9])
+    ground, (end,) = got["floor"] / got["metre"], got["frames"]
+    assert end["crate/c"]["low"][2] == pytest.approx(ground, abs=0.01)  # through the hole
+    assert end["other/c"]["low"][2] == pytest.approx(ground + 0.5, abs=0.01)
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize("sheet", [False, True])
+def test_blender_a_card_stays_on_what_it_falls_on(tmp_path, drawn, sheet):
+    root, _ = _shot(tmp_path, [])
+    _solids(root / "a" / "crate.gltf", {"c": ((0, 0, 0), (0.3, 0.0004, 0.2))})
+    if sheet:
+        _solids(root / "a" / "table.gltf", {"t": ((0, 1, 0), [(-1, 0, -1), (1, 0, -1), (1, 0, 1), (-1, 0, 1)])},
+                {"t": [0, 2, 1, 0, 3, 2]})
+    else:
+        _solids(root / "a" / "table.gltf", {"t": ((0, 0.99, 0), (2, 0.02, 2))})
+    for up in (2, 5):
+        assets = {"crate": {"file": "a/crate.gltf", "at": [0, up, 0]}, "table": {"file": "a/table.gltf"}}
+        got, _ = drawn(_shot(tmp_path, [FALL], assets=assets), [3.9])
+        (end,) = got["frames"]
+        assert end["crate/c"]["low"][2] == pytest.approx(end["table/t"]["high"][2], abs=0.02)
+
+
+@pytest.mark.blender
+def test_blender_a_model_that_falls_later_is_in_the_way_as_it_is_until_then(tmp_path, drawn):
+    root, _ = _shot(tmp_path, [])
+    _bowl(root / "a" / "bowl.gltf")
+    small = {"file": "a/crate.gltf", "size": 0.2}
+    assets = {"table": {"file": "a/table.gltf", "at": [0, 0, 0]}, "under": {**small, "at": [0, 0.2, 0]},
+              "bowl": {"file": "a/bowl.gltf", "at": [3, 0, 0]}, "crate": {**small, "at": [3, 1, 0]}}
+    motion = [{**FALL, "asset": "under"}, FALL, *({**FALL, "asset": a, "from": "close"} for a in ("table", "bowl"))]
+    got, _ = drawn(_shot(tmp_path, motion, assets=assets), [0.0, 1.9, 2.1, 2.3, 3.9])
+    ground, (start, before, *after) = got["floor"] / got["metre"], got["frames"]
+    assert before["under/c"]["low"][2] == pytest.approx(ground, abs=0.01)  # the table is no block around it
+    assert 0.03 < before["crate/c"]["low"][2] - ground < 0.2  # and the bowl has no lid
+    for f in after:  # let go around them, they push each other apart, but nothing is shot away
+        assert all(f[k]["high"][2] < start[k]["high"][2] + 1 for k in ("under/c", "crate/c", "table/top", "bowl/bowl"))
+
+
+@pytest.mark.blender
+def test_blender_what_falls_goes_on_as_it_did_when_something_else_is_let_go(tmp_path, drawn):
+    assets = {"crate": {"file": "a/crate.gltf", "at": [0, 3, 0], "size": 0.5},
+              "table": {"file": "a/table.gltf", "at": [4, 0, 0]}}
+    turn = {"asset": "crate", "turn": 180, "from": "start", "to": "close"}
+    ends = []
+    for more in ([], [{**FALL, "asset": "table", "from": "close"}]):
+        got, _ = drawn(_shot(tmp_path, [turn, {**FALL, "push": [1, 4, 0], "from": "open"}, *more], assets=assets),
+                       [1.3, 1.5, 1.7], at={"open": 1.0, "close": 1.35})
+        ends.append([f["crate/c"][k] for f in got["frames"] for k in ("low", "high")])
+    for a, b in zip(*ends):
+        assert a == pytest.approx(b, abs=0.01)
+
+
+@pytest.mark.blender
+def test_blender_models_that_overlap_a_little_part_and_are_not_shot_apart(tmp_path, drawn):
+    small = {"file": "a/crate.gltf", "size": 0.2}
+    assets = {"crate": {**small, "at": [0, 0.5, 0]}, "other": {**small, "at": [0.15, 0.5, 0]}}
+    got, _ = drawn(_shot(tmp_path, [FALL, {**FALL, "asset": "other"}], assets=assets), [k / 10 for k in range(40)])
+    for name in ("crate/c", "other/c"):
+        way = [f[name]["middle"] for f in got["frames"]]
+        assert max(math.dist(w, way[0]) for w in way) < 1.2 and max(w[2] for w in way) < way[0][2] + 0.2
+
+
+@pytest.mark.blender
+def test_blender_what_a_clip_moves_on_a_falling_part_stops_with_it(tmp_path, drawn):
+    root, _ = _shot(tmp_path, [])
+    model = _animated_cube(root / "a" / "table.gltf", xs=(0.0, 3.0), clips=(("Rise", 1),))
+    doc = json.loads(model.read_text())  # the second cube, which the clip lifts, hangs on the first
+    doc["nodes"][0]["children"], doc["scenes"][0]["nodes"] = [1], [0]
+    model.write_text(json.dumps(doc))
+    assets = {"lift": {"file": "a/table.gltf", "at": [0, 3, 0]}}
+    motion = [{"asset": "lift", "play": "Rise", "from": "start", "to": "close"},
+              {**FALL, "asset": "lift", "parts": ["cube0"], "from": "open"}]
+    got, _ = drawn(_shot(tmp_path, motion, assets=assets), [0.4, 0.5, 0.7, 2.0], at={"open": 0.5, "close": 1.0})
+    apart = [math.dist(f["lift/cube0"]["middle"], f["lift/cube1"]["middle"]) for f in got["frames"]]
+    assert apart[1] > apart[0] + 0.02 and apart[1:] == pytest.approx([apart[1]] * 3, abs=1e-3)
 
 
 @pytest.mark.blender

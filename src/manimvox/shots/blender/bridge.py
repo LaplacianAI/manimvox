@@ -1188,6 +1188,7 @@ class Solver:
         world.collection = bpy.data.collections.new("solids")
         scene.collection.children.link(world.collection)
         world.solver_iterations = 20
+        world.use_split_impulse = True  # what overlaps is moved apart, not shot apart
         world.point_cache.frame_start, world.point_cache.frame_end = 1, 1_000_000
         self.frame, self.now = 0, None
         self.length = keyed(scene, "rigidbody_world.time_scale")
@@ -1196,6 +1197,11 @@ class Solver:
         slab = solid(world, bpy.context.object.data, "BOX", "PASSIVE", 0.0)
         slab.scale, slab.location = (2000, 2000, 10), (0, 0, floor - 5)
         self.kickers = []
+
+    def end(self):
+        for o in list(self.scene.collection.all_objects):
+            bpy.data.objects.remove(o)
+        bpy.data.scenes.remove(self.scene)
 
     def kick(self, bodies, seconds):
         """Change the speed of each of the bodies, at most KICKS, as its `bounce` says, over the next frame, which is
@@ -1289,16 +1295,23 @@ class Body:
             self.spin = turned_by(Quaternion(), went.to_quaternion()) / lead[1]
             scene.frame_set(here)
 
-    def follow(self):
-        """How far it is, on the frame it is posed on now, from where it is let go: moved and turned."""
-        loc, turn, _ = self.top.matrix_world.decompose()
-        here, there = Matrix.LocRotScale(loc, turn, None), Matrix.LocRotScale(*self.stood.decompose()[:2], None)
-        if self.clip:
-            here, there = (Matrix.Translation(at) @ m.to_3x3().to_4x4() for at, m in (
-                (points(self.meshes).mean(axis=0), here), (self.mean, there)))
-        return here @ there.inverted()
+    def ready(self, pace):
+        """Set it as it is let go, in the solver's own time."""
+        right, up, toward = self.spec["push"]
+        self.speed, self.spin = self.speed / pace + numpy.array((right, -toward, up)) * pace, self.spin / pace
+        self.gone, self.stop = self.spec["from"] * pace, self.spec["until"] * pace
+        self.at, self.turn, self.now = numpy.array(self.middle), Quaternion(), None
+        self.hit, self.hits, self.kick = numpy.zeros(3), 0, numpy.zeros(3)
+        self.free, self.struck, self.then, self.within = False, False, None, set()
+        self.shoved, self.sent = False, self.speed
+        mesh, axes, _, _ = self.shape
+        turn = numpy.array(axes.to_matrix())
+        self.corners = numpy.array([v.co for v in mesh.vertices]) @ turn.T
+        faces = [(numpy.array(f.center) @ turn.T, numpy.array(f.normal) @ turn.T) for f in mesh.polygons]
+        self.sides = numpy.array([n if c @ n > 0 else -n for c, n in faces])
+        self.reach = numpy.array([abs(c @ n) for c, n in faces])
 
-    def add(self, solver, most, pace):
+    def add(self, solver, most):
         mesh, self.axes, kind, skin = self.shape
         self.object = solid(solver.world, mesh, kind, "ACTIVE", skin)
         r = self.object.rigid_body
@@ -1308,25 +1321,28 @@ class Body:
         r.linear_damping = 0.0  # no air
         r.kinematic = True
         self.held = keyed(self.object, "rigid_body.kinematic")
-        self.gone, self.stop = self.spec["from"] * pace, self.spec["until"] * pace
-        self.at, self.turn, self.now = numpy.array(self.middle), Quaternion(), None
-        self.hit, self.hits, self.kick = numpy.zeros(3), 0, numpy.zeros(3)
-        self.free = self.struck = False
+
+    def carry_on(self, at):
+        """Fall on as it does, in another solver, from the time `at`, a moment from now: until then it goes straight on."""
+        if self.free:
+            seconds = at - self.now
+            if float(numpy.linalg.norm(self.speed)) > HIT:  # and not at rest on something
+                self.speed = self.speed + numpy.array((0, 0, -GRAVITY * seconds))
+            self.gone, self.then = at, gone_on(self.at, self.turn, self.speed, self.spin, seconds)
 
     def short(self):
         """How long each of the three frames that give it its speed is: Bullet loses a very small turn in rounding."""
         return 0.005 if numpy.linalg.norm(self.spin) > 0.05 else 0.001
 
-    def stand(self, t, follow):
-        """Go to where it is at `t`, unless it falls by itself then. `follow` is how far the model has gone since."""
+    def stand(self, t):
+        """Go to where it is at `t`, unless it falls by itself then."""
         left, free = self.gone - t, False
         if t > self.stop + 1e-9:
             where = Vector(self.at), self.turn
-        elif left > self.short() * 3.5:
-            loc, turn = follow(t)
-            where = loc + turn @ Vector(self.middle), turn
-        elif left > -1e-9:
-            where = gone_on(self.middle, Quaternion(), self.speed, self.spin, -left)
+        elif left > -1e-9 and (self.then or left < self.short() * 3.5):
+            where = gone_on(*(self.then or (self.middle, Quaternion())), self.speed, self.spin, -left)
+        elif left > 0:
+            where = Vector(self.middle), Quaternion()
         else:
             free = True
         key(self.held, not free)
@@ -1354,15 +1370,32 @@ class Body:
                 self.struck = False
                 if not self.due():
                     self.hit, self.hits = numpy.zeros(3), 0
+            if self.within:  # let go in another body: the solver moves them apart, which is no hit to bounce off,
+                self.hit, self.hits, self.struck = numpy.zeros(3), 0, False
+                self.within = self.meets(self.within, 0.0)
+                self.shoved = not self.within  # and once they are, it goes no faster for it
             self.speed = speed
+            if seconds > 2e-3:  # in less, a turn is lost in rounding
+                self.spin = turned_by(self.turn, turn) / seconds
         self.at, self.turn, self.now, self.kick = loc, turn, t, numpy.zeros(3)
+
+    def holds(self, other, deep):
+        """Whether a corner or the middle of the other body is more than `deep` inside this one."""
+        if numpy.linalg.norm(other.at - self.at) > self.size + other.size:
+            return False
+        mine, its = (numpy.array(b.turn.to_matrix()) for b in (self, other))
+        at = (numpy.vstack([other.corners, numpy.zeros(3)]) @ its.T + other.at - self.at) @ mine
+        return bool((self.reach - at @ self.sides.T).min(axis=1).max() > deep)
+
+    def meets(self, bodies, deep):
+        return {b for b in bodies if b is not self and (self.holds(b, deep) or b.holds(self, deep))}
 
     def lively(self):
         return self.free and self.spec["bounce"] > 0 and (self.hits > 0 or float(numpy.linalg.norm(self.speed)) > HIT)
 
     def due(self):
         """Whether it was hit so that it bounces."""
-        return self.free and float(numpy.linalg.norm(self.hit)) * self.spec["bounce"] > HIT
+        return self.free and (self.shoved or float(numpy.linalg.norm(self.hit)) * self.spec["bounce"] > HIT)
 
     def settled(self):
         """Whether that hit is over: none in the last frame, or it goes on and on, as in a heap."""
@@ -1371,6 +1404,9 @@ class Body:
     def bounce(self):
         """The change of speed that makes it bounce off what it hit, though no faster than it came or than the hit
         sent it: in a heap, where each hits the next, their speeds would only grow."""
+        if self.shoved:
+            self.shoved, self.hit, self.hits, self.kick = False, numpy.zeros(3), 0, self.sent - self.speed
+            return self.kick
         way = self.hit / numpy.linalg.norm(self.hit)
         after = float(self.speed @ way)
         before = after - float(numpy.linalg.norm(self.hit))
@@ -1411,17 +1447,17 @@ def hull(at, axes):
     its centre of mass. Returns its mesh, how its axes are turned, its kind and its skin; that centre; its volume."""
     import bmesh  # Blender's own
 
-    _, spread, ways = numpy.linalg.svd(at - at.mean(axis=0), full_matrices=False)
-    if len(at) > 2 and spread[2] < spread[0] * 1e-3:  # a sheet, however it stands: along it and straight off it
-        axes = ways.T * [1, 1, numpy.linalg.det(ways)]
+    _, _, ways = numpy.linalg.svd(at - at.mean(axis=0), full_matrices=False)
+    if len(at) > 2 and numpy.ptp(at @ ways[2]) < 0.6 * numpy.ptp(at @ axes, axis=0).min():
+        axes = ways.T * [1, 1, numpy.linalg.det(ways)]  # thin, though not along its own axes: along it and straight off it
     own = at @ axes
     low, high = own.min(axis=0), own.max(axis=0)
     size = float((high - low).max())
     if size <= 0:
         raise SystemExit("physics: a falling model has no size")
-    flat = high - low < size * 1e-3
-    if flat.any():  # a sheet: as thick as nothing to look at, but the solver needs some
-        off = flat * size * 1e-3
+    # a card or a sheet is made thick enough not to be through another between two of the solver's steps
+    off = numpy.maximum(min(SKIN, size / 10) - (high - low) / 2, 0)
+    if off.any():
         own = numpy.concatenate([own - off, own + off])
         low, high = low - off, high + off
     half = (high - low) / 2
@@ -1463,37 +1499,42 @@ class Wall:
     """A model that does not fall, for the others to fall on, in its real shape: one that stands still, `rides` on an
     object that moves without changing its size, or bends, its vertices put in place on each step."""
 
-    def __init__(self, meshes, rides=None, bends=False):
+    def __init__(self, meshes, rides=None, bends=False, until=math.inf):
         self.meshes, self.rides, self.bends = meshes, rides, bends
-        self.at, self.faces = points(meshes), triangles(meshes)[0]
+        self.until = until  # when it is let go itself, in seconds of the shot: from then on it is a Body
+        self.at, (self.faces, sides, _) = points(meshes), triangles(meshes)
+        self.faces[sides < 0] = self.faces[sides < 0][:, ::-1]  # a mirrored part's run the other way round
 
-    def add(self, world):
+    def shape(self):
+        """Work out what the solver has for it: a slab for each large flat face, and a mesh of the rest."""
         self.origin = self.rides.matrix_world.copy() if self.rides else Matrix.Identity(4)
         loc, turn, _ = self.origin.decompose()
-        self.fixed = Matrix.LocRotScale(loc, turn, None)  # its size stays in its vertices
-        m = numpy.array(self.fixed.inverted())
+        m = numpy.array(Matrix.LocRotScale(loc, turn, None).inverted())  # its size stays in its vertices
         at, tris = self.at @ m[:3, :3].T + m[:3, 3], self.faces
         found, tris = ([], tris) if self.bends else slabs(at, tris)
-        self.solids = [(solid(world, shape, kind, "PASSIVE", 0.0), middle, axes) for shape, axes, kind, middle in found]
+        self.shapes = [(mesh, kind, middle, axes) for mesh, axes, kind, middle in found]
         if len(tris):
             self.keep, tris = thinned(at, tris)
             mesh = mesh_of(len(self.keep), tris)
             mesh.vertices.foreach_set("co", at[self.keep].astype(numpy.float32).ravel())
             mesh.update()
-            self.object = solid(world, mesh, "MESH", "PASSIVE", 0.0)
-            self.object.rigid_body.use_deform = self.bends
-            self.solids.append((self.object, Vector(), Quaternion()))
-        for o, _, _ in self.solids:
-            o.rigid_body.kinematic = bool(self.rides or self.bends)
+            self.shapes.append((mesh, "MESH", Vector(), Quaternion()))
         self.at = self.faces = None  # not kept, for the memory
-        self.stand(loc, turn)
+
+    def add(self, world):
+        self.solids = []
+        for mesh, kind, middle, axes in self.shapes:
+            o = solid(world, mesh, kind, "PASSIVE", 0.0)
+            o.rigid_body.kinematic, o.rigid_body.use_deform = bool(self.rides or self.bends), self.bends
+            self.solids.append((o, middle, axes))
+        self.stand(*self.origin.decompose()[:2])
 
     def stand(self, loc, turn):
         for o, middle, axes in self.solids:
             stand_at(o, loc + turn @ middle, turn @ axes)
 
     def bend(self, at):
-        shape = self.object.data
+        shape = self.shapes[0][0]  # one that bends has no slabs
         shape.vertices.foreach_set("co", at.astype(numpy.float32).ravel())
         shape.update()
 
@@ -1587,7 +1628,7 @@ def slabs(at, tris):
         if numpy.ptp(own[:, 2]) > SKIN:  # it bends a little at each edge
             continue
         rim = around(own[:, :2])
-        if len(rim) < 3 or 0.98 * area_of(rim) > size[k]:
+        if len(rim) < 3 or area_of(rim) - size[k] > max(area_of(rim) * 1e-5, SKIN ** 2 / 4):  # something is missing
             continue
         # turned along the side that makes the smallest rectangle around it
         turns = []
@@ -1598,12 +1639,12 @@ def slabs(at, tris):
         whole, way = min(turns, key=lambda t: t[0])
         rim, axes = rim @ way, numpy.column_stack([axes[:, :2] @ way, z])
         low, high = rim.min(axis=0), rim.max(axis=0)
-        # as deep as the model is there, up to 16 SKINs, so that nothing goes through it nor is held off behind it; an
-        # open sheet has nothing behind it
+        # as deep as the model is there, when that is thin: a plate. What has nothing close behind may be solid, or a sheet,
+        # or a room seen from inside, which a slab sticks into: so that is only SKIN deep
         start = float(own[:, 2].min()) - SKIN / 10
         behind = [shape.ray_cast(Vector(axes @ [*(rim.mean(axis=0) * (1 - k) + p * k), start]), Vector(-z))[3]
                   for p in rim for k in (0.0, 0.5, 0.95)]
-        deep = min(SKIN if d is None else max(d, SKIN / 10) for d in [*behind, 16 * SKIN])
+        deep = max(min(SKIN if d is None or d > 4 * SKIN else d for d in behind), SKIN / 10)
         half = numpy.array([*(high - low) / 2, deep / 2])
         middle = numpy.array([*(low + high) / 2, float(own[:, 2].max()) - deep / 2])
         if area_of(rim) > 0.98 * whole:
@@ -1683,29 +1724,30 @@ def tumble(job):
         body.let_go(lead if b["asset"] in moving else None, b["part"] is None and b["asset"] in clips)
         bodies.append(body)
     scene.frame_set(1)
-    loose = {m for b in bodies for m in b.meshes}
     walls = []
-    for aid, meshes in parts.items():
-        meshes = [m for m in meshes if m not in loose]
-        if not meshes:
-            continue
-        if aid not in moving:
-            walls.append(Wall(meshes))
-        elif aid not in clips:
-            walls.append(Wall(meshes, bpy.data.objects[aid]))
-        else:  # a clip may move each by itself
+
+    def wall(aid, meshes, on, until=math.inf):
+        """The walls these meshes of an asset are, which move with the object `on` unless a clip moves each by itself."""
+        if aid not in clips:
+            walls.append(Wall(meshes, on if aid in moving else None, until=until))
+        else:
             for m in meshes:
                 bent = bool(m.modifiers or m.data.shape_keys or m.parent_type == "ARMATURE")
-                walls.append(Wall([m], None if bent else m, bent))
+                walls.append(Wall([m], None if bent else m, bent, until))
+    loose = {m for b in bodies for m in b.meshes}
+    for aid, meshes in parts.items():
+        if any(m not in loose for m in meshes):
+            wall(aid, [m for m in meshes if m not in loose], bpy.data.objects[aid])
+    first = min(b.spec["from"] for b in bodies)
+    for b in bodies:
+        if b.spec["from"] > first:  # until it falls it is in the way as it is
+            wall(b.spec["asset"], b.meshes, b.top, b.spec["from"])
     # where all that moves is on each step
-    tracks = {x: [] for x in [*(w for w in walls if w.rides), *(b for b in bodies if b.spec["asset"] in moving)]}
+    tracks = {w: [] for w in walls if w.rides}
     for k in range(1, len(times) + 1) if tracks else ():
         scene.frame_set(k)
-        for x, track in tracks.items():
-            if isinstance(x, Wall):
-                track.append(x.rides.matrix_world.copy())
-            elif times[k - 1] <= x.spec["from"]:
-                track.append(x.follow())
+        for w, track in tracks.items():
+            track.append(w.rides.matrix_world.copy())
     scene.frame_set(1)
     for w in walls:
         if w.rides and any(abs(a - b) > 1e-3 * abs(b) for m in tracks[w]
@@ -1717,14 +1759,10 @@ def tumble(job):
     # `metre` units is worked out in a time of its own, in which gravity is GRAVITY units
     pace = metre ** 0.5
     for b in bodies:
-        right, up, toward = b.spec["push"]
-        b.speed, b.spin = b.speed / pace + numpy.array((right, -toward, up)) * pace, b.spin / pace
-    solver = Solver(floor)
+        b.ready(pace)
     for w in walls:
-        w.add(solver.world)
+        w.shape()
     most = max(b.volume for b in bodies)
-    for b in bodies:
-        b.add(solver, most, pace)
 
     def along(track, t):
         """Where something is at the time `t` of the solver, between the steps either side: its place and turn."""
@@ -1734,56 +1772,83 @@ def tumble(job):
         (a, p, _), (b, q, _) = track[k - 1].decompose(), track[k].decompose()
         return a.lerp(b, share), p.slerp(q, share)
 
-    bends = Bends(walls, [t * pace for t in times])
-
-    def go(t):
-        """One frame of the solver, to the time `t`."""
-        for w in walls:
-            if w.rides:
-                w.stand(*along(tracks[w], t))
-        bends.stand(t)
-        for b in bodies:
-            b.stand(t, lambda t, b=b: along(tracks[b], t) if b in tracks else (Vector(), Quaternion()))
-        graph = solver.go(t)
-        for b in bodies:
-            b.read(graph, t)
-
-    # the times to stop at: each step's, and those of the three short frames that give a body its speed
-    agenda = {t * pace: k for k, t in enumerate(times)}
-    for b in bodies:
-        for k in (1, 2, 3):
-            agenda.setdefault(b.gone - k * b.short(), None)
+    agenda = {t * pace: k for k, t in enumerate(times)}  # the times to stop at: each step's, and others, with None
     steps = numpy.zeros((len(times), len(bodies), 7), dtype=numpy.float32)
+    for k, b in enumerate(bodies):
+        steps[:, k] = (*b.at, *b.turn)
     told = t0 = time.perf_counter()
     done = 0
-    while agenda:
-        t, over = min(agenda), []
-        left = None if solver.now is None else t - solver.now
-        soon = t if left is None else min(t, solver.now + LONGEST)
-        hit = [b for b in bodies if b.due()]
-        if hit and left > 1e-4:
-            over = [b for b in hit if b.settled()][:KICKS]
-            soon = min(soon, solver.now + (KICK if over else SETTLE))
-        elif left and any(b.lively() for b in bodies):  # what may bounce is watched closely
-            soon = min(soon, solver.now + WATCH)
-        if left:
-            soon = min(soon, solver.now + bends.longest(solver.now, bodies))
-        if over:
-            solver.kick(over, soon - solver.now)
-        if soon < t - 1e-6:
-            go(soon)
-            continue
-        step = agenda.pop(t)
-        if left is None or left > 1e-6:
-            go(t)
-        if step is None:
-            continue
-        for k, b in enumerate(bodies):
-            steps[step, k] = (*b.at, *b.turn)
-        done += 1
-        if time.perf_counter() - told > STEP_EVERY or done == len(times):
-            told = time.perf_counter()
-            say(event="step", n=done, of=len(times), ms=round((told - t0) * 1000))
+
+    def run(solver, on, bends, falls, end):
+        """Go on to the time `end`, with the walls `on` and the bodies that fall."""
+        nonlocal told, done
+
+        def go(t):
+            for w in on:
+                if w.rides:
+                    w.stand(*along(tracks[w], t))
+            bends.stand(t)
+            for b in falls:
+                b.stand(t)
+            graph = solver.go(t)
+            for b in falls:
+                b.read(graph, t)
+        while agenda and min(agenda) <= end:
+            t, over = min(agenda), []
+            left = t if solver.now is None else t - solver.now
+            soon = t
+            if solver.now is not None:
+                soon = min(t, solver.now + LONGEST, solver.now + bends.longest(solver.now, falls))
+                hit = [b for b in falls if b.due()]
+                if hit and left > 1e-4:
+                    over = [b for b in hit if b.settled()][:KICKS]
+                    soon = min(soon, solver.now + (KICK if over else SETTLE))
+                elif any(b.lively() for b in falls):  # what may bounce is watched closely
+                    soon = min(soon, solver.now + WATCH)
+            if over:
+                solver.kick(over, soon - solver.now)
+            if soon < t - 1e-6:
+                go(soon)
+                continue
+            step = agenda.pop(t)
+            if solver.now is None or left > 1e-6:
+                go(t)
+            if step is None:
+                continue
+            for k, b in enumerate(bodies):
+                if b in falls:
+                    steps[step, k] = (*b.at, *b.turn)
+            done += 1
+            if time.perf_counter() - told > STEP_EVERY or done == len(times):
+                told = time.perf_counter()
+                say(event="step", n=done, of=len(times), ms=round((told - t0) * 1000))
+
+    # The solver keeps the shape a body starts with. So for each time that something is let go there is a new one, in which
+    # that is a Body and no longer a Wall, and what falls already falls on as it did.
+    solver, on, bends, falls = None, [], None, []
+    for at in sorted({b.gone for b in bodies}):
+        late = [b for b in bodies if b.spec["from"] * pace == at]
+        if solver:
+            run(solver, on, bends, falls, at - 0.02)
+            for early in (0.02, 3.5 * max(b.short() for b in [*falls, *late])):  # the last frame is short: see Body.read
+                agenda.setdefault(at - early, None)
+                run(solver, on, bends, falls, at - early)
+            for b in falls:
+                b.carry_on(at)
+            solver.end()
+        falls = [*falls, *late]
+        for b in falls:
+            for k in (1, 2, 3):
+                agenda.setdefault(at - k * b.short(), None)
+        solver, on = Solver(floor), [w for w in walls if w.until * pace > at]
+        for w in on:
+            w.add(solver.world)
+        for b in falls:
+            b.add(solver, most)
+        for b in falls:
+            b.within = b.meets(falls, 3 * SKIN)
+        bends = Bends(on, [t * pace for t in times])
+    run(solver, on, bends, falls, math.inf)
     if not numpy.isfinite(steps).all():
         raise SystemExit("physics: the solver lost a falling model; start its models apart from each other")
     out.mkdir(parents=True, exist_ok=True)
