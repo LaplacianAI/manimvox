@@ -490,10 +490,10 @@ def framed(center, radius, parts, poses):
     if not poses:
         return center, radius, None
     meshes = [m for ms in parts.values() for m in ms]
-    seen = [points(meshes).astype(numpy.float32)]  # half the memory: there may be a lot of them
+    seen = []  # only in these poses, the first of them as the shot opens: the pose they stand in now is a drawn frame's
     for pose in poses:
         pose_as(pose)
-        seen.append(points(meshes).astype(numpy.float32))
+        seen.append(points(meshes).astype(numpy.float32))  # half the memory: there may be a lot of them
     bpy.context.scene.frame_set(1)  # the keyed poses again
     ends = numpy.array([(at.min(axis=0), at.max(axis=0)) for at in seen], dtype=float)
     lowest, highest = ends[:, 0].min(axis=0), ends[:, 1].max(axis=0)

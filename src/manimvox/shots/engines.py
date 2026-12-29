@@ -163,15 +163,16 @@ def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, di
 
 def _framing(shot: Shot, when: Timing) -> list[float]:
     """The times to see how far the models of a shot with motion reach, for the camera and the cuts: FRAMING over the
-    whole shot, and more across one cycle of each clip. Without those a loop in step with the first would show the
-    same pose at each, and a short clip in a long shot might show none. They follow from the shot alone, not from the
-    frames a job draws, so a preview frames and cuts as the render does."""
+    whole shot, the marks of every motion, and more across one cycle of each clip. Without those a loop in step with
+    the first would show the same pose at each, and a short clip in a long shot might show none. They follow from the
+    shot alone, not from the frames a job draws, so a preview frames and cuts as the render does."""
     if not shot.motion:
         return []
     steps = {when.length * k / (FRAMING - 1) for k in range(FRAMING)}
     cycles = set()  # so models that play in step count once
     for m in shot.motion:
         a, b = max(0.0, when.times[m.start]), min(when.times[m.end], when.length)
+        steps.update(t for t in (a, b) if t <= when.length)  # a model that moves out and back is furthest at a mark
         if m.clip and b > a:
             cycle = min(b - a, m.clip.length / m.speed)
             cycles.add((a, cycle, min(max(math.ceil(cycle * SWING), FRAMING), SWINGS)))

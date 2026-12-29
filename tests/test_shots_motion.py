@@ -364,6 +364,11 @@ def test_the_framing_times_see_a_whole_cycle_of_every_clip(tmp_path):
     assert seen([{**loop, "speed": 0.05}], 60.0, {"go": 0.0})[1] <= FRAMING * 4 + 1
     turning = _shot(tmp_path, [{"asset": "thing", "turn": 30, "from": "start", "to": "end"}])
     assert len(_framing(turning, timing(turning, length=23.0))) == FRAMING
+    # and the mark where a model that moves out and back is furthest, wherever that falls
+    away = _shot(tmp_path, [{"asset": "thing", "move": [3, 0, 0], "from": "start", "to": "out"},
+                            {"asset": "thing", "move": [-3, 0, 0], "from": "out", "to": "back"}], marks=("out", "back"))
+    when = timing(away, times={"out": 0.1, "back": 0.2}, length=60.0)
+    assert max(placed_at(away, when, "thing", t)[1] for t in _framing(away, when)) == 3
     # nor many more for several clips, as every model is posed at each, yet some across each one of them
     marks = {f"m{k}": 7.0 * k for k in range(6)}
     clips = [{**loop, "speed": 0.2, "from": f"m{k}", "to": f"m{k + 1}" if k < 5 else "end"} for k in range(6)]

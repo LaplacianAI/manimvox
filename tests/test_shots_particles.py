@@ -63,7 +63,7 @@ def test_a_moving_model_is_read_often_and_at_the_same_times_whatever_is_drawn(tm
                        motion=[{"asset": "box", "move": [5, 0, 0], "from": "open", "to": "close"}])
     when = timing(shot, times={"open": 2.01, "close": 2.01}, length=6.0)
     job = get_engine("blender").compile(shot, when, QUALITIES["draft"], [2.5], root).input
-    at = dict(zip(job["births"], (p[1] for p in job["placed"]["box"][25:])))
+    at = dict(zip(job["births"], (p[1] for p in job["placed"]["box"][-len(job["births"]):])))
     assert at[2.0099] == 0 and at[2.0101] == 5
     # nothing more to read when what gives them off stands still, or nothing does
     assert "births" not in _still(root, fx) and "births" not in _still(root, [])
@@ -296,7 +296,8 @@ def framing(center, radius, parts, poses):
     return seen["view"]
 
 def ready(job):  # all but the drawing
-    middle, reach, _ = seen.pop("view")
+    middle, reach, _ = seen["view"]
+    seen["view"] = [*middle, reach]
     meshes, asset = seen.pop("meshes"), g["bpy"].data.objects["box"]
     plane = g["bpy"].data.objects.get("box cut")
     for n in range(1, len(job["track"]) + 1 if plane else 0):
@@ -316,8 +317,8 @@ def _probe(tmp_path, effects, times, frames, model=_boxes, length=6.0, at=None, 
     """What the bridge makes of a shot's particles when it draws only `frames`: how many poses it stood the model
     in, each one's birth and where on the asset it was, when each lands, its life, how far under the ground any
     goes; and with an open cut, on each frame, where its plane is on the asset, and the model's lowest and highest
-    there and how far out in the sphere the camera frames it gets (1 is its edge). `model` writes the model, and `at`
-    gives the marks' times."""
+    there and how far out in the sphere the camera frames it gets (1 is its edge); and that sphere's middle and
+    radius. `model` writes the model, and `at` gives the marks' times."""
     import subprocess
 
     from manimvox.shots.blender_app import BRIDGE
@@ -438,3 +439,17 @@ def test_blender_a_loop_in_step_with_the_shot_is_cut_from_nothing_to_all_and_sta
     assert min(share[:81]) > 1 and max(share[160:]) < 0  # all of it until the cut starts, none once it has ended
     assert min(share[81:90]) > 0.95  # and it comes in from the edge, not all at once
     assert max(out for _, _, out in got["model"]) < 1.01
+
+
+@pytest.mark.blender
+def test_blender_a_preview_frames_the_models_exactly_as_the_render_does(tmp_path):
+    from .test_shots import _blender
+
+    _blender()
+    more = {"motion": [{"asset": "box", "move": [3, 0, 0], "from": "a", "to": "c"},
+                       {"asset": "box", "move": [-3, 0, 0], "from": "b", "to": "d"}],
+            "marks": ["a", "b", "c", "d"], "at": {"a": 0.05, "b": 0.1, "c": 0.15, "d": 0.2}}
+    # so quick that no framing time sees it out there, but the one frame of the preview does
+    preview, render = (_probe(tmp_path / str(k), [], times, [1], **more)["view"]
+                       for k, times in enumerate(([0.125], [k / 10 for k in range(61)])))
+    assert preview == pytest.approx(render, abs=1e-6)
