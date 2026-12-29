@@ -139,24 +139,26 @@ def test_a_model_is_held_as_it_was_let_go_and_its_speed_is_read_just_before(tmp_
     assert along[0] < along[1] == along[2]
     fall = _fall(job)
     (body,), times = fall["fall"]["bodies"], fall["fall"]["times"]
-    assert (body["from"], body["until"], body["lead"]) == (1.0, 2.0, 0.99)
-    assert {0.99, 1.0, 2.0} <= set(times) and times[0] >= 0.98 and times[-1] == 2.0
+    assert (body["from"], body["until"], body["lead"]) == (1.0, 2.0, [0.99, 1.0])
+    assert {0.99, 1.0, 2.0} <= set(times) and times[0] >= 0.97 and times[-1] == 2.0
     assert all(b - a > 1e-4 for a, b in pairwise(times))
     # each step, and then the times the ground is found at
     assert fall["framing_from"] == len(times) < len(fall["placed"]["crate"])
 
 
-def test_one_that_was_put_there_that_moment_is_let_go_at_rest(tmp_path):
-    lift = {"asset": "crate", "move": [0, 2, 0], "from": "start", "to": "open"}
-    root, shot = _shot(tmp_path, [lift, {**FALL, "from": "close"}])
-    # both marks at one time: it is lifted at once, and did not fly there
-    assert _fall(_job(root, shot, [0.0], at={"open": 0.0, "close": 0.5}))["fall"]["bodies"][0]["lead"] == 0.49
-    root, shot = _shot(tmp_path, [{**lift, "from": "open", "to": "close"},
-                                  {**FALL, "from": "late"}], marks=["open", "close", "late"])
+def test_one_that_is_put_elsewhere_that_moment_goes_as_it_went_until_then(tmp_path):
+    def lead(motion, at, **more):
+        root, shot = _shot(tmp_path, motion, **more)
+        return _fall(_job(root, shot, [0.0], at=at))["fall"]["bodies"][0]["lead"]
+    lift, marks = {"asset": "crate", "move": [0, 2, 0], "from": "open", "to": "close"}, ["open", "close", "late"]
+    # it is lifted at once, and did not fly there
     at = {"open": 1.0, "close": 1.0, "late": 1.0}
-    assert _fall(_job(root, shot, [0.0], at=at))["fall"]["bodies"][0]["lead"] is None
-    root, shot = _shot(tmp_path, [FALL])
-    assert _fall(_job(root, shot, [0.0]))["fall"]["bodies"][0]["lead"] is None
+    assert lead([lift, {**FALL, "from": "late"}], at, marks=marks) == [0.9899, 0.9999]
+    assert lead([FALL], {}) is None  # at rest: nothing is before the shot
+    # a clip that starts over then: as fast as it went
+    _animated_cube(tmp_path / "proj" / "a" / "crate.gltf")
+    loop = {"asset": "crate", "play": "Rise", "loop": True, "from": "start", "to": "end"}
+    assert lead([loop, {**FALL, "from": "close"}], {}) == [1.9899, 1.9999]
 
 
 def test_a_fall_with_no_time_to_happen_is_not_worked_out(tmp_path):
@@ -164,6 +166,11 @@ def test_a_fall_with_no_time_to_happen_is_not_worked_out(tmp_path):
     for at in ({"close": 4.0}, {"close": 4.0, "open": 4.0}):
         job = _job(root, shot, [0.0], at=at)
         assert not job.sims and "physics" not in job.input
+    # and what else moves the model goes on
+    root, shot = _shot(tmp_path, [{"asset": "crate", "move": [4, 0, 0], "from": "start", "to": "end"},
+                                  {**FALL, "from": "open", "to": "close"}])
+    along = [p[1] for p in _job(root, shot, [1.0, 2.0], at={"close": 1.0}).input["placed"]["crate"][:2]]
+    assert along[1] > along[0] + 0.5
 
 
 def test_every_quality_and_camera_shares_one_fall_and_whatever_is_in_its_way_makes_another(tmp_path):
@@ -228,9 +235,13 @@ g = {"__name__": "probe", "__file__": source}
 exec(compile(Path(source).read_text().split("\\ntry:\\n    main()")[0], source, "exec"), g)
 job = json.loads(Path(path).read_text())
 (view, reach), radius, floor, parts, poses, born = g["stand"](job)
-g["FLUIDS"].clear()
+g["effects"]({**job, "effects": [f for f in job.get("effects") or [] if f["kind"] == "cut"]}, parts, radius, poses, born, floor)
+planes = [o for o in g["bpy"].data.objects if o.name.startswith("table cut")]
 def seen():
     out = {}
+    if planes:  # a point on each, and the way across it
+        out["cuts"] = [[list(o.matrix_world.translation), list(o.matrix_world.to_3x3().normalized().col[axis])]
+                       for o in planes]
     for aid, meshes in parts.items():
         for m in meshes:
             at = g["points"]([m])
@@ -239,6 +250,7 @@ def seen():
                 "low": at.min(axis=0).tolist(), "high": at.max(axis=0).tolist(), "middle": at.mean(axis=0).tolist(),
                 "out": float(g["numpy"].linalg.norm(at - g["numpy"].array(view), axis=1).max() / reach)}
     return out
+axis = {"right": 0, "top": 2}.get(next((f["side"] for f in job.get("effects") or [] if f["kind"] == "cut"), None), 0)
 frames = []
 for n in range(1, len(job["track"]) + 1):
     g["bpy"].context.scene.frame_set(n)
@@ -275,7 +287,9 @@ def drawn(tmp_path):
         (line,) = [k for k in ran.stdout.splitlines() if k.startswith("PROBE ")] or [ran.stdout + ran.stderr]
         got = json.loads(line.removeprefix("PROBE "))
         for frame in (*got["frames"], *got["poses"]):
-            for part in frame.values():
+            for at, _ in frame.get("cuts", []):
+                at[:] = [v / got["metre"] for v in at]
+            for part in (v for k, v in frame.items() if k != "cuts"):
                 for k in ("low", "high", "middle"):
                     part[k] = [v / got["metre"] for v in part[k]]
         return got, job
@@ -414,7 +428,7 @@ def test_blender_what_a_clip_moves_is_in_the_way_and_a_model_let_go_from_one_sta
     if model is _two_bones:  # the bone that rises is the left one, 1 off the model's middle
         assets["crate"]["at"] = [-1, 1.05, 0]
     play = {"asset": "lift", "play": clip, "from": "open", "to": "end"}
-    got, _ = drawn(_shot(tmp_path, [FALL, play], assets=assets), [0.95, 2.5])
+    got, _ = drawn(_shot(tmp_path, [FALL, play], assets=assets), [0.95, 3.9])
     before, after = (f["crate/c"]["low"][2] for f in got["frames"])
     top = got["frames"][1][f"lift/{name}"]["high"][2]
     assert after - before > 1.8 and after == pytest.approx(top, abs=0.05)  # lifted 2, on top of it
@@ -468,6 +482,85 @@ def test_blender_a_wall_that_bounces_does_not_burst_when_it_is_hit(tmp_path, dra
     away = [math.dist(f[f"table/{n}"]["middle"], start[f"table/{n}"]["middle"]) for f in got["frames"] for n in names]
     # what hits it goes at about 4 metres a second: a brick may slide and roll some way, not fly off
     assert 0.5 < max(away) < 10
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize(("across", "high", "up"), [(1, 5, 2), (3, 3, 2), (1, 8, 1)])
+def test_blender_a_stack_that_drops_falls_over_and_does_not_burst(tmp_path, drawn, across, high, up):
+    root, _ = _shot(tmp_path, [])
+    parts = {f"p{x}{z}{k}": ((x * 0.21 + k % 2 * 0.02, 0.1 + 0.21 * k, z * 0.21), (0.2, 0.2, 0.2))
+             for x in range(across) for z in range(across) for k in range(high)}
+    _solids(root / "a" / "table.gltf", parts)
+    assets = {"table": {"file": "a/table.gltf", "at": [0, up, 0]}}
+    motion = [{**FALL, "asset": "table", "parts": list(parts)}]  # with the bounce it has when none is given
+    got, _ = drawn(_shot(tmp_path, motion, assets=assets), [k / 30 for k in range(90)])
+    for n in parts:
+        lows = [f[f"table/{n}"]["low"][2] for f in got["frames"]]
+        landed = lows.index(min(lows))
+        assert max(lows[landed:]) - lows[landed] < 0.3
+        assert max(b - a for a, b in pairwise(lows)) * 30 < 3
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize("turn", [0, 45])
+def test_blender_a_flat_sheet_falls_however_it_stands(tmp_path, drawn, turn):
+    root, _ = _shot(tmp_path, [])
+    _solids(root / "a" / "crate.gltf", {"c": ((0, 0, 0), (0.4, 0.4, 0))})
+    got, _ = drawn(_shot(tmp_path, [{**FALL, "push": [0, 0, 0.3]}],
+                         assets={"crate": {"file": "a/crate.gltf", "at": [0, 1, 0], "turn": turn}}), [0.0, 0.3, 3.9])
+    first, falls, last = (f["crate/c"] for f in got["frames"])
+    assert first["middle"][2] - falls["middle"][2] == pytest.approx(9.81 * 0.045, abs=0.02)
+    ground = got["floor"] / got["metre"]
+    assert last["low"][2] == pytest.approx(ground, abs=0.01) and last["high"][2] < ground + 0.05  # it lies flat
+
+
+@pytest.mark.blender
+def test_blender_a_model_let_go_from_a_clip_goes_on_turning_and_from_a_loop_that_starts_over_rising(tmp_path, drawn):
+    root, _ = _shot(tmp_path, [])
+    _animated_cube(root / "a" / "crate.gltf", lift=0.5)
+    assets = {"crate": {"file": "a/crate.gltf", "at": [0, 3, 0]}}
+    loop = {"asset": "crate", "play": "Rise", "loop": True, "from": "start", "to": "end"}
+    turn = {"asset": "crate", "turn": 360, "from": "start", "to": "close"}
+    got, _ = drawn(_shot(tmp_path, [loop, turn, {**FALL, "from": "open"}], assets=assets), [1.0, 1.1, 1.2])
+    at = [f["crate/cube0"] for f in got["frames"]]
+    # it is let go just as its clip starts over, half way through its turn: 27 degrees in each tenth of a second
+    assert at[1]["middle"][2] - at[0]["middle"][2] == pytest.approx(0.05 - 9.81 * 0.005, abs=0.01)
+    for f, a in zip(at, (0, 27, 54)):
+        a = math.radians(a)
+        assert f["high"][0] - f["low"][0] == pytest.approx(math.cos(a) + math.sin(a), abs=0.03)
+
+
+@pytest.mark.blender
+def test_blender_what_falls_lands_on_the_ground_as_the_shot_opens_though_another_model_sinks(tmp_path, drawn):
+    sink = {"asset": "table", "move": [0, -2, 0], "from": "start", "to": "open"}
+    got, _ = drawn(_shot(tmp_path, [FALL, sink]), [0.0, 3.9])
+    low = [f["crate/c"]["low"][2] for f in got["frames"]]
+    assert low[0] - low[1] == pytest.approx(2, abs=0.01)
+
+
+@pytest.mark.blender
+@pytest.mark.parametrize("moves", [False, True])
+def test_blender_a_cut_stays_on_what_stands_and_goes_with_each_part_that_falls(tmp_path, drawn, moves):
+    cut = {"asset": "table", "cut": "right", "amount": 0.5, "from": "start", "to": "open"}
+    motion = [{**FALL, "asset": "table", "parts": ["left"], "push": [-6, 0, 0], "from": "close"}]
+    if moves:
+        motion.append({"asset": "table", "move": [0, 0, 1], "turn": 40, "from": "start", "to": "end"})
+    shot = _shot(tmp_path, motion, effects=[cut], assets={"table": {"file": "a/table.gltf"}})
+    times = [1.0, 1.9, 2.3, 2.6, 3.9]
+    got, _ = drawn(shot, times)
+    along = []
+    for f in got["frames"]:
+        (stands, falls), off = f["cuts"], lambda cut, part, f=f: sum(
+            (a - b) * w for a, b, w in zip(f[part]["middle"], cut[0], cut[1]))
+        along.append((off(stands, "table/top"), off(falls, "table/left")))
+    for stands, falls in along:
+        assert stands == pytest.approx(0, abs=0.01)  # half of the table is gone, and stays so
+        assert falls == pytest.approx(-0.9, abs=0.01)  # and the leg is as far from its own cut wherever it lies
+    assert got["frames"][-1]["table/left"]["middle"][0] < got["frames"][0]["table/left"]["middle"][0] - 0.3
+    # a frame drawn alone is cut alike
+    alone, _ = drawn(shot, [2.6])
+    for a, b in zip(alone["frames"][0]["cuts"], got["frames"][3]["cuts"]):
+        assert a[0] == pytest.approx(b[0], abs=1e-3) and a[1] == pytest.approx(b[1], abs=1e-3)
 
 
 @pytest.mark.blender

@@ -18,14 +18,15 @@ from . import sims
 from .shot import Shot, Timing
 
 RATE = 60  # steps a second written: two for a final's frame, for what happens between two
-LEAD = 0.01  # seconds before a model is let go that its speed is read from
+LEAD = 0.01  # seconds, the last before a model is let go, that its speed is read over
+JUMP = 0.001  # seconds that takes which happens at once
 DONE = "physics.json"  # written by the bridge last: what fell, from where, and when each step is
 STEPS = "steps.npy"  # and where each was on each step
 
 
 def held(shot: Shot, when: Timing, asset: str) -> float:
     """From when on only its fall moves the whole asset, in seconds of the shot; never (inf) for one that does not."""
-    return min((when.times[m.start] for m in shot.motion if m.asset == asset and m.physics and not m.parts),
+    return min((when.times[m.start] for m in falling(shot, when) if m.asset == asset and not m.parts),
                default=math.inf)
 
 
@@ -41,7 +42,8 @@ def simulation(shot: Shot, when: Timing, scene: Callable[[list[float], Timing], 
     ground is found from; `jumps` when an asset is suddenly somewhere else.
 
     What lasts to the shot's end is worked out to a whole second after it. So a shot that gets a frame longer, as an
-    episode's final may be than its draft, does not simulate again for that alone."""
+    episode's final may be than its draft, does not simulate again for that alone, unless something else moves until
+    the end."""
     falls = falling(shot, when)
     if not falls:
         return None
@@ -51,13 +53,18 @@ def simulation(shot: Shot, when: Timing, scene: Callable[[list[float], Timing], 
     bodies, marks = [], {end}
     for m, b in zip(falls, until):
         a = round(when.times[m.start], 6)
-        # at rest when it starts with the shot, or was put there that very moment: it did not travel there
-        lead = round(a - LEAD, 6) if a > LEAD and not any(a - LEAD < j <= a for j in jumps(m.asset)) else None
-        marks.update({a, b, *([] if lead is None else [lead])})
+        # as fast as it went before it is let go; or, when it is put elsewhere that very moment, as a loop that starts
+        # over is, as it went until then; at rest when the shot starts with it
+        till = min([a, *(round(j - 1e-4, 6) for j in jumps(m.asset) if a - LEAD < j <= a)])
+        lead = [round(till - LEAD, 6), till] if till > LEAD else None
+        marks.update({a, b, *(lead or [])})
         bodies += [{"asset": m.asset, "part": part, "from": a, "until": round(b, 6), "lead": lead,
                     "push": list(m.push), "bounce": m.bounce} for part in m.parts or (None,)]
+    start = max(first - 3 * LEAD, 0.0)
+    # what is suddenly elsewhere, as a loop that starts over, is so between two steps close together: it is not on its way
+    # there for a whole step, hitting all that is between
+    marks.update(t for aid in shot.assets for j in jumps(aid) if start < j <= end for t in (j - JUMP, j))
     marks = {round(t, 6) for t in marks}
-    start = max(first - 2 * LEAD, 0.0)
     grid = {round(k / RATE, 6) for k in range(math.ceil(start * RATE), int(end * RATE) + 1)}
     times = sorted(marks | {t for t in grid if min(abs(t - m) for m in marks) > 1e-3})
     job = {**scene(times, Timing({**when.times, "end": float(last)}, float(last))),
