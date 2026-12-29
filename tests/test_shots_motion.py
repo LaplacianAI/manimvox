@@ -1,13 +1,14 @@
 """Motion in a shot, phase 5a (issue #91): any asset plays its model's own animations, wears a BVH motion capture
 on its skeleton, or turns, moves and scales as a whole, between two marks."""
 import base64
+import itertools
 import json
 import struct
 from pathlib import Path
 
 import pytest
 
-from manimvox.shots.engines import FRAMING, QUALITIES, get_engine
+from manimvox.shots.engines import FRAMING, QUALITIES, _framing, _jumps, get_engine
 from manimvox.shots.shot import ShotError, bvh_header, clip_at, gltf_json, load_shot, placed_at, timing
 
 
@@ -327,7 +328,7 @@ def test_a_motion_changes_the_render_and_is_in_the_job(tmp_path):
     assert track[:3] == [[0, 0.0], [0, 0.5], [0, 1.0]]
     assert placed[:3] == [[0, 0, 0, 0, 1], [15, 0, 0, 0, 1], [30, 0, 0, 0, 1]]
     # then the framing times over the whole shot, the same whichever frames a job draws: a preview frames as a render
-    assert job.input["framing_from"] == 3 and len(track) == len(placed) == 3 + FRAMING
+    assert job.input["framing_from"] == 3 and len(track) == len(placed) == 3 + len(_framing(shot, when))
     one = get_engine("blender").compile(shot, when, QUALITIES["draft"], [1.5], root)
     assert one.input["motion"]["thing"]["track"][1:] == track[3:] and one.input["placed"]["thing"][1:] == placed[3:]
     still = get_engine("blender").compile(_shot(tmp_path / "b", []), when, QUALITIES["draft"], [0.0],
@@ -339,6 +340,50 @@ def test_a_motion_changes_the_render_and_is_in_the_job(tmp_path):
     data["motion"][1]["turn"] = 60
     shot_file.write_text(json.dumps(data))
     assert render_shot(root, "demo", "draft", engine="fake", length=0.2).path != a.path  # a new cache key
+
+
+def test_the_framing_times_see_a_whole_cycle_of_every_clip(tmp_path):
+    def seen(motion, length, marks):
+        shot = _shot(tmp_path, motion, marks=tuple(marks))
+        when = timing(shot, times=marks, length=length)
+        times = _framing(shot, when)
+        assert times[0] == 0 and times[-1] == length and times == sorted(times)
+        return [clip_at(shot, when, "thing", t)[1] for t in times], len(times)
+
+    def gap(at, lo, hi):  # the longest stretch of the clip none of them sees
+        at = sorted({lo, hi, *at})
+        return max(b - a for a, b in itertools.pairwise(at))
+    # a loop of 1 s in a 23 s shot, in step with FRAMING times over it: they alone would all see one moment of it
+    loop = {"asset": "thing", "play": "Wave", "loop": True, "from": "go", "to": "end"}
+    at, _ = seen([loop], 23.0, {"go": 0.9})
+    assert gap(at, 0.5, 1.5) < 0.05 and max(at) > 1.499
+    # a clip played once, shorter than the time between two of those, at any speed
+    at, _ = seen([{**loop, "loop": False, "speed": 2.0}], 60.0, {"go": 10.6})
+    assert gap(at, 0.5, 1.5) < 0.05
+    # not many more for a long one, and none for what only turns
+    assert seen([{**loop, "speed": 0.05}], 60.0, {"go": 0.0})[1] <= FRAMING * 4 + 1
+    turning = _shot(tmp_path, [{"asset": "thing", "turn": 30, "from": "start", "to": "end"}])
+    assert len(_framing(turning, timing(turning, length=23.0))) == FRAMING
+    # and the mark where a model that moves out and back is furthest, wherever that falls
+    away = _shot(tmp_path, [{"asset": "thing", "move": [3, 0, 0], "from": "start", "to": "out"},
+                            {"asset": "thing", "move": [-3, 0, 0], "from": "out", "to": "back"}], marks=("out", "back"))
+    when = timing(away, times={"out": 0.1, "back": 0.2}, length=60.0)
+    assert max(placed_at(away, when, "thing", t)[1] for t in _framing(away, when)) == 3
+    # nor many more for several clips, as every model is posed at each, yet some across each one of them
+    marks = {f"m{k}": 7.0 * k for k in range(6)}
+    clips = [{**loop, "speed": 0.2, "from": f"m{k}", "to": f"m{k + 1}" if k < 5 else "end"} for k in range(6)]
+    assert seen(clips, 42.0, marks)[1] <= FRAMING * 4 + 6
+    shot = _shot(tmp_path, clips, marks=tuple(marks))
+    times = _framing(shot, timing(shot, times=marks, length=42.0))
+    assert all(sum(a <= t < a + 5 for t in times) >= 8 for a in marks.values())
+
+
+def test_a_loop_too_short_to_follow_adds_no_readings_for_particles(tmp_path):
+    def restarts(speed):
+        shot = _shot(tmp_path, [{"asset": "thing", "play": "Wave", "loop": True, "speed": speed, "from": "start",
+                                 "to": "end"}])
+        return _jumps(shot, timing(shot, length=60.0), "thing")
+    assert len(restarts(1.0)) == 60 and restarts(20.0) == [0.0]
 
 
 def test_gltf_json_reads_a_glb_too(tmp_path):

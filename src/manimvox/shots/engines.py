@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .presets import MATERIALS
+from .presets import MATERIALS, PARTICLES, PARTICLES_LIVES, PARTICLES_MOST
 from .shot import (
     BUILTIN_HDRIS,
     Shot,
     Timing,
     clip_at,
+    clip_time,
     clips_of,
     effect_at,
     first_clip,
@@ -127,6 +129,10 @@ def _play(c) -> dict:
 
 PLAY_BLENDER = (4, 4)  # its glTF importer makes one action per animation (the bridge's MOTION_BLENDER)
 FRAMING = 24  # times over a shot with motion where the camera checks that every model is in the frame
+SWING = 8  # and times a second across one cycle of each clip, at least FRAMING of them,
+SWINGS = 3 * FRAMING  # but this many at most for all the clips together: every model is posed and measured at each
+FEWEST = 8  # though no clip has fewer than this
+BIRTHS = 15  # times a second a moving model's surface is read for the particles it gives off
 
 
 def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, dict, dict]:
@@ -144,6 +150,10 @@ def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, di
                 "clips": [_play(c) if c.bvh is None else
                           {"bvh": rel(c.bvh), "bones": [list(b) for b in c.bones], "face": c.face,
                            "frame_time": c.frame_time} for c in (m.clip for m in mine)],
+                # where each clip starts and is left: what a later clip does not move keeps that pose
+                "ends": [[clip_time(m, when, when.times[m.start]), clip_time(m, when, min(
+                    when.times[n.start if n else m.end] for n in (None, *mine[k + 1:k + 2])))]
+                    for k, m in enumerate(mine)],
                 "track": [list(clip_at(shot, when, aid, t)) for t in times],
             }
         if any(m.asset == aid and not m.clip for m in shot.motion):
@@ -151,12 +161,68 @@ def _motion(shot: Shot, when: Timing, times: list[float], rel) -> tuple[dict, di
     return clips, placed, still
 
 
+def _framing(shot: Shot, when: Timing) -> list[float]:
+    """The times to see how far the models of a shot with motion reach, for the camera and the cuts: FRAMING over the
+    whole shot, the marks of every motion, and more across one cycle of each clip. Without those a loop in step with
+    the first would show the same pose at each, and a short clip in a long shot might show none. They follow from the
+    shot alone, not from the frames a job draws, so a preview frames and cuts as the render does."""
+    if not shot.motion:
+        return []
+    steps = {when.length * k / (FRAMING - 1) for k in range(FRAMING)}
+    cycles = set()  # so models that play in step count once
+    for m in shot.motion:
+        a, b = max(0.0, when.times[m.start]), min(when.times[m.end], when.length)
+        steps.update(t for t in (a, b) if t <= when.length)  # a model that moves out and back is furthest at a mark
+        if m.clip and b > a:
+            cycle = min(b - a, m.clip.length / m.speed)
+            cycles.add((a, cycle, min(max(math.ceil(cycle * SWING), FRAMING), SWINGS)))
+    share = min(1.0, SWINGS / max(sum(n for _, _, n in cycles), 1))
+    for a, cycle, n in cycles:
+        n = max(int(n * share), FEWEST)
+        steps.update(a + cycle * (k / n) for k in range(n))
+        steps.add(max(a, a + cycle - 1e-4))  # just before a loop starts over
+    return sorted(steps)
+
+
+def _jumps(shot: Shot, when: Timing, aid: str) -> list[float]:
+    """When the asset is somewhere else from one moment to the next: a move between two marks at one time, a clip
+    that starts, a loop that starts over (unless it does so too often for BIRTHS to follow it)."""
+    out = []
+    for m in shot.motion:
+        a, b = when.times[m.start], when.times[m.end]
+        if m.asset != aid or not (m.clip or b <= a):
+            continue
+        out.append(a)
+        if m.clip and m.loop and m.clip.length / m.speed > 1 / BIRTHS:
+            step = m.clip.length / m.speed
+            out += [a + k * step for k in range(1, math.ceil((b - a) / step - 1e-9))]
+    return out
+
+
+def _births(shot: Shot, when: Timing, times: list[float]) -> list[float]:
+    """The times to read the surface of a moving model that gives off particles: BIRTHS a second over the lives of
+    those in the air on the frames drawn, and just either side of a jump, so that no particle is born half way. They
+    are always whole steps from 0, so a frame drawn alone reads the surface at the very times the render does."""
+    moving, steps = {m.asset for m in shot.motion}, set()
+    for e in shot.effects:
+        if e.kind == "emit" and e.asset in moving:
+            a, b = max(0.0, when.times[e.start]), min(when.times[e.end], when.length)
+            longest = PARTICLES[e.emit]["life"] * PARTICLES_LIVES[1] + 0.2
+            for t in times:
+                lo, hi = max(a, t - longest), min(b, t + 0.2)
+                if lo <= hi:
+                    steps.update(k / BIRTHS for k in range(int(lo * BIRTHS), int(hi * BIRTHS) + 2))
+            first, last = min(steps, default=0.0), max(steps, default=0.0)
+            steps.update(j + by for j in _jumps(shot, when, e.asset) if first < j < last for by in (-1e-4, 1e-4))
+    return sorted({round(t, 6) for t in steps})
+
+
 def _effects(shot: Shot, when: Timing, times: list[float]) -> list[dict]:
     """Each effect track: the asset, its kind, the parts it is on, the cut's side or the glow's colour and
-    strength, and its value on every frame."""
+    strength, and its value on every frame. Then each `emit` (see _emit)."""
     xray = MATERIALS["xray"]
     out = []
-    for group in dict.fromkeys(e.group() for e in shot.effects):
+    for group in dict.fromkeys(e.group() for e in shot.effects if e.kind != "emit"):
         items = [e for e in shot.effects if e.group() == group]
         aid, kind, parts = group
         track = {"asset": aid, "kind": kind, "parts": list(parts),
@@ -167,6 +233,30 @@ def _effects(shot: Shot, when: Timing, times: list[float]) -> list[dict]:
             color = next((e.color for e in items if e.color), None)
             track.update(color=list(color or xray["Color"]), strength=xray["Strength"])
         out.append(track)
+    return out + [_emit(shot, e, k, when, times) for k, e in enumerate(e for e in shot.effects if e.kind == "emit")]
+
+
+def _emit(shot: Shot, e, seed: int, when: Timing, times: list[float]) -> dict:
+    """An `emit` for the bridge: what it gives off (presets.PARTICLES), when, and the time of every frame. All of it
+    follows from the whole shot, so a frame drawn alone has the particles it has in the render."""
+    look = {**PARTICLES[e.emit], "lives": list(PARTICLES_LIVES), **({"color": list(e.color)} if e.color else {})}
+    a, b = when.times[e.start], when.times[e.end]
+    if a <= 0:  # from the shot's start: already in the air as it opens
+        a -= look["life"] * PARTICLES_LIVES[1]
+    look["rate"] = min(look["rate"] * e.amount, PARTICLES_MOST / max(b - a, 1e-6))
+    out = {"asset": e.asset, "kind": "emit", "parts": list(e.parts), "look": look, "window": [a, b], "seed": seed,
+           "clock": list(times)}
+    # how far each cut on the asset has come while it gives off: nothing comes off what is cut away
+    cuts = [c for c in shot.effects if c.kind == "cut" and c.asset == e.asset]
+    sides = {c.group(): c.side for c in cuts}
+    if sides:
+        # just either side of the cuts' marks too, so one that is made at once is not spread out
+        marks = {when.times[m] + by for c in cuts for m in (c.start, c.end) for by in (-1e-4, 1e-4)}
+        first, last = int(max(a, 0) * BIRTHS), int(max(b, 0) * BIRTHS) + 1
+        grid = sorted({k / BIRTHS for k in range(first, last + 1)}
+                      | {t for t in marks if first / BIRTHS < t < last / BIRTHS})
+        out["cuts"] = [{"parts": list(group[2]), "side": side, "times": grid,
+                        "track": [effect_at(shot, when, group, t) for t in grid]} for group, side in sides.items()]
     return out
 
 
@@ -274,10 +364,11 @@ class BlenderEngine(RenderEngine):
     def compile(self, shot, when, quality, times, root) -> Job:
         rel = lambda p: Path(p).relative_to(root).as_posix()
         settings = BLENDER[quality.name]
-        # a shot with motion is framed around every place its models go: FRAMING times over the whole shot follow
-        # the frames' own in each track, whatever frames this job draws, so a preview frames as the render does
-        framing = [when.length * k / (FRAMING - 1) for k in range(FRAMING)] if shot.motion else []
-        motion, placed, still = _motion(shot, when, list(times) + framing, rel)
+        # a shot with motion is framed around every place its models go: these times follow the frames' own in each
+        # track
+        framing = _framing(shot, when)
+        births = _births(shot, when, times)
+        motion, placed, still = _motion(shot, when, list(times) + framing + births, rel)
         dof = shot.focus is not None and quality.name == "final"
         racks = dof and any(m.kind == "rack_focus" for m in shot.moves)
         data = {
@@ -301,6 +392,8 @@ class BlenderEngine(RenderEngine):
         data.update(_shake(shot, when, times))
         if shot.effects:
             data["effects"] = _effects(shot, when, times)
+        if births:
+            data["births"] = births
         return Job(self.name, quality, list(times), data, shot.depends())
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:

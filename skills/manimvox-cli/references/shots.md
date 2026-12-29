@@ -34,7 +34,7 @@ With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` 
 
 ## Effects
 
-`effects` show the inside of any asset between two marks: a body under its skin, the gears inside a gearbox, the core of a part.
+`effects` act on any asset between two marks. `xray` and `cut` show its inside (a body under its skin, the gears inside a gearbox); `emit` gives off particles (sparks from a grinder, bubbles, snow).
 
 ```json
 "effects": [{"asset": "body", "parts": ["skin"], "cut": "front", "amount": 0.6, "from": "open", "to": "close"},
@@ -43,8 +43,9 @@ With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` 
 
 - **`xray`** fades the asset to a see-through glow, bright at its edges: 0 is solid, 1 is all glow. `color` (#rrggbb) tints the glow.
 - **`cut`** cuts away `amount` of the asset (0 to 1) from one side: `front` (the side facing the camera as the shot starts), `back`, `left`, `right`, `top` or `bottom`. The cut moves with the asset when it turns or moves. It is open, so what is inside shows, and it works on any model, a scan or a walking figure too. With `"fill": true` it closes the cut face instead, a solid section like an engineering drawing's; that needs a closed (watertight) mesh.
+- **`emit`** gives off particles from the asset between the two marks: `sparks` (hot streaks that fall and go dark), `dust` (fine drifting motes), `bubbles` (rising) or `snow` (falling all around the asset). `amount` is how many, 1 (the default) as usual, up to 4; `color` (#rrggbb) tints them; `parts` gives them off from those parts only, such as the wheel of a grinder. They come from where the surface is at that moment, so a moving model leaves them behind, and they live on for a few seconds after the second mark. None come off what a `cut` on the asset has taken away by then. From `start`, they are already in the air as the shot opens. Several `emit` items may run at once. One gives off at most 20,000 in all and is sparser past that: sparks and snow reach it after about a minute, or a quarter of that at `amount` 4. Split a longer one at a mark. Sparks and snow come to rest on the ground, but fall through the models. Sparks show best on a dark `light`, such as `night` or `dramatic`.
 - **`parts`** (optional) names nodes of the model's glTF, each with what is under it: cut the skin to show the organs, or X-ray the ribs to show the heart. `shots check` lists the parts a model has when you name another. A skinned mesh (one a skeleton moves, as a figure's clothes) is named itself, not a node above it, since Blender moves it under its skeleton. Without `parts` the effect is on the whole asset.
-- Each item takes its effect from where the last one of its kind left it to its own value, eased between its marks, so `xray` 1 and then `xray` 0 fades it out and back. Two items on the same parts may follow each other but not overlap; cuts on the same parts come from one side, filled or not alike.
+- Each `xray` or `cut` takes its effect from where the last one of its kind left it to its own value, eased between its marks, so `xray` 1 and then `xray` 0 fades it out and back. Two `xray` or `cut` items on the same parts may follow each other but not overlap; cuts on the same parts come from one side, filled or not alike.
 
 ## Models made in Blender
 

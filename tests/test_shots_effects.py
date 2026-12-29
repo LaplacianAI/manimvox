@@ -78,7 +78,7 @@ def test_an_xray_takes_its_own_colour(tmp_path):
 @pytest.mark.parametrize(("effects", "match"), [
     ([{"asset": "nope", "xray": 1, "from": "open", "to": "close"}], r"effects\[0\].asset must name an asset \(box\)"),
     ([{"asset": "box", "xray": 1, "from": "close", "to": "open"}], r"'to' \(open\) must come after 'from' \(close\)"),
-    ([{"asset": "box", "from": "open", "to": "close"}], r"effects\[0\] must do one thing: xray .* or cut"),
+    ([{"asset": "box", "from": "open", "to": "close"}], r"effects\[0\] must do one thing: xray .* cut .* or emit \(sparks, "),
     ([{"asset": "box", "xray": 1, "cut": "front", "from": "open", "to": "close"}], "must do one thing"),
     ([{"asset": "box", "xray": 2, "from": "open", "to": "close"}], r"effects\[0\].xray must be a number from 0 to 1"),
     ([{"asset": "box", "xray": 1, "amount": 1, "from": "open", "to": "close"}], r"amount is only for cut"),

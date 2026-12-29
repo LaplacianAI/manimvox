@@ -940,12 +940,13 @@ class PresetsResult:
     moves: list[PresetInfo]  # camera moves: what each one's amount means
     faults: list[str] = field(default_factory=list)  # shots/presets.json's faults: those presets are left out
     shakes: list[PresetInfo] = field(default_factory=list)  # what a handheld move's `shake` can name, gentlest first
+    particles: list[PresetInfo] = field(default_factory=list)  # what an effect's `emit` can name
 
 
 @_tool
 def list_presets(project: str) -> PresetsResult:
-    """EXPERIMENTAL: the materials (assets.<id>.material), lights (world.light), camera moves and handheld shakes
-    a shot can name, with the project's own materials and lights from shots/presets.json. Presets are optional: with
+    """EXPERIMENTAL: the materials (assets.<id>.material), lights (world.light), camera moves, handheld shakes
+    and particles (effects' emit) a shot can name, with the project's own materials and lights from shots/presets.json. Presets are optional: with
     no material a model keeps its own; with no light the HDRI alone lights it. Needs the experimental feature
     "shots".
 
@@ -967,7 +968,8 @@ def list_presets(project: str) -> PresetsResult:
         [PresetInfo(n, f"amount: {d}" + (f" (default {dflt:g})" if n != "rack_focus" else ""))
          for n, (d, dflt, _) in ps.MOVES.items()],
         [f for fs in faults.values() for f in fs],  # every fault, though a shot reports only those it names
-        [PresetInfo(n, d + (" (the default)" if n == shakes.DEFAULT else "")) for n, d in shakes.SHAKES.items()])
+        [PresetInfo(n, d + (" (the default)" if n == shakes.DEFAULT else "")) for n, d in shakes.SHAKES.items()],
+        [PresetInfo(n, d) for n, d in ps.DESCRIBE_PARTICLES.items()])
 
 
 @dataclass

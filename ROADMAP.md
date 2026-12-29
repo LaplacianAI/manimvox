@@ -120,7 +120,8 @@ Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issu
 - [x] **Placing assets:** each asset says where it stands, which way it faces and how big it is, so models made apart stand side by side.
 - [x] **6a, X-ray and cutaway:** see inside any asset, or the parts of it named, between two marks.
 - [x] **Recorded camera shakes:** the `handheld` move plays how a real camera moved, from a careful hand to a run ([#107](https://github.com/LaplacianAI/manimvox/issues/107)).
-- [ ] **6b, particles, smoke and fire,** then **6c, rigid-body physics.**
+- [x] **6b, particles:** any asset gives off sparks, dust, bubbles or snow between two marks.
+- [ ] **6b, smoke and fire,** simulated, then **6c, rigid-body physics.**
 - [ ] **Then:** skills, docs and a gallery video of a realistic shot, and a second engine (Unreal) to prove the plug point.
 
 ## Next
