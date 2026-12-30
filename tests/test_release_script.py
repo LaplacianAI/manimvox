@@ -41,7 +41,7 @@ def test_every_file_the_script_changes_holds_the_current_version():
     old = rel.current()
     for m in rel.MANIFESTS:
         assert (ROOT / m).read_text(encoding="utf-8").count(f'"version": "{old}"') == 1, m
-    assert f'"manimvox": "{old}"' in (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f'"manimvox": "{old}"' in (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
     assert f"[Unreleased]: {rel.REPO}/compare/v" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
 
