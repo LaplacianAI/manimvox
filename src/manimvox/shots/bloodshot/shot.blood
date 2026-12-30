@@ -139,7 +139,10 @@ priv fn film() -> bloodshot.Scene<Rig> needs { std.sys.Fs, std.sys.Env } fails {
             z: bloodshot.v3(a[6], a[7], a[8]), origin: bloodshot.v3(a[9], a[10], a[11])
         }
         for p in g.glb_scene(raw.view_of())? {
-            let material = if m.material.len() > 0 { finish(m.material[0]) } else { p.part.material }
+            let material = if m.material.len() > 0 { finish(m.material[0]) } else {
+                // Blender leaves a model's baked occlusion out: the light finds its own
+                bloodshot.Material3D { ao_map: bloodshot.Map3D {}, ..p.part.material }
+            }
             parts.push(Part { mesh: p.part.mesh, at: stand.compose(p.world), material })
         }
     }

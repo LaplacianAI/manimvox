@@ -19,6 +19,7 @@ READ = {f"KHR_materials_{k}" for k in ("transmission", "ior", "emissive_strength
 IDLE = {"KHR_materials_variants", "KHR_xmp_json_ld"}  # they change nothing in the picture
 # the textures of READ's materials that it reads, or that change nothing in the picture; it leaves out any other
 TEXTURES = {"clearcoatNormalTexture", "thicknessTexture"}
+NEAREST = 9728  # a sampler's magFilter: Blender's "Closest"
 WHITE = 0.98  # glass with less than this in a channel has a colour
 
 
@@ -117,6 +118,14 @@ def _materials(doc: dict, preset: dict | None) -> list[str]:
     second = named(lambda m: any(info.get("texCoord", 0) for _, info in _textures(m)))
     if second:
         faults.append(f"textures laid by a second UV map ({_few(second)}); use the first for all of them")
+    steep = named(lambda m: max(_extension(m, "specular").get("specularColorFactor", (1,))) > 1
+                  or not 1 <= _extension(m, "ior").get("ior", 1.5) <= 3)
+    if steep:
+        faults.append(f"reflections it does not take ({_few(steep)}): a specular level over 0.5 in Blender, or an IOR "
+                      "outside 1 to 3")
+    textures, samplers = doc.get("textures") or [], doc.get("samplers") or []
+    blocky = {k for k, x in enumerate(textures)
+              if "sampler" in x and samplers[x["sampler"]].get("magFilter") == NEAREST}
     bare = {p["material"] for p in used if "material" in p and "TEXCOORD_0" not in p["attributes"]}
     if any(True for k in bare for _ in _textures(all_[k])):
         faults.append("a texture on a mesh with no UV map")
@@ -124,7 +133,11 @@ def _materials(doc: dict, preset: dict | None) -> list[str]:
         tinted = ["its material preset"] if preset.get("Transmission Weight", 0) > 0 and \
             min(preset.get("Base Color", (0.8,))) < WHITE else []
     else:
-        tinted = named(_tinted)
+        dyed = {p["material"] for p in used if "material" in p and "COLOR_0" in p["attributes"]}
+        tinted = [m.get("name", f"#{k}") for k, m in enumerate(all_) if _tinted(m, k in dyed)]
+        sharp = named(lambda m: any(info["index"] in blocky for _, info in _textures(m)))
+        if sharp:
+            faults.append(f"textures drawn as hard-edged pixels ({_few(sharp)}), which it would blur")
         thin = named(lambda m: m.get("doubleSided") and _extension(m, "volume").get("thicknessFactor", 0) > 0)
         if thin:  # it takes these for a pane, Blender for a solid
             faults.append(f"glass with a thickness that is double-sided ({_few(thin)}); export it single-sided")
@@ -144,10 +157,10 @@ def _extension(material: dict, name: str) -> dict:
     return (material.get("extensions") or {}).get(f"KHR_materials_{name}") or {}
 
 
-def _tinted(material: dict) -> bool:
-    """Whether it is glass coloured at its surface, or through its depth."""
+def _tinted(material: dict, dyed: bool) -> bool:
+    """Whether it is glass coloured at its surface (`dyed`: by vertex colours), or through its depth."""
     pbr, volume = material.get("pbrMetallicRoughness") or {}, _extension(material, "volume")
-    surface = "baseColorTexture" in pbr or min(pbr.get("baseColorFactor", (1,))[:3]) < WHITE
+    surface = dyed or "baseColorTexture" in pbr or min(pbr.get("baseColorFactor", (1,))[:3]) < WHITE
     depth = "attenuationDistance" in volume and min(volume.get("attenuationColor", (1,))) < WHITE
     return _extension(material, "transmission").get("transmissionFactor", 0) > 0 and (surface or depth)
 
@@ -177,7 +190,10 @@ def _stored(doc: dict) -> list[str]:
     read = {p["attributes"].get(k) for m in doc.get("meshes") or [] for p in m["primitives"]
             for k in ("POSITION", "NORMAL", "TEXCOORD_0", "COLOR_0")}
     read |= {p.get("indices") for m in doc.get("meshes") or [] for p in m["primitives"]}
-    if any("bufferView" not in a for a in accessors) or any("sparse" in accessors[k] for k in read - {None}):
+    bare = any("bufferView" not in a for a in accessors)
+    if bare and any("targets" in p for m in doc.get("meshes") or [] for p in m["primitives"]):  # how Blender keeps them
+        faults.append("shape keys; apply them, or export the model without them")
+    elif bare or any("sparse" in accessors[k] for k in read - {None}):
         faults.append("sparse or compressed meshes; export the model without them")
     if len(doc.get("buffers") or ()) != 1 or "uri" in doc["buffers"][0]:
         faults.append("data kept outside the file; export the model as one .glb")

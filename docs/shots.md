@@ -206,7 +206,7 @@ manimvox shots render heart --quality final --engine bloodshot
 - `motion` or `effects`, and the `xray` material;
 - a model that is a `.gltf`, or has see-through (alpha) materials, a skeleton, shape keys that are on, animations, lamps of its own, no normals or parts scaled to nothing;
 - coloured glass, whether the model's or the `glass` material with a `color`: clear glass is fine;
-- a model with vertex colours and a material preset over them, a second UV map in use, a moved or repeated texture (`KHR_texture_transform`), or another glTF extension Bloodshot does not read, such as compression.
+- a model with vertex colours and a material preset over them, a second UV map in use, textures drawn as hard-edged pixels (Closest in Blender), a moved or repeated texture (`KHR_texture_transform`), or another glTF extension Bloodshot does not read, such as compression.
 
 It also differs a little in its look: lamps light the models but are not seen as shapes in glass and mirrors, and a coated material, such as lacquer, comes out deeper in colour. Do not change engines in the middle of a video.
 

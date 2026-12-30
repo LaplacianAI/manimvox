@@ -74,6 +74,9 @@ def test_a_node_moves_turns_and_scales_its_mesh(tmp_path):
     k = 2 / math.sqrt(4 + 4 + 16)  # 4 x 4 x 8 now
     assert np.allclose(m[:3], np.eye(3) * k)
     assert np.allclose(m[3], (0, -3 * k, -4 * k))  # its underside was at 3 and its middle 4 toward the camera
+    nodes = [{"mesh": 0, "matrix": [0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0, 9, 0, 0, 1]}]  # columns: X goes to Z
+    m = np.array(_scene(_project(tmp_path, nodes=nodes, hi=(3, 4, 1)))["models"][0]["matrix"]).reshape(4, 3)
+    assert np.allclose(m[3] / m[0, 0], (-9, 0, -1))  # its middle was at 9, 1
 
 
 def test_a_placed_model_is_sized_turned_and_moved(tmp_path):
@@ -139,6 +142,14 @@ def test_a_light_preset_gives_its_lamps_sky_and_background(tmp_path):
     assert sun["sun"] and sun["at"]["x"] > 0 > sun["at"]["y"] and sun["angle"] == 0.75
 
 
+def test_the_sky_the_ground_and_the_samples(tmp_path):
+    world = {"hdri": "research/assets/sky.hdr", "rotation": 30}
+    s = _scene(_project(tmp_path, {"world": world}), quality="final")
+    assert s["sky_rotation"] == pytest.approx(math.radians(60)) and s["samples"] == 64  # it starts from +Z, not +X
+    assert s["floor"][0] == 0 and s["floor"][1] >= 20  # under the models, and past the frame
+    assert _scene(_project(tmp_path, {"world": {**world, "ground": False}}))["floor"] == []
+
+
 def test_a_lamp_of_no_size_gives_no_light_as_in_blender(tmp_path):
     lamp = {"azimuth": 0, "elevation": 45, "power": 600}
     root = _project(tmp_path, {"world": {"light": "mine"}})
@@ -186,6 +197,18 @@ RED = {"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}
     ({"materials": [{**RED, **_finish("pane", **GLASS)}]}, r"coloured glass \(pane\)"),
     ({"materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}, **_finish("pane", **GLASS)}],
       "meshes": MAPPED}, r"coloured glass \(pane\)"),
+    ({"materials": [_finish("pane", **GLASS)], "meshes": _mesh({"material": 0}, COLOR_0=1)},
+     r"coloured glass \(pane\)"),
+    ({"materials": [_finish("shine", specular={"specularColorFactor": [2, 2, 2]})]}, r"reflections.*\(shine\)"),
+    ({"materials": [_finish("gem", ior={"ior": 3.5})]}, r"reflections.*\(gem\)"),
+    ({"materials": [{"name": "pixels", "emissiveTexture": {"index": 0}}], "meshes": MAPPED,
+      "textures": [{"source": 0, "sampler": 0}], "samplers": [{"magFilter": 9728}]}, r"hard-edged pixels \(pixels\)"),
+    ({"textures": [{"extensions": {}}]}, "not PNG or JPEG"),
+    ({"meshes": _mesh({"targets": [{"POSITION": 2}]}),
+      "accessors": [{"bufferView": 0, "min": [0, 0, 0], "max": [1, 1, 1]}, {"bufferView": 0}, {"count": 3}]},
+     r"\): shape keys; apply them, or export the model without them; draw"),
+    ({"nodes": [{"mesh": 0, "scale": [1e-3] * 3}], "lo": (-2e4, 0, -2e4), "hi": (2e4, 4e4, 2e4)},
+     "units are too small"),
     ({"materials": [_finish("ruby", **GLASS, volume={"attenuationDistance": 1, "attenuationColor": [1, 0, 0]})]},
      r"coloured glass \(ruby\)"),
     ({"materials": [{"doubleSided": True, **_finish("jar", **GLASS, volume={"thicknessFactor": 1})}]},
@@ -215,9 +238,11 @@ def test_a_model_it_cannot_draw_is_refused_by_name(tmp_path, glb, fault):
 def test_a_model_it_reads_whole_is_drawn(tmp_path):
     clear = {"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 0.2]}, "normalTexture": {"index": 0}}
     coat = {"clearcoatFactor": 1, "clearcoatNormalTexture": {"index": 0}}
-    root = _project(tmp_path, materials=[{**clear, **_finish("pane", **GLASS, clearcoat=coat, ior={"ior": 1.4})}],
-                    meshes=[{**_mesh({"material": 0}, TEXCOORD_0=1, COLOR_0=1)[0], "weights": [0]}],
-                    textures=[{"source": 0}], images=[{"bufferView": 0, "mimeType": "image/png"}],
+    root = _project(tmp_path, materials=[{**clear, **_finish("pane", **GLASS, clearcoat=coat, ior={"ior": 1.4})},
+                                         {**RED, "occlusionTexture": {"index": 0}}],
+                    meshes=[{**_mesh({"material": 0}, TEXCOORD_0=1)[0], "weights": [0]},
+                            *_mesh({"material": 1}, TEXCOORD_0=1, COLOR_0=1)],
+                    textures=[{"source": 0, "sampler": 0}], samplers=[{"magFilter": 9729}], images=[{"bufferView": 0, "mimeType": "image/png"}],
                     extensionsUsed=["KHR_materials_transmission", "KHR_materials_clearcoat", "KHR_materials_ior",
                                     "KHR_materials_variants", "ACME_notes"])
     assert missing(load_shot(root, "demo")) == []
