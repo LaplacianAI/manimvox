@@ -541,5 +541,3 @@ def test_bloodshot_draws_a_shot_as_cycles_does(tmp_path):
     gap = lambda x, y: math.sqrt(((x - y) ** 2).mean())
     assert max(gap(ours[0], cycles[0]), gap(ours[1], cycles[1])) < 8
     assert gap(ours[0], ours[1]) > 2 * max(gap(ours[0], cycles[0]), gap(ours[1], cycles[1]))
-
-
