@@ -34,4 +34,23 @@ Then ask your agent: *"make an explainer video of &lt;paper / repo / idea / PR&g
 
 </div>
 
---8<-- "README.md:features"
+## Features
+
+- **Made for AI agents.** Twelve agent skills cover four workflows (a document, a concept, a codebase playlist, a pull request), and every command is also a typed tool for Python agent frameworks. It never prompts without a terminal, its errors are one line, and downloads need `--yes`.
+- **One episode file in, one finished MP4 out.** It comes with subtitles (`.srt`), and narration and picture stay in step.
+- **Ten voice engines behind one interface.** Kokoro is the default, and it runs offline with no key. Piper, macOS `say`, edge-tts, OpenAI, ElevenLabs, Sarvam AI and Gnani.ai (for Indian languages), and the XTTS-v2 and F5-TTS voice cloners are also supported.
+- **Checks that gate a render:**
+    - text contrast against the background (WCAG 2.1);
+    - text off the safe stage or overlapping;
+    - silent narration lines;
+    - contact sheets for a quick look.
+
+    Every failed check exits non-zero.
+
+- **3D when depth is the idea:** `Episode3D` adds Manim's tilting, orbiting camera to an episode, with the header and progress bar kept flat on screen.
+- **Screenshots and screen recordings:** for product demos and UI changes. The agent captures with its own browser or computer-use tools; manimvox zooms into a region, spotlights it, adds callouts and an animated cursor, all timed to the narration.
+- **3D models from files:** a glTF (Blender's export), OBJ or STL model drawn by Manim so its camera orbits it and parts can be picked out (the `mesh-model` block), or rendered with real lighting and animations as a clip (`from_model`).
+- **GPU layers (experimental):** shaders drawn under, over or after Manim's picture (light, glow, clouds, bloom, grain), on a GPU or a CPU driver, with Manim's text still crisp on top. Off unless you turn it on. [Guide](https://laplacianai.github.io/manimvox/gpu/).
+- **Realistic 3D shots (experimental):** a lit, textured model rendered by Blender (a scanned heart, a machine) under Manim's picture, its camera and motion timed to the narration. See inside it with an X-ray or a cut, set it on fire, or let it fall and knock things over. Models from Poly Haven, Smithsonian 3D, BodyParts3D or your own files; finals render locally, on a Flamenco farm or on Modal, after asking. Off unless you turn it on. [Guide](https://laplacianai.github.io/manimvox/shots/).
+- **A theme per video:** colours and fonts come from the project's `series.json`, never from a fixed preset.
+- **Cross-platform:** macOS, Linux and Windows, with no system ffmpeg (audio and video are decoded with PyAV).

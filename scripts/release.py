@@ -2,9 +2,9 @@
 
     uv run python scripts/release.py 0.2.0
 
-Changes `__version__`, every plugin manifest, the README's series.json example and the skills manifest, then
-turns `## [Unreleased]` in CHANGELOG.md into `## [0.2.0] - <today>` under a fresh empty Unreleased section, with
-the compare links at the bottom. Review the diff, merge it, then push the tag `v0.2.0` to publish.
+Changes `__version__`, every plugin manifest, the series.json example in docs/configuration.md and the skills
+manifest, then turns `## [Unreleased]` in CHANGELOG.md into `## [0.2.0] - <today>` under a fresh empty Unreleased
+section, with the compare links at the bottom. Review the diff, merge it, then push the tag `v0.2.0` to publish.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ def main(argv: list[str]) -> None:
     replace(INIT, f'__version__ = "{old}"', f'__version__ = "{new}"', 1)  # a bad changelog changes nothing
     for m in MANIFESTS:
         replace(ROOT / m, f'"version": "{old}"', f'"version": "{new}"', 1)
-    replace(ROOT / "README.md", f'"manimvox": "{old}"', f'"manimvox": "{new}"')
+    replace(ROOT / "docs" / "configuration.md", f'"manimvox": "{old}"', f'"manimvox": "{new}"')
     log.write_text(dated, encoding="utf-8")
     # a fresh interpreter, so the manifest is stamped with the new __version__
     subprocess.run([sys.executable, "-m", "manimvox.skills", "manifest", "--write"], check=True, cwd=ROOT)
