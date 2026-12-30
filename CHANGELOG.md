@@ -4,6 +4,8 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-31
+
 ### Added
 
 - **A guide to directing a realistic 3D shot** (experimental, feature `shots`), for agents in the `manimvox-animation` skill and for people in the docs: when a shot earns its render time, how to work out the hours before the script is fixed, how to preview, frame and label one, and three complete examples to copy (look inside, something given off, something falls). The router, direction and command-line skills point to it.
@@ -241,7 +243,8 @@ The first release.
 - **For agents:** eleven agent skills, the CLI as typed tools, adapters for eight Python agent frameworks, and plugin manifests for Claude Code, Codex, Cursor and Gemini CLI.
 - CI on Linux, macOS and Windows; releases published to PyPI with trusted publishing.
 
-[Unreleased]: https://github.com/LaplacianAI/manimvox/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/LaplacianAI/manimvox/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/LaplacianAI/manimvox/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/LaplacianAI/manimvox/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/LaplacianAI/manimvox/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/LaplacianAI/manimvox/compare/v0.10.0...v0.11.0
