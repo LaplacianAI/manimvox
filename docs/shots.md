@@ -228,7 +228,7 @@ manimvox shots render heart --quality final --engine bloodshot
 - a model with vertex colours and a material preset over them, a second UV map in use, textures drawn as hard-edged pixels (Closest in Blender), a moved or repeated texture (`KHR_texture_transform`), textures of a coat, a sheen or how rough glass is, a specular level over 0.5, an IOR over 3, or another glTF extension Bloodshot does not read, such as compression;
 - a model whose data or pictures are outside the `.glb`, or whose pictures are not PNG or JPEG.
 
-It also differs a little in its look: lamps light the models but are not seen as shapes in glass and mirrors, and a coated material, such as lacquer, comes out deeper in colour. Where a texture is fully transparent it draws black, though the material is opaque: save such textures without transparency. Do not change engines in the middle of a video.
+It also differs a little in its look: lamps light the models but are not seen as shapes in glass and mirrors, and a coated material, such as lacquer, comes out deeper in colour. Where a texture is fully transparent it draws black, though the material is opaque: save such textures without transparency. A grey or palette PNG texture that carries a gamma of its own can come out too light: save it as RGB. Do not change engines in the middle of a video.
 
 Bloodshot is at its beginning and promises no compatibility before 1.0, so manimvox works with version 0.1.1 only and checks that it has it. Shots drawn with it render on this machine only, not on a farm or Modal.
 
