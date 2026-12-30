@@ -19,6 +19,7 @@ READ = {f"KHR_materials_{k}" for k in ("transmission", "ior", "emissive_strength
 IDLE = {"KHR_materials_variants", "KHR_xmp_json_ld"}  # they change nothing in the picture
 # the textures of READ's materials that it reads, or that change nothing in the picture; it leaves out any other
 TEXTURES = {"clearcoatNormalTexture", "thicknessTexture"}
+CLEAR = 0.1  # glass rougher than this is frosted
 NEAREST = 9728  # a sampler's magFilter: Blender's "Closest"
 WHITE = 0.98  # glass with less than this in a channel has a colour
 
@@ -108,10 +109,11 @@ def _parts(doc: dict) -> list[str]:
 
 def _materials(doc: dict, preset: dict | None) -> list[str]:
     all_, faults = doc.get("materials") or [], []
-    named = lambda test: [m.get("name", f"#{k}") for k, m in enumerate(all_) if test(m)]
     used = [p for m in doc.get("meshes") or [] for p in m["primitives"]]
+    worn = {p.get("material") for p in used}  # it reads no other
+    named = lambda test: [m.get("name", f"#{k}") for k, m in enumerate(all_) if k in worn and test(m)]
     painted = any("COLOR_0" in p["attributes"] and (preset or "material" not in p) for p in used)
-    # Bloodshot refuses these in a material that nothing uses, or that a preset replaces, too
+    # Bloodshot stops at these in a material that a preset replaces, too
     see = named(lambda m: m.get("alphaMode", "OPAQUE") != "OPAQUE")
     if see:
         faults.append(f"see-through materials ({_few(see)})")
@@ -130,23 +132,29 @@ def _materials(doc: dict, preset: dict | None) -> list[str]:
     if any(True for k in bare for _ in _textures(all_[k])):
         faults.append("a texture on a mesh with no UV map")
     if preset:
-        tinted = ["its material preset"] if preset.get("Transmission Weight", 0) > 0 and \
-            min(preset.get("Base Color", (0.8,))) < WHITE else []
+        its = ["its material preset"] if preset.get("Transmission Weight", 0) > 0 else []
+        tinted = its if min(preset.get("Base Color", (0.8,))) < WHITE else []
+        frosted = its if preset.get("Roughness", 0.5) > CLEAR else []
     else:
         dyed = {p["material"] for p in used if "material" in p and "COLOR_0" in p["attributes"]}
-        tinted = [m.get("name", f"#{k}") for k, m in enumerate(all_) if _tinted(m, k in dyed)]
+        tinted = [m.get("name", f"#{k}") for k, m in enumerate(all_) if k in worn and _tinted(m, k in dyed)]
+        frosted = named(lambda m: _glass(m) and (m.get("pbrMetallicRoughness") or {}).get("roughnessFactor", 1) > CLEAR)
         sharp = named(lambda m: any(info["index"] in blocky for _, info in _textures(m)))
         if sharp:
             faults.append(f"textures drawn as hard-edged pixels ({_few(sharp)}), which it would blur")
-        thin = named(lambda m: m.get("doubleSided") and _extension(m, "volume").get("thicknessFactor", 0) > 0)
+        thin = named(lambda m: _glass(m) and m.get("doubleSided")
+                     and _extension(m, "volume").get("thicknessFactor", 0) > 0)
         if thin:  # it takes these for a pane, Blender for a solid
             faults.append(f"glass with a thickness that is double-sided ({_few(thin)}); export it single-sided")
         lost = named(lambda m: any(key not in TEXTURES for ext in (m.get("extensions") or {}).values()
-                                   for key, _ in _textures(ext)))
+                                   for key, _ in _textures(ext))
+                     or (_glass(m) and "metallicRoughnessTexture" in (m.get("pbrMetallicRoughness") or {})))
         if lost:
-            faults.append(f"textures of a finish, such as a coat's or a sheen's ({_few(lost)})")
+            faults.append(f"textures of a finish, such as a coat's, a sheen's or how rough glass is ({_few(lost)})")
     if tinted:
         faults.append(f"coloured glass ({_few(tinted)}), which it would draw clear or too deep")
+    if frosted:
+        faults.append(f"frosted glass ({_few(frosted)}), which it would draw dark; a roughness up to {CLEAR} is fine")
     if painted:
         faults.append("vertex colours, which would show through the material preset" if preset else
                       "vertex colours with no material; give the model one")
@@ -157,12 +165,16 @@ def _extension(material: dict, name: str) -> dict:
     return (material.get("extensions") or {}).get(f"KHR_materials_{name}") or {}
 
 
+def _glass(material: dict) -> bool:
+    return _extension(material, "transmission").get("transmissionFactor", 0) > 0
+
+
 def _tinted(material: dict, dyed: bool) -> bool:
     """Whether it is glass coloured at its surface (`dyed`: by vertex colours), or through its depth."""
     pbr, volume = material.get("pbrMetallicRoughness") or {}, _extension(material, "volume")
     surface = dyed or "baseColorTexture" in pbr or min(pbr.get("baseColorFactor", (1,))[:3]) < WHITE
     depth = "attenuationDistance" in volume and min(volume.get("attenuationColor", (1,))) < WHITE
-    return _extension(material, "transmission").get("transmissionFactor", 0) > 0 and (surface or depth)
+    return _glass(material) and (surface or depth)
 
 
 def _textures(material: dict):

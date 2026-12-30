@@ -186,7 +186,7 @@ A farm or a cloud GPU receives the shot's scene and the project files it reads, 
 
 ## A second engine: Bloodshot
 
-[Bloodshot](https://github.com/anomalyco/bloodshot) is a young film studio written as code, with a path tracer for Apple silicon. It draws the same `shots/NAME.json` as Blender, framed, lit and coloured alike, and it is quicker on solid objects: a full-HD final of a painted metal rocket took 13.5 s a frame on an M1, where Cycles took 39.3 s. Glass is the other way round: at the same quality it took Cycles about a quarter of the time. Blender stays the default.
+[Bloodshot](https://github.com/anomalyco/bloodshot) is a young film studio written as code, with a path tracer for Apple silicon. It draws the same `shots/NAME.json` as Blender, framed and lit alike and close in colour, and it is quicker on solid objects: a full-HD final of a painted metal rocket took 13.5 s a frame on an M1, where Cycles took 39.3 s. Glass is the other way round: at the same quality it took Cycles about a quarter of the time. Blender stays the default.
 
 **Set it up once**, on a Mac with Apple silicon and Xcode's command line tools:
 
@@ -205,10 +205,11 @@ manimvox shots render heart --quality final --engine bloodshot
 
 - `motion` or `effects`, and the `xray` material;
 - a model that is a `.gltf`, or has see-through (alpha) materials, a skeleton, shape keys that are on, animations, lamps of its own, no normals or parts scaled to nothing;
-- coloured glass, whether the model's or the `glass` material with a `color`: clear glass is fine;
-- a model with vertex colours and a material preset over them, a second UV map in use, textures drawn as hard-edged pixels (Closest in Blender), a moved or repeated texture (`KHR_texture_transform`), or another glTF extension Bloodshot does not read, such as compression.
+- glass that is coloured, frosted, or double-sided with a thickness, whether the model's or a material's: clear glass is fine;
+- a model with vertex colours and a material preset over them, a second UV map in use, textures drawn as hard-edged pixels (Closest in Blender), a moved or repeated texture (`KHR_texture_transform`), textures of a coat, a sheen or how rough glass is, a specular level over 0.5, an IOR over 3, or another glTF extension Bloodshot does not read, such as compression;
+- a model whose data or pictures are outside the `.glb`, or whose pictures are not PNG or JPEG.
 
-It also differs a little in its look: lamps light the models but are not seen as shapes in glass and mirrors, and a coated material, such as lacquer, comes out deeper in colour. Do not change engines in the middle of a video.
+It also differs a little in its look: lamps light the models but are not seen as shapes in glass and mirrors, and a coated material, such as lacquer, comes out deeper in colour. Where a texture is fully transparent it draws black, though the material is opaque: save such textures without transparency. Do not change engines in the middle of a video.
 
 Bloodshot is at its beginning and promises no compatibility before 1.0, so manimvox works with version 0.1.1 only and checks that it has it. Shots drawn with it render on this machine only, not on a farm or Modal.
 

@@ -489,7 +489,8 @@ class BloodshotEngine(RenderEngine):
         from .bloodshot_scene import missing
 
         faults = missing(shot)
-        return [*faults, "draw this shot with --engine blender"] if faults else []
+        hint = 'draw this shot with --engine blender (for an episode, "engine": "blender" under "shots" in series.json)'
+        return [*faults, hint] if faults else []
 
     def compile(self, shot, when, quality, times, root) -> Job:
         from .bloodshot_scene import scene

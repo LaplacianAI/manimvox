@@ -22,11 +22,15 @@ from manimvox.shots.shot import load_shot, timing
 HDR = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n" + bytes((1, 2, 3, 128)) * 8
 
 
+def _mesh(extra=None, **attributes):
+    return [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, **attributes}, **(extra or {})}]}]
+
+
 def _glb(path, nodes=None, lo=(-1, 0, -1), hi=(1, 4, 1), **doc):
     """A .glb of boxes from `lo` to `hi`, one to each node: only its JSON, which is all manimvox reads."""
     nodes = nodes or [{"mesh": 0, "name": "box"}]
     doc = {"asset": {"version": "2.0"}, "nodes": nodes, "scenes": [{"nodes": list(range(len(nodes)))}],
-           "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]}],
+           "meshes": _mesh({"material": 0} if "materials" in doc else None),
            "accessors": [{"bufferView": 0, "min": list(lo), "max": list(hi)}, {"bufferView": 0}],
            "buffers": [{"byteLength": 4}], **doc}
     text = json.dumps(doc).encode()
@@ -167,16 +171,13 @@ def test_a_material_preset_replaces_the_models_own(tmp_path):
 
 
 # ---- what it cannot draw ---------------------------------------------------------------------------------------
-def _mesh(extra=None, **attributes):
-    return [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, **attributes}, **(extra or {})}]}]
-
-
 def _finish(name, **settings):
-    return {"name": name, "extensions": {f"KHR_materials_{k}": v for k, v in settings.items()}}
+    return {"name": name, "pbrMetallicRoughness": {"roughnessFactor": 0.05}, "extensions": {f"KHR_materials_{k}": v for k, v in settings.items()}}
 
 
 GLASS = {"transmission": {"transmissionFactor": 0.5}}
 MAPPED = _mesh({"material": 0}, TEXCOORD_0=1)
+FROST = {"pbrMetallicRoughness": {"roughnessFactor": 0.4}}
 RED = {"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}
 
 
@@ -194,8 +195,8 @@ RED = {"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}
     ({"meshes": [{**_mesh()[0], "weights": [0, 0.5]}]}, "shape keys that are on"),
     ({"nodes": [{"mesh": 0, "weights": [1]}]}, "shape keys that are on"),
     ({"nodes": [{"mesh": 0}, {"name": "helper", "scale": [0, 0, 0]}]}, r"shrunk to nothing \(helper\)"),
-    ({"materials": [{**RED, **_finish("pane", **GLASS)}]}, r"coloured glass \(pane\)"),
-    ({"materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}, **_finish("pane", **GLASS)}],
+    ({"materials": [{**_finish("pane", **GLASS), **RED}]}, r"coloured glass \(pane\)"),
+    ({"materials": [{**_finish("pane", **GLASS), "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
       "meshes": MAPPED}, r"coloured glass \(pane\)"),
     ({"materials": [_finish("pane", **GLASS)], "meshes": _mesh({"material": 0}, COLOR_0=1)},
      r"coloured glass \(pane\)"),
@@ -209,10 +210,13 @@ RED = {"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}
      r"\): shape keys; apply them, or export the model without them; draw"),
     ({"nodes": [{"mesh": 0, "scale": [1e-3] * 3}], "lo": (-2e4, 0, -2e4), "hi": (2e4, 4e4, 2e4)},
      "units are too small"),
+    ({"materials": [{**_finish("ice", **GLASS), **FROST}]}, r"frosted glass \(ice\)"),
     ({"materials": [_finish("ruby", **GLASS, volume={"attenuationDistance": 1, "attenuationColor": [1, 0, 0]})]},
      r"coloured glass \(ruby\)"),
     ({"materials": [{"doubleSided": True, **_finish("jar", **GLASS, volume={"thicknessFactor": 1})}]},
      r"double-sided \(jar\)"),
+    ({"materials": [{**_finish("ice", **GLASS), "pbrMetallicRoughness": {"metallicRoughnessTexture": {"index": 0}}}],
+      "meshes": MAPPED}, r"finish.*\(ice\)"),
     ({"materials": [_finish("silk", sheen={"sheenColorTexture": {"index": 0}})], "meshes": MAPPED},
      r"finish.*\(silk\)"),
     ({"materials": [{"name": "wall", "occlusionTexture": {"index": 0, "texCoord": 1}}], "meshes": MAPPED},
@@ -236,10 +240,11 @@ def test_a_model_it_cannot_draw_is_refused_by_name(tmp_path, glb, fault):
 
 
 def test_a_model_it_reads_whole_is_drawn(tmp_path):
-    clear = {"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 0.2]}, "normalTexture": {"index": 0}}
+    clear = {"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 0.2], "roughnessFactor": 0}, "normalTexture": {"index": 0}}
     coat = {"clearcoatFactor": 1, "clearcoatNormalTexture": {"index": 0}}
-    root = _project(tmp_path, materials=[{**clear, **_finish("pane", **GLASS, clearcoat=coat, ior={"ior": 1.4})},
-                                         {**RED, "occlusionTexture": {"index": 0}}],
+    root = _project(tmp_path, materials=[{**_finish("pane", **GLASS, clearcoat=coat, ior={"ior": 1.4}), **clear},
+                                         {**RED, "occlusionTexture": {"index": 0}},
+                                         {"alphaMode": "BLEND"}],  # which nothing wears
                     meshes=[{**_mesh({"material": 0}, TEXCOORD_0=1)[0], "weights": [0]},
                             *_mesh({"material": 1}, TEXCOORD_0=1, COLOR_0=1)],
                     textures=[{"source": 0, "sampler": 0}], samplers=[{"magFilter": 9729}], images=[{"bufferView": 0, "mimeType": "image/png"}],
@@ -252,8 +257,14 @@ def test_a_preset_it_would_draw_in_the_wrong_colour_is_refused(tmp_path):
     a = {"file": "research/assets/m.glb"}
     shot = {"assets": {"a": {**a, "material": "glass"}, "b": {**a, "material": "glass", "color": "#e03030"},
                        "c": {**a, "material": "plastic", "color": "#e03030"}}}
-    fault, = missing(load_shot(_project(tmp_path, shot, materials=[{**RED, **_finish("pane", **GLASS)}]), "demo"))
+    fault, = missing(load_shot(_project(tmp_path, shot, materials=[{**_finish("pane", **GLASS), **RED}]), "demo"))
     assert fault.startswith("asset b") and "coloured glass" in fault  # a preset replaces the model's own red glass
+    (tmp_path / "3" / "p" / "shots").mkdir(parents=True)
+    frost = {"materials": {"frost": {"like": "glass", "roughness": 0.5}, "clear": {"like": "glass", "roughness": 0.1}}}
+    (tmp_path / "3" / "p" / "shots" / "presets.json").write_text(json.dumps(frost))
+    shot = {"assets": {"a": {**a, "material": "frost"}, "b": {**a, "material": "clear"}}}
+    fault, = missing(load_shot(_project(tmp_path / "3", shot), "demo"))
+    assert fault.startswith("asset a") and "frosted glass" in fault
     shot = {"assets": {"a": {**a, "material": "plastic"}, "b": a}}
     painted = _project(tmp_path / "2", shot, materials=[{}], meshes=_mesh({"material": 0}, COLOR_0=1))
     fault, = missing(load_shot(painted, "demo"))
@@ -506,8 +517,8 @@ def test_an_hdr_sky_is_mirrored_by_its_size_line_alone(tmp_path):
 @pytest.mark.bloodshot
 @pytest.mark.blender
 def test_bloodshot_draws_a_shot_as_cycles_does(tmp_path):
-    """Lamps, a studio sky, the ground, a placed and a recoloured model, an orbit with a shake: the two finals differ
-    by little, and by far less than either does from the same shot seen a little further round."""
+    """Lamps, a studio sky, the ground, a placed, a recoloured and a glowing model, an orbit with a shake: the two
+    finals differ by little, and by far less than either does from the same shot seen a little further round."""
     st = engines.get_engine("bloodshot").status()
     if not st.ready:
         pytest.skip(st.detail)
@@ -516,8 +527,11 @@ def test_bloodshot_draws_a_shot_as_cycles_does(tmp_path):
     moves = [{"from": "start", "to": "end", "move": "orbit", "amount": 60},
              {"from": "start", "to": "end", "move": "handheld", "shake": "walk", "amount": 1}]
     root = _project(tmp_path, {"assets": {"a": {**a, "material": "plastic", "color": "#c0392b"},
-                                          "b": {**a, "at": [2, 0, 0.5], "turn": 30, "size": 1.5, "material": "bone"}},
+                                          "b": {**a, "at": [2, 0, 0.5], "turn": 30, "size": 1.5, "material": "bone"},
+                                          "c": {**a, "at": [-2, 0, 0.5], "size": 1.5, "material": "glow"}},
                                "world": {"light": "studio"}, "camera": {"moves": moves}})
+    glow = {"like": "plastic", "color": "#2e86c1", "emission_strength": 0.1}  # weak: its own colour and shading stay
+    (root / "shots" / "presets.json").write_text(json.dumps({"materials": {"glow": glow}}))
     box = trimesh.creation.box(extents=(1, 2, 0.6))
     box.unmerge_vertices()  # a face's own normal at every corner
     box.export(root / "research" / "assets" / "m.glb", include_normals=True)

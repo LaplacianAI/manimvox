@@ -115,9 +115,22 @@ priv fn finish(f: Finish) -> bloodshot.Material3D {
     bloodshot.Material3D {
         albedo: v3(f.albedo), metallic: f.metallic, roughness: f.roughness, base_ior: f.ior
         ior: if through { f.ior } else { 0.0 }, transmission: if through { f.glass } else { 1.0 }
-        transmission_roughness: if through { f.roughness } else { 0.0 }
         clearcoat: f.coat, coat_roughness: f.coat_roughness, fuzz_weight: f.sheen
         emission: v3(f.emission), subsurface_radius: v3(f.scatter)
+    }
+}
+
+/// A material, the shot's or the model's own, where Bloodshot's reading of one differs from Blender's.
+priv fn as_blender(move m: bloodshot.Material3D, white: bloodshot.Map3D) -> bloodshot.Material3D {
+    let glows = m.emission.x > 0.0 || m.emission.y > 0.0 || m.emission.z > 0.0
+    let glass = m.ior > 0.0
+    bloodshot.Material3D {
+        ao_map: bloodshot.Map3D {}  // a baked occlusion is left out: the light finds its own
+        // without a map a surface that glows is only a lamp, with no colour or shine of its own
+        emissive_map: if glows && m.emissive_map.index == 0u32 { white } else { m.emissive_map }
+        transmission_roughness: if glass { m.roughness } else { 0.0 }
+        ior: if glass && m.ior < 1.001 { 1.001 } else { m.ior }  // at 1 it is no glass at all
+        ..m
     }
 }
 
@@ -128,6 +141,7 @@ priv fn film() -> bloodshot.Scene<Rig> needs { std.sys.Fs, std.sys.Env } fails {
     if job.frames.len() == 0 { fail failed("$path has no frames") }
     let g = bloodshot.Geometry3D {}
     let parts: Vec<Part> = []
+    let white = g.image(1u32, 1u32, [255u8, 255u8, 255u8, 255u8])?
     for i in 0..job.models.len() {
         let m = job.models[i]
         let raw = try { std.sys.Fs.read(m.file)? } catch {
@@ -139,11 +153,9 @@ priv fn film() -> bloodshot.Scene<Rig> needs { std.sys.Fs, std.sys.Env } fails {
             z: bloodshot.v3(a[6], a[7], a[8]), origin: bloodshot.v3(a[9], a[10], a[11])
         }
         for p in g.glb_scene(raw.view_of())? {
-            let material = if m.material.len() > 0 { finish(m.material[0]) } else {
-                // Blender leaves a model's baked occlusion out: the light finds its own
-                bloodshot.Material3D { ao_map: bloodshot.Map3D {}, ..p.part.material }
-            }
-            parts.push(Part { mesh: p.part.mesh, at: stand.compose(p.world), material })
+            let own = if m.material.len() > 0 { finish(m.material[0]) } else { p.part.material.clone() }
+            let at = stand.compose(p.world)
+            parts.push(Part { mesh: p.part.mesh, at, material: as_blender(move own, white) })
         }
     }
     if job.floor.len() == 2 {
