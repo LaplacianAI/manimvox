@@ -6,10 +6,12 @@ in the folder MANIMVOX_BLOODSHOT names, then reads each scene from a JSON file. 
 before 1.0, so only VERSION is used, checked by its source."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import platform
+import plistlib
 import shutil
 import sys
 import tempfile
@@ -18,13 +20,14 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from .engines import frame_name, write_atomic
-from .process import EngineError, stream
+from .process import EngineError, NotStarted, stream
 
 ENV = "MANIMVOX_BLOODSHOT"
 VERSION = "0.1.1"
 SOURCE = "49494ece94a045f8c840d8884164f71bbfb3e975e27077acb2b7aa1b1131b504"  # source_digest of that release
 RELEASE = f"https://github.com/anomalyco/bloodshot/releases/tag/v{VERSION}"
 PROGRAM = Path(__file__).parent / "bloodshot" / "shot.blood"
+SKY = Path(__file__).parent / "blender" / "sky.py"
 NAME = "manimvox_shot"  # the program's name among Bloodshot's films
 DENOISER = "BLOODSHOT_OIDN_LIB"  # Bloodshot's own variable: Open Image Denoise's library
 BLENDER = Path("/Applications/Blender.app")  # what Bloodshot 0.1.1 lacks and Blender brings: a denoiser and skies
@@ -86,7 +89,21 @@ def denoiser() -> Path:
         raise BloodshotError(f"{DENOISER}={given} does not exist" if given else
                              f"Bloodshot needs Open Image Denoise, which comes with Blender: install Blender, or set "
                              f"{DENOISER} to libOpenImageDenoise.dylib")
-    return found
+    return found.resolve()  # the program runs in a folder of its own
+
+
+def look() -> str:
+    """What the picture depends on besides the job and Bloodshot, for the cache key: manimvox's program, how a sky is
+    converted, and the Blender that brings the denoiser and the studio skies (nothing when there is none)."""
+    try:
+        blender = plistlib.loads((_blender() / "Contents" / "Info.plist").read_bytes())["CFBundleShortVersionString"]
+    except (OSError, ValueError, KeyError):
+        blender = "none"
+    return f"program {_digest(PROGRAM)} skies {_digest(SKY)} blender {blender}"
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
 def studio_sky(name: str) -> Path:
@@ -106,7 +123,7 @@ def _environment(env: Mapping[str, str]) -> dict[str, str]:
 
 def built(root: Path) -> Path:
     """Where this version of the program is kept once built, in the folder Bloodshot leaves out of its own git."""
-    return root / "target" / "manimvox" / f"shot-{hashlib.sha256(PROGRAM.read_bytes()).hexdigest()[:16]}"
+    return root / "target" / "manimvox" / f"shot-{_digest(PROGRAM)}"
 
 
 def build(root: Path, note: Callable[[str], None] = lambda _: None) -> Path:
@@ -115,6 +132,25 @@ def build(root: Path, note: Callable[[str], None] = lambda _: None) -> Path:
     if out.is_file():
         return out
     note("shots: building manimvox's Bloodshot program, once: about 2 minutes")
+    with _alone(out.parent):  # Bloodshot fails a build whose source is written again meanwhile
+        if not out.is_file():  # another render may have built it while this one waited
+            _build(root, out)
+    return out
+
+
+@contextlib.contextmanager
+def _alone(folder: Path):
+    """Hold `folder` against other manimvox processes, waiting for one that has it. The system lets go of it when this
+    process ends, however it does."""
+    import fcntl  # not on Windows, where Bloodshot does not run
+
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / ".lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def _build(root: Path, out: Path) -> None:
     film = root / "src" / "examples" / "flagship" / f"{NAME}.blood"
     film.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(PROGRAM, film)
@@ -122,17 +158,12 @@ def build(root: Path, note: Callable[[str], None] = lambda _: None) -> Path:
     try:
         code = stream(["bash", "scripts/bloodshot", "build", NAME], lines.append, env=_environment(os.environ),
                       cwd=str(root))
-    except OSError as e:
+    except NotStarted as e:
         raise BloodshotError(f"cannot build in {root}: {e}") from e
     made = root / "target" / NAME
     if code != 0 or not made.is_file():
         raise BloodshotError(f"Bloodshot could not build {film}: {_reason(lines, code)}")
-    out.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(out, lambda p: shutil.copy2(made, p))
-    for old in out.parent.glob("shot-*"):
-        if old != out:
-            old.unlink(missing_ok=True)
-    return out
 
 
 def _reason(lines: list[str], code: int | None) -> str:
@@ -157,24 +188,24 @@ def sky_file(sky: str, root: Path) -> Path:
     """The shot's sky (a file relative to the project, or a studio HDRI's name) as Bloodshot reads it: a mirrored .hdr,
     kept in the project's build folder. Blender turns an .exr into one, as Bloodshot reads few of them. Raises
     BloodshotError."""
-    from .blender_app import BRIDGE, BlenderError, require_blender
+    from .blender_app import BlenderError, require_blender
     from .blender_app import run_job as run_blender
 
     src = Path(root) / sky if Path(sky).suffix else studio_sky(sky)
-    out = Path(root) / "build" / "shots" / "skies" / f"{src.stem}-{hashlib.sha256(src.read_bytes()).hexdigest()[:16]}.hdr"
+    out = Path(root) / "build" / "shots" / "skies" / f"{src.stem}-{_digest(src)}-{_digest(SKY)[:8]}.hdr"
     if out.is_file():
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        if src.suffix.lower() == ".hdr":
-            write_atomic(out, lambda p: p.write_bytes(mirrored_hdr(src.read_bytes())))
-            return out
-        blender, _version = require_blender()
-        with tempfile.TemporaryDirectory() as work:
-            write_atomic(out, lambda p: run_blender({"sky": str(src), "to": str(p)}, Path(work), blender,
-                                                    script=BRIDGE.with_name("sky.py")))
-    except (BlenderError, ValueError) as e:
-        raise BloodshotError(f"the sky {src.name}: {e}") from None
+    with tempfile.TemporaryDirectory(prefix=".", dir=out.parent) as work:
+        made = Path(work) / out.name
+        try:
+            if src.suffix.lower() == ".hdr":
+                made.write_bytes(mirrored_hdr(src.read_bytes()))
+            else:
+                run_blender({"sky": str(src), "to": str(made)}, Path(work), require_blender()[0], script=SKY)
+        except (BlenderError, ValueError) as e:
+            raise BloodshotError(f"the sky {src.name}: {e}") from None
+        made.replace(out)
     return out
 
 
@@ -182,9 +213,13 @@ def run_job(job: dict, root: Path, out: Path, frames: list[int], program: Path,
             on_frame: Callable[[int, float], None] = lambda *_: None) -> None:
     """Draw `frames` (numbered from 1) of the scene `job`, whose files are relative to `root`, into `out`. Raises
     BloodshotError."""
-    work = out / ".job"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".job-", dir=out) as work:  # its own: another run may draw this shot too
+        _run(job, root, out, frames, program, on_frame, Path(work))
+
+
+def _run(job: dict, root: Path, out: Path, frames: list[int], program: Path, on_frame: Callable[[int, float], None],
+         work: Path) -> None:
     models = [{**m, "file": str(Path(root) / m["file"])} for m in job["models"]]
     scene = {**job, "sky": str(sky_file(job["sky"], root)), "models": models}
     size = tuple(scene.pop("size"))
@@ -203,7 +238,6 @@ def run_job(job: dict, root: Path, out: Path, frames: list[int], program: Path,
         if (stuck and not done) or not any("GPU" in line for line in lines):
             raise BloodshotError(f"Bloodshot failed at frame {todo[0] if todo else frames[-1]}: {_reason(lines, code)}")
         stuck = not done
-    shutil.rmtree(work, ignore_errors=True)
 
 
 def _draw(program: Path, work: Path, out: Path, frames: list[int], size: tuple[int, int], env: dict[str, str],
@@ -233,8 +267,8 @@ def _draw(program: Path, work: Path, out: Path, frames: list[int], size: tuple[i
            even, "--scale", "1", "--shutter-samples", "1", "--shutter-deg", "0", "--no-dither"]
     try:
         code = stream(cmd, read, env=env, cwd=str(work))
-    except OSError as e:
-        raise BloodshotError(f"{program} did not start: {e}") from e
+    except NotStarted as e:
+        raise BloodshotError(str(e)) from e
     return done, lines, code
 
 

@@ -15,7 +15,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from .process import EngineError, stream
+from .process import EngineError, NotStarted, stream
 
 BRIDGE = Path(__file__).parent / "blender" / "bridge.py"
 MARK = "MANIMVOX {"  # how the bridge's events start (bridge.say)
@@ -110,8 +110,8 @@ def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], Non
 
     try:
         code = stream(cmd, read, timeout)
-    except OSError as e:
-        raise BlenderError(f"{blender} did not start: {e}") from e
+    except NotStarted as e:
+        raise BlenderError(str(e)) from e
     if code is None:
         raise BlenderError(f"Blender did not finish within {timeout:g} s and was stopped")
     errors = [e["message"] for e in events if e.get("event") == "error"]

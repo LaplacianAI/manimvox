@@ -481,9 +481,9 @@ class BloodshotEngine(RenderEngine):
         return EngineStatus(True, f"Bloodshot {VERSION} at {root}{first}")
 
     def fingerprint(self) -> str:
-        from .bloodshot_app import PROGRAM, VERSION
+        from .bloodshot_app import VERSION, look
 
-        return f"bloodshot {VERSION} program {hashlib.sha256(PROGRAM.read_bytes()).hexdigest()[:16]}"
+        return f"bloodshot {VERSION} {look()}"
 
     def check(self, shot) -> list[str]:
         from .bloodshot_scene import missing
@@ -502,9 +502,11 @@ class BloodshotEngine(RenderEngine):
         return Job(self.name, quality, list(times), data, shot.depends())
 
     def prepare(self, job, root, frames, note=lambda _: None):
-        from .bloodshot_app import build, require_bloodshot
+        from .bloodshot_app import build, require_bloodshot, sky_file
 
-        build(require_bloodshot(), note)
+        bloodshot = require_bloodshot()
+        sky_file(job.input["sky"], root)  # first: one that cannot be had is told before the build's 2 minutes
+        build(bloodshot, note)
 
     def run(self, job, root, out, frames, progress=lambda _: None) -> str:
         from .bloodshot_app import build, require_bloodshot, run_job

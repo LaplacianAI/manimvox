@@ -2,7 +2,11 @@
 program. A stand-in program runs the whole pipeline here; the test marked `bloodshot` draws with the real one."""
 import json
 import math
+import plistlib
+import runpy
 import sys
+import threading
+import types
 
 import numpy as np
 import pytest
@@ -20,9 +24,11 @@ HDR = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n" + bytes((1, 2, 3, 128
 
 def _glb(path, nodes=None, lo=(-1, 0, -1), hi=(1, 4, 1), **doc):
     """A .glb of boxes from `lo` to `hi`, one to each node: only its JSON, which is all manimvox reads."""
-    doc = {"asset": {"version": "2.0"}, "nodes": nodes or [{"mesh": 0, "name": "box"}],
+    nodes = nodes or [{"mesh": 0, "name": "box"}]
+    doc = {"asset": {"version": "2.0"}, "nodes": nodes, "scenes": [{"nodes": list(range(len(nodes)))}],
            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]}],
-           "accessors": [{"min": list(lo), "max": list(hi)}], **doc}
+           "accessors": [{"bufferView": 0, "min": list(lo), "max": list(hi)}, {"bufferView": 0}],
+           "buffers": [{"byteLength": 4}], **doc}
     text = json.dumps(doc).encode()
     text += b" " * (-len(text) % 4)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -133,6 +139,14 @@ def test_a_light_preset_gives_its_lamps_sky_and_background(tmp_path):
     assert sun["sun"] and sun["at"]["x"] > 0 > sun["at"]["y"] and sun["angle"] == 0.75
 
 
+def test_a_lamp_of_no_size_gives_no_light_as_in_blender(tmp_path):
+    lamp = {"azimuth": 0, "elevation": 45, "power": 600}
+    root = _project(tmp_path, {"world": {"light": "mine"}})
+    lamps = [{**lamp, "size": 0}, {**lamp, "size": 1}, {**lamp, "kind": "sun", "size": 0}]
+    (root / "shots" / "presets.json").write_text(json.dumps({"lights": {"mine": {"lamps": lamps}}}))
+    assert [lamp["sun"] for lamp in _scene(root)["lamps"]] == [False, True]
+
+
 def test_a_material_preset_replaces_the_models_own(tmp_path):
     a = {"file": "research/assets/m.glb"}
     shot = {"assets": {"a": {**a, "material": "glass"}, "b": {**a, "material": "blood", "color": "#ffffff"}, "c": a}}
@@ -142,6 +156,19 @@ def test_a_material_preset_replaces_the_models_own(tmp_path):
 
 
 # ---- what it cannot draw ---------------------------------------------------------------------------------------
+def _mesh(extra=None, **attributes):
+    return [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, **attributes}, **(extra or {})}]}]
+
+
+def _finish(name, **settings):
+    return {"name": name, "extensions": {f"KHR_materials_{k}": v for k, v in settings.items()}}
+
+
+GLASS = {"transmission": {"transmissionFactor": 0.5}}
+MAPPED = _mesh({"material": 0}, TEXCOORD_0=1)
+RED = {"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}
+
+
 @pytest.mark.parametrize("glb, fault", [
     ({"materials": [{"name": "pane", "alphaMode": "BLEND"}]}, r"see-through materials \(pane\)"),
     ({"nodes": [{"mesh": 0, "skin": 0}]}, "a skeleton"),
@@ -149,6 +176,32 @@ def test_a_material_preset_replaces_the_models_own(tmp_path):
     ({"nodes": [{"mesh": 0}, {"mesh": 0, "name": "flame", "scale": [1e-5] * 3}]}, r"shrunk to nothing \(flame\)"),
     ({"meshes": [{"name": "crate", "primitives": [{"attributes": {"POSITION": 0}}]}]}, r"no normals \(crate\)"),
     ({"extensionsUsed": ["KHR_lights_punctual"]}, "use a light preset"),
+    ({"extensionsUsed": ["KHR_texture_transform", "KHR_materials_ior"]}, r"does not read \(KHR_texture_transform\)"),
+    ({"extensionsRequired": ["ACME_shape"]}, r"does not read \(ACME_shape\)"),
+    ({"scenes": []}, "it has no scene"),
+    ({"meshes": [{"name": "wire", "primitives": [{"attributes": {"POSITION": 0}, "mode": 1}]}]}, r"lines.*\(wire\)"),
+    ({"meshes": [{**_mesh()[0], "weights": [0, 0.5]}]}, "shape keys that are on"),
+    ({"nodes": [{"mesh": 0, "weights": [1]}]}, "shape keys that are on"),
+    ({"nodes": [{"mesh": 0}, {"name": "helper", "scale": [0, 0, 0]}]}, r"shrunk to nothing \(helper\)"),
+    ({"materials": [{**RED, **_finish("pane", **GLASS)}]}, r"coloured glass \(pane\)"),
+    ({"materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}, **_finish("pane", **GLASS)}],
+      "meshes": MAPPED}, r"coloured glass \(pane\)"),
+    ({"materials": [_finish("ruby", **GLASS, volume={"attenuationDistance": 1, "attenuationColor": [1, 0, 0]})]},
+     r"coloured glass \(ruby\)"),
+    ({"materials": [{"doubleSided": True, **_finish("jar", **GLASS, volume={"thicknessFactor": 1})}]},
+     r"double-sided \(jar\)"),
+    ({"materials": [_finish("silk", sheen={"sheenColorTexture": {"index": 0}})], "meshes": MAPPED},
+     r"finish.*\(silk\)"),
+    ({"materials": [{"name": "wall", "occlusionTexture": {"index": 0, "texCoord": 1}}], "meshes": MAPPED},
+     r"second UV map \(wall\)"),
+    ({"materials": [{"normalTexture": {"index": 0}}], "meshes": _mesh({"material": 0})}, "no UV map"),
+    ({"meshes": _mesh(COLOR_0=1)}, "vertex colours with no material"),
+    ({"accessors": [{"min": [0, 0, 0], "max": [1, 1, 1]}, {"bufferView": 0}]}, "sparse or compressed"),
+    ({"accessors": [{"bufferView": 0, "sparse": {}, "min": [0, 0, 0], "max": [1, 1, 1]}, {"bufferView": 0}]},
+     "sparse or compressed"),
+    ({"buffers": [{"byteLength": 4, "uri": "m.bin"}]}, "outside the file"),
+    ({"images": [{"bufferView": 0, "mimeType": "image/webp"}]}, "not PNG or JPEG"),
+    ({"lo": (-4e4, 0, -4e4), "hi": (4e4, 8e4, 4e4)}, "units are too small for its size"),
     ({"nodes": [{"name": "empty"}]}, "no mesh in the model"),
     ({"hi": (-1, 0, -1)}, "the models have no size"),
     ({"accessors": []}, "not a whole glTF model"),
@@ -157,6 +210,29 @@ def test_a_model_it_cannot_draw_is_refused_by_name(tmp_path, glb, fault):
     root = _project(tmp_path, **glb)
     with pytest.raises(ShotsError, match=f"bloodshot engine cannot draw shot demo: .*{fault}.*--engine blender"):
         preview_shot(root, "demo", engine="bloodshot")
+
+
+def test_a_model_it_reads_whole_is_drawn(tmp_path):
+    clear = {"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 0.2]}, "normalTexture": {"index": 0}}
+    coat = {"clearcoatFactor": 1, "clearcoatNormalTexture": {"index": 0}}
+    root = _project(tmp_path, materials=[{**clear, **_finish("pane", **GLASS, clearcoat=coat, ior={"ior": 1.4})}],
+                    meshes=[{**_mesh({"material": 0}, TEXCOORD_0=1, COLOR_0=1)[0], "weights": [0]}],
+                    textures=[{"source": 0}], images=[{"bufferView": 0, "mimeType": "image/png"}],
+                    extensionsUsed=["KHR_materials_transmission", "KHR_materials_clearcoat", "KHR_materials_ior",
+                                    "KHR_materials_variants", "ACME_notes"])
+    assert missing(load_shot(root, "demo")) == []
+
+
+def test_a_preset_it_would_draw_in_the_wrong_colour_is_refused(tmp_path):
+    a = {"file": "research/assets/m.glb"}
+    shot = {"assets": {"a": {**a, "material": "glass"}, "b": {**a, "material": "glass", "color": "#e03030"},
+                       "c": {**a, "material": "plastic", "color": "#e03030"}}}
+    fault, = missing(load_shot(_project(tmp_path, shot, materials=[{**RED, **_finish("pane", **GLASS)}]), "demo"))
+    assert fault.startswith("asset b") and "coloured glass" in fault  # a preset replaces the model's own red glass
+    shot = {"assets": {"a": {**a, "material": "plastic"}, "b": a}}
+    painted = _project(tmp_path / "2", shot, materials=[{}], meshes=_mesh({"material": 0}, COLOR_0=1))
+    fault, = missing(load_shot(painted, "demo"))
+    assert fault.startswith("asset a") and "vertex colours" in fault
 
 
 def test_effects_motion_and_xray_are_refused(tmp_path):
@@ -248,6 +324,47 @@ def test_a_frame_macos_stopped_is_drawn_again_and_one_that_fails_twice_is_report
 
 
 @posix
+def test_a_fault_that_is_not_the_gpus_is_told_at_once_and_leaves_nothing_behind(tmp_path, bloodshot):
+    program = tmp_path / "program"
+    program.write_text(program.read_text().replace("GPU canvas post-pass failed", "cannot read the scene"))
+    (tmp_path / "trap").write_text("4")  # drawn if tried again
+    root = _project(tmp_path)
+    with pytest.raises(BloodshotError, match="failed at frame 5: .*cannot read the scene"):
+        render_shot(root, "demo", "draft", engine="bloodshot", length=1, size=(32, 18))
+    assert not list((root / "build").rglob(".job*"))
+
+
+@posix
+def test_two_renders_at_once_build_the_program_once(bloodshot):
+    script = bloodshot / "scripts/bloodshot"
+    script.write_text("sleep 0.3\n" + script.read_text())
+    made = []
+    both = [threading.Thread(target=lambda: made.append(app.build(bloodshot))) for _ in range(2)]
+    for t in both:
+        t.start()
+    for t in both:
+        t.join()
+    assert made == [app.built(bloodshot)] * 2 and (bloodshot / "builds").read_text() == "x\n"
+
+
+@posix
+def test_a_sky_that_cannot_be_had_is_told_before_the_build(tmp_path, bloodshot, monkeypatch):
+    monkeypatch.setattr(app, "_blender", lambda: tmp_path / "none.app")
+    with pytest.raises(BloodshotError, match="the sky 'studio' comes with Blender"):
+        preview_shot(_project(tmp_path, {"world": {}}), "demo", engine="bloodshot")
+    assert not (bloodshot / "builds").exists()
+
+
+@posix
+def test_a_full_disk_is_not_told_as_a_program_that_did_not_start(tmp_path, bloodshot, monkeypatch):
+    def full(*_):
+        raise OSError("the disk is full")
+    monkeypatch.setattr(app, "_keep", full)
+    with pytest.raises(OSError, match="^the disk is full"):
+        preview_shot(_project(tmp_path), "demo", engine="bloodshot")
+
+
+@posix
 def test_a_build_that_fails_says_why(tmp_path, bloodshot):
     (bloodshot / "scripts/bloodshot").write_text("echo 'error: 1 definition(s) refused'; exit 1\n")
     with pytest.raises(BloodshotError, match="could not build .*manimvox_shot.blood: error: 1 definition"):
@@ -289,11 +406,65 @@ def test_the_denoiser_and_the_studio_skies_come_with_blender(tmp_path, monkeypat
     monkeypatch.delenv("BLOODSHOT_OIDN_LIB", raising=False)
     monkeypatch.setattr(app, "HOMEBREW", tmp_path / "none")
     assert app.denoiser().samefile(lib) and app.studio_sky("city").samefile(sky)
+    monkeypatch.setenv("BLOODSHOT_OIDN_LIB", "own.dylib")
+    (tmp_path / "own.dylib").write_text("")
+    monkeypatch.chdir(tmp_path)
+    assert app.denoiser() == (tmp_path / "own.dylib").resolve()  # the program runs in another folder
+    monkeypatch.delenv("BLOODSHOT_OIDN_LIB")
     lib.unlink()
     with pytest.raises(BloodshotError, match="install Blender, or set BLOODSHOT_OIDN_LIB"):
         app.denoiser()
     with pytest.raises(BloodshotError, match="the sky 'night' comes with Blender"):
         app.studio_sky("night")
+
+
+def test_the_cache_key_has_the_program_the_sky_converter_and_blenders_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "_blender", lambda: tmp_path)  # none there yet
+    seen = [engines.BloodshotEngine().fingerprint()]
+    for name in ("PROGRAM", "SKY"):
+        (tmp_path / name).write_text("changed")
+        monkeypatch.setattr(app, name, tmp_path / name)
+        seen.append(engines.BloodshotEngine().fingerprint())
+    (tmp_path / "Contents").mkdir()
+    for version in ("5.3.1", "5.4.0"):
+        (tmp_path / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": version}))
+        seen.append(engines.BloodshotEngine().fingerprint())
+    assert len(set(seen)) == 5
+
+
+def test_an_exr_sky_becomes_a_mirrored_radiance_file(tmp_path, monkeypatch):
+    """sky.py with a stand-in for bpy: what it writes, read back."""
+    wide, high = 130, 2  # a row longer than one run
+    sky = np.random.default_rng(1).uniform(0, 1, (high, wide, 3)) * np.geomspace(1e-3, 1e3, wide)[:, None]
+    sky[0, 0], sky[1, 1] = 0, (np.inf, 1, 1)
+    from_below = np.dstack([sky[::-1], np.ones((high, wide))]).astype(np.float32)
+
+    class Pixels:
+        def foreach_get(self, out):
+            out[:] = from_below.ravel()
+
+    img = types.SimpleNamespace(size=(wide, high), pixels=Pixels())
+    images = types.SimpleNamespace(load=lambda _path: img)
+    monkeypatch.setitem(sys.modules, "bpy", types.SimpleNamespace(data=types.SimpleNamespace(images=images)))
+    out, job = tmp_path / "out.hdr", tmp_path / "job.json"
+    job.write_text(json.dumps({"sky": "in.exr", "to": str(out)}))
+    monkeypatch.setattr(sys, "argv", ["blender", "--", str(job)])
+    runpy.run_path(str(app.SKY))
+
+    head, _, data = out.read_bytes().partition(b"-Y 2 +X 130\n")
+    assert head == b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n"
+    rows, at = [], 0
+    for _ in range(high):
+        assert data[at:at + 4] == bytes((2, 2, 0, wide))
+        at, row = at + 4, b""
+        while len(row) < 4 * wide:
+            row, at = row + data[at + 1:at + 1 + data[at]], at + 1 + data[at]
+        rows.append(np.frombuffer(row, np.uint8).reshape(4, wide).T.astype(float))
+    assert at == len(data)
+    got = np.stack(rows)
+    got = got[..., :3] * 2.0 ** (got[..., 3:] - 136)
+    want = np.minimum(sky, 65504)[:, ::-1]
+    assert np.all(np.abs(got - want) <= want.max(axis=-1, keepdims=True) / 128)
 
 
 def test_an_hdr_sky_is_mirrored_by_its_size_line_alone(tmp_path):

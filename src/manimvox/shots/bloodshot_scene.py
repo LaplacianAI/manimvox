@@ -7,10 +7,10 @@ cannot draw, `missing` names."""
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import numpy as np
 
+from .bloodshot_model import SHRUNK, corners, drawn, refused
 from .shot import Shot, Timing, focus_at, gltf_json, shaken, view
 
 SIZE = 2.0  # the radius of the models' bounding sphere
@@ -18,59 +18,10 @@ SENSOR = 36.0  # mm, along the frame's longer side
 MARGIN = 1.1  # the frame holds a sphere this many times the models'
 CLEAR = 0.02  # subject radii: as near the ground as a shake may take the camera
 SHUTTER = 0.5  # frames the shutter is open for, around each frame's moment
-SHRUNK = 1e-12  # Bloodshot refuses a part whose transform makes it smaller than this (its determinant)
-LIGHTS = "KHR_lights_punctual"
 UP = np.array([0.0, 1.0, 0.0])
 
 
 # ---- models ----------------------------------------------------------------------------------------------------
-def _local(node: dict) -> np.ndarray:
-    if "matrix" in node:
-        return np.array(node["matrix"], dtype=float).reshape(4, 4).T  # glTF writes columns
-    x, y, z, w = node.get("rotation", (0, 0, 0, 1))
-    n = math.sqrt(x * x + y * y + z * z + w * w) or 1.0
-    x, y, z, w = x / n, y / n, z / n, w / n
-    turn = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
-    out = np.eye(4)
-    out[:3, :3] = turn * np.array(node.get("scale", (1, 1, 1)), dtype=float)
-    out[:3, 3] = node.get("translation", (0, 0, 0))
-    return out
-
-
-def _drawn(doc: dict):
-    """Each node of the default scene that holds a mesh, with its place in the model."""
-    nodes, scenes = doc.get("nodes") or [], doc.get("scenes") or []
-    roots = scenes[doc.get("scene", 0)].get("nodes", []) if scenes else range(len(nodes))
-    todo, seen = [(k, np.eye(4)) for k in roots], set()
-    while todo:
-        k, parent = todo.pop()
-        if k in seen:
-            continue
-        seen.add(k)
-        world = parent @ _local(nodes[k])
-        if "mesh" in nodes[k]:
-            yield nodes[k], world
-        todo += [(c, world) for c in nodes[k].get("children", ())]
-
-
-def _corners(path: Path) -> np.ndarray:
-    """The eight corners of the box around each mesh, as the model's nodes place it, from the bounds glTF requires a
-    file to state. Raises ValueError for a model with none."""
-    doc = gltf_json(path)
-    accessors, out = doc.get("accessors") or [], []
-    for node, world in _drawn(doc):
-        ends = [accessors[p["attributes"]["POSITION"]] for p in doc["meshes"][node["mesh"]]["primitives"]]
-        lo = np.min([a["min"] for a in ends], axis=0)
-        hi = np.max([a["max"] for a in ends], axis=0)
-        box = np.array([[(lo, hi)[i >> k & 1][k] for k in range(3)] + [1.0] for i in range(8)])
-        out.append((box @ world.T)[:, :3])
-    if not out:
-        raise ValueError("no mesh in the model")
-    return np.concatenate(out)
-
-
 def _ends(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return points.min(axis=0), points.max(axis=0)
 
@@ -103,7 +54,7 @@ def stand(shot: Shot) -> tuple[dict[str, np.ndarray], np.ndarray, dict[str, np.n
     points, mats = {}, {}
     for aid, path in sorted(shot.assets.items()):
         try:
-            points[aid] = _corners(path)
+            points[aid] = corners(path)
         except (KeyError, IndexError, TypeError) as e:
             raise ValueError(f"{path.name}: not a whole glTF model ({type(e).__name__}: {e})") from None
         except ValueError as e:
@@ -196,7 +147,7 @@ def _lamp(spec: dict, middle: np.ndarray) -> dict:
     if spec["kind"] == "sun":
         return {"sun": True, "at": _xyz(-away), "u": zero, "v": zero, "light": _xyz(color * spec["power"]),
                 "angle": max(spec["size"] / 2, 0.05)}
-    side = max(spec["size"], 0.01) * SIZE
+    side = spec["size"] * SIZE
     u = np.cross(UP, -away)
     u = u / np.linalg.norm(u) if np.linalg.norm(u) > 1e-6 else np.array([1.0, 0.0, 0.0])
     return {"sun": False, "at": _xyz(middle + away * spec["distance"] * SIZE), "u": _xyz(u * side),
@@ -232,7 +183,9 @@ def scene(shot: Shot, when: Timing, times: list[float], size: tuple[int, int], f
         "sky_rotation": math.radians(90 - shot.rotation),
         "background": list(light.get("background") or ()),
         "floor": [0.0, SIZE * 20] if shot.ground else [],
-        "lamps": [_lamp(spec, middle) for spec in light.get("lamps") or ()],
+        # a panel with no size gives no light in Blender
+        "lamps": [_lamp(spec, middle) for spec in light.get("lamps") or ()
+                  if spec["kind"] == "sun" or spec["size"] > 0],
         "frames": _eyes(shot, when, times, final and len(times) > 1, middle, middles, size, dof),
         "fov": fov_y(shot.lens, size), "aperture": shot.lens / 1000 / (2 * shot.fstop) if dof else 0.0,
     }
@@ -245,43 +198,16 @@ def missing(shot: Shot) -> list[str]:
     out += [f"asset {aid}: the xray material" for aid, m in sorted(shot.materials.items()) if m.get("kind") == "xray"]
     for aid, path in sorted(shot.assets.items()):
         try:
-            faults = _refused(path)
-        except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
-            faults = [f"it cannot be read ({type(e).__name__}: {e})"]
+            faults = refused(path, shot.materials.get(aid))
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+            faults = [f"not a whole glTF model ({type(e).__name__}: {e})"]
         out += [f"asset {aid} ({path.name}): {f}" for f in faults]
     if not out:
         try:
-            stand(shot)
+            mats, _, _ = stand(shot)
+            out += [f"asset {aid} ({shot.assets[aid].name}): its units are too small for its size; export it in metres"
+                    for aid, m in mats.items() if any(abs(np.linalg.det((m @ world)[:3, :3])) < SHRUNK
+                                                      for _, world in drawn(gltf_json(shot.assets[aid])))]
         except ValueError as e:
             out.append(str(e))
     return out
-
-
-def _refused(path: Path) -> list[str]:
-    if path.suffix.lower() != ".glb":
-        return ["it reads .glb files only; export the model as one"]
-    doc = gltf_json(path)
-    drawn = list(_drawn(doc))
-    see = [m.get("name", f"#{k}") for k, m in enumerate(doc.get("materials") or [])
-           if m.get("alphaMode", "OPAQUE") != "OPAQUE"]  # Bloodshot refuses one that nothing uses too
-    shrunk = [n.get("name", "?") for n, world in drawn if abs(np.linalg.det(world[:3, :3])) < SHRUNK]
-    flat = [doc["meshes"][n["mesh"]].get("name", n.get("name", "?")) for n, _ in drawn
-            if any("NORMAL" not in p["attributes"] for p in doc["meshes"][n["mesh"]]["primitives"])]
-    faults = []
-    if flat:  # glTF has these drawn flat; Bloodshot rounds them off
-        faults.append(f"meshes with no normals ({_few(flat)}); export the model with them")
-    if see:
-        faults.append(f"see-through materials ({_few(see)})")
-    if any("skin" in n for n, _ in drawn):
-        faults.append("a skeleton")
-    if doc.get("animations"):  # Blender would stand it in its first animation's first pose
-        faults.append("animations; export the model without them if it only stands")
-    if shrunk:
-        faults.append(f"parts shrunk to nothing ({_few(shrunk)}); delete them")
-    if LIGHTS in (doc.get("extensionsUsed") or []):
-        faults.append("lamps of its own; use a light preset")
-    return faults
-
-
-def _few(names: list[str]) -> str:
-    return ", ".join(names[:4]) + ("..." if len(names) > 4 else "")
