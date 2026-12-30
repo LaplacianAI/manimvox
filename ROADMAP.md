@@ -124,7 +124,8 @@ Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issu
 - [x] **6b, smoke and fire:** simulated once by Blender's fluid solver, then read by every preview, render and farm.
 - [x] **6c, rigid-body physics:** models, or parts of one, fall, bounce and knock each other over, worked out once by Blender's rigid-body solver.
 - [x] **A second engine:** [Bloodshot](https://github.com/anomalyco/bloodshot) draws shots of solid models that stand still, about three times as fast as Cycles on an M1, which proves the plug point.
-- [ ] **Then:** skills, docs and a gallery video of a realistic shot.
+- [x] **Skills and docs:** a guide to directing a realistic shot, with three complete examples.
+- [ ] **Then:** a gallery video with realistic shots.
 
 ## Next
 

@@ -58,6 +58,8 @@ The workflows read these; open one when you need it.
 - [manimvox-cli](../manimvox-cli/SKILL.md): the commands and how to read their output.
 - [manimvox-blocks](../manimvox-blocks/SKILL.md): ready-made charts and diagrams to copy into a project, and GPU shader blocks (experimental): for "make it look richer", "add a glow", "a shader", "particles" or "a nebula", see [GPU layers](../manimvox-animation/SKILL.md#gpu-layers-experimental), and ask the user before turning the `gpu` feature on.
 
+For "realistic", "cinematic", "like a film", "in Blender", "see inside it", or smoke, fire and things that fall, see [realistic shots](../manimvox-animation/references/shots.md) (experimental), and ask the user before turning the `shots` feature on.
+
 ## 6 What done means
 
 The checks passed (`audio check: ok` on every render), you reported the MP4 path and its duration, and you listed every claim that could not be verified from the source. For an edit, done is the report at the end of [manimvox-edit](../manimvox-edit/SKILL.md).

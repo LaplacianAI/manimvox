@@ -1,5 +1,7 @@
 # Realistic 3D shots
 
+This is the reference: every key, preset and command. When to use a shot, how to plan and label it, and complete examples to copy are in [directing a realistic shot](../../manimvox-animation/references/shots.md).
+
 With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` or `.gltf` files in the project), the light (`world.hdri`: one of Blender's `studio`, `city`, `courtyard`, `forest`, `interior`, `night`, `sunrise`, `sunset`, or a `.exr`/`.hdr` file in the project), the camera (`lens`, `elevation`, `dof` on one asset), its moves between marks (`orbit`, `push_in`, `pull_out`, `crane`, each with an `amount`), what moves the models (`motion`, below), and the marks in order. `start` and `end` are marks every shot has. Nothing else is part of a shot yet; a key it does not know is an error.
 
 ```json
