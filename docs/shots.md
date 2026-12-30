@@ -50,7 +50,7 @@ Preview a frame, look at it, fix the shot, preview again. An unchanged frame com
 
 On its own, a shot's marks are 2 seconds apart unless `--time MARK=SECONDS` or `--length SECONDS` says otherwise. In an episode, the narration places them.
 
-`manimvox shots status` lists the render engines: `blender`, and `fake`, flat colours for tests. The agent tools `shots_status`, `check_shot`, `preview_shot`, `render_shot` and `list_presets` do the same without a shell.
+`manimvox shots status` lists the render engines: `blender`, [`bloodshot`](#a-second-engine-bloodshot), and `fake`, flat colours for tests. The agent tools `shots_status`, `check_shot`, `preview_shot`, `render_shot` and `list_presets` do the same without a shell.
 
 ## Presets
 
@@ -199,8 +199,39 @@ A farm or a cloud GPU receives the shot's scene and the project files it reads, 
 | a falling model looks slow, or drops in an instant | its size in metres is off: give it a `size` |
 | pieces fly apart as they are let go | they overlap: start them apart or just touching |
 | `playing a model's own animations needs Blender 4.4` | install Blender 4.4 or later |
+| `the bloodshot engine cannot draw shot ...` | the shot needs what only Blender does: draw it with `--engine blender` |
+| `is not the source of Bloodshot 0.1.1` | unpack that release's source; a newer Bloodshot does not work yet |
 | a render on a farm or Modal stops with a question | agree with `--yes` or `MANIMVOX_ALLOW_UPLOAD=1`, after checking the estimate |
+
+## A second engine: Bloodshot
+
+[Bloodshot](https://github.com/anomalyco/bloodshot) is a young film studio written as code, with a path tracer for Apple silicon. It draws the same `shots/NAME.json` as Blender, framed and lit alike and close in colour, and it is quicker on solid objects: a full-HD final of a painted metal rocket took 13.5 s a frame on an M1, where Cycles took 39.3 s. Glass is the other way round: at the same quality it took Cycles about a quarter of the time. Blender stays the default.
+
+**Set it up once**, on a Mac with Apple silicon and Xcode's command line tools:
+
+1. Download and unpack `bloodshot-source-0.1.1.tar.gz` from its [0.1.1 release](https://github.com/anomalyco/bloodshot/releases/tag/v0.1.1), where it can stay.
+2. In that folder, run `./scripts/bloodshot setup`. It downloads the Blood compiler (124 MB) and its packages into the folder.
+3. Set `MANIMVOX_BLOODSHOT` to the folder. `manimvox shots status` then lists it as `ok`.
+
+```bash
+manimvox shots preview heart --engine bloodshot
+manimvox shots render heart --quality final --engine bloodshot
+```
+
+`series.json` `"shots": {"engine": "bloodshot"}` makes it the project's engine. The first render builds manimvox's program in that folder, about 2 minutes, and every shot uses it from then on. Keep Blender installed: the studio skies and the denoiser come from it.
+
+**It draws solid models that stand still.** The camera may do anything it does in Blender: every move, handheld shakes, motion blur and depth of field. A shot with one of these is refused, with the reason, and Blender draws it:
+
+- `motion` or `effects`, and the `xray` material;
+- a model that is a `.gltf`, or has see-through (alpha) materials, a skeleton, shape keys that are on, animations, lamps of its own, no normals or parts scaled to nothing;
+- glass that is coloured, frosted, or double-sided with a thickness, whether the model's or a material's: clear glass is fine;
+- a model with vertex colours and a material preset over them, a second UV map in use, textures drawn as hard-edged pixels (Closest in Blender), a moved or repeated texture (`KHR_texture_transform`), textures of a coat, a sheen or how rough glass is, a specular level over 0.5, an IOR over 3, or another glTF extension Bloodshot does not read, such as compression;
+- a model whose data or pictures are outside the `.glb`, or whose pictures are not PNG or JPEG.
+
+It also differs a little in its look: lamps light the models but are not seen as shapes in glass and mirrors, and a coated material, such as lacquer, comes out deeper in colour. Where a texture is fully transparent it draws black, though the material is opaque: save such textures without transparency. Do not change engines in the middle of a video.
+
+Bloodshot is at its beginning and promises no compatibility before 1.0, so manimvox works with version 0.1.1 only and checks that it has it. Shots drawn with it render on this machine only, not on a farm or Modal.
 
 ## Licence
 
-The bridge that runs inside Blender, `src/manimvox/shots/blender/`, is GPL-3.0-or-later, as Blender requires of code that uses its Python API. The rest of manimvox stays MIT: it only starts Blender as a separate program and hands it a JSON file. Videos you make are yours.
+The bridge that runs inside Blender, `src/manimvox/shots/blender/`, is GPL-3.0-or-later, as Blender requires of code that uses its Python API. The rest of manimvox stays MIT: it only starts Blender as a separate program and hands it a JSON file. Bloodshot is MIT, and so is the program manimvox draws with in it. Videos you make are yours.

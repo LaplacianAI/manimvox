@@ -102,6 +102,7 @@ markers = [
   "piper: needs the piper extra and network or a downloaded voice",
   "gpu: needs the gpu extra and a WebGPU adapter (a software one such as lavapipe is enough); skips when none is found",
   "blender: needs Blender 4.2+ (found on PATH, in its usual place, or MANIMVOX_BLENDER); skips when none is found",
+  "bloodshot: needs Bloodshot 0.1.1's source set up (MANIMVOX_BLOODSHOT) on an Apple silicon Mac; skips without it",
 ]
 addopts = "-m 'not kokoro and not piper'"
 

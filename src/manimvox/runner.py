@@ -523,7 +523,7 @@ def _shot_frames(project: Project, ep: EpisodeRef, made: Path, timeline: Path, q
                             note=lambda m: m.startswith("shots:") and note(m))  # not a line per frame
         except (ValueError, OSError) as e:
             raise RenderError(f"{ep.stem}: shot {use.name}: {e}") from e
-        except RuntimeError as e:  # Blender failed (BlenderError)
+        except RuntimeError as e:  # the engine failed (EngineError)
             raise RenderError(f"{ep.stem}: shot {use.name}: {e}") from e
         if r.drawn:
             note(f"shots: {use.name}: {r.drawn} of {r.frames} frames drawn in {r.seconds:.0f} s on "
