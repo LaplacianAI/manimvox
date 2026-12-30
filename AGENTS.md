@@ -29,8 +29,11 @@ src/manimvox/
   blocks.py         block registry, manimvox add, the preview tool
   _cairo.py         pycairo helpers shared by scenes and post
   gpu/              experimental GPU layers: renderers (wgpu, Chromium), probe, compositor, effects, preview
-  shots/            experimental realistic 3D shots: the shot schema, render engines (blender, fake), cached renders
+  shots/            experimental realistic 3D shots: the shot schema, render engines (blender, bloodshot, fake), cached renders
   shots/blender/    the bridge that runs inside Blender and the Flamenco job type: GPL-3.0-or-later; only it may import bpy
+  shots/bloodshot/  shot.blood, the one program that draws shots with Bloodshot (MIT), built in the user's copy of it;
+                    bloodshot_app.py finds, builds and runs it, bloodshot_scene.py works out what it draws,
+                    bloodshot_model.py refuses the models it would draw wrongly
   shots/targets.py  where a shot renders: local, flamenco (shots/flamenco.py, over the Manager's HTTP API), or
                     modal (shots/modal_target.py, Modal's SDK; modal_worker.py is what runs in its container)
   checks/           theme, layout, audio, contact sheets

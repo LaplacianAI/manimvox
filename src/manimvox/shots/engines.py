@@ -1,8 +1,8 @@
 """Render engines for shots (issue #91 section 4.1), looked up by name like voice engines.
 
 An engine turns a shot, its timing and a quality into a Job (`compile`), then draws the job's frames (`run`).
-`blender` renders with Blender as a separate program; `fake` draws flat colours, so the whole pipeline runs in
-tests without Blender. Where a job runs (this machine, a render farm, a cloud GPU) is a later, separate choice
+`blender` renders with Blender as a separate program, `bloodshot` draws solid objects with Bloodshot, and `fake` draws
+flat colours, so the whole pipeline runs in tests without either. Where a job runs (this machine, a render farm, a cloud GPU) is a later, separate choice
 (phase 4); today it is this machine."""
 from __future__ import annotations
 
@@ -460,6 +460,63 @@ class BlenderEngine(RenderEngine):
         return device
 
 
+# Bloodshot's settings for each quality. A sample costs more the more there are, steeply past 64
+BLOODSHOT = {"preview": 32, "draft": 16, "final": 64}
+BOUNCES = 8
+
+
+class BloodshotEngine(RenderEngine):
+    name = "bloodshot"
+    licence = "MIT (Bloodshot)"
+    description = "Bloodshot, early and Apple silicon only: solid models that stand still, quicker than Cycles"
+
+    def status(self) -> EngineStatus:
+        from .bloodshot_app import VERSION, BloodshotError, built, require_bloodshot
+
+        try:
+            root = require_bloodshot()
+        except BloodshotError as e:
+            return EngineStatus(False, str(e))
+        first = "" if built(root).is_file() else "; the first render builds manimvox's program, about 2 minutes"
+        return EngineStatus(True, f"Bloodshot {VERSION} at {root}{first}")
+
+    def fingerprint(self) -> str:
+        from .bloodshot_app import VERSION, look
+
+        return f"bloodshot {VERSION} {look()}"
+
+    def check(self, shot) -> list[str]:
+        from .bloodshot_scene import missing
+
+        faults = missing(shot)
+        hint = 'draw this shot with --engine blender (for an episode, "engine": "blender" under "shots" in series.json)'
+        return [*faults, hint] if faults else []
+
+    def compile(self, shot, when, quality, times, root) -> Job:
+        from .bloodshot_scene import scene
+
+        data = scene(shot, when, times, quality.size, quality.name == "final",
+                     lambda p: Path(p).relative_to(root).as_posix())
+        if shot.hdri not in BUILTIN_HDRIS:
+            data["sky"] = Path(shot.hdri).relative_to(root).as_posix()
+        data.update(size=list(quality.size), fps=quality.fps, samples=BLOODSHOT[quality.name], bounces=BOUNCES)
+        return Job(self.name, quality, list(times), data, shot.depends())
+
+    def prepare(self, job, root, frames, note=lambda _: None):
+        from .bloodshot_app import build, require_bloodshot, sky_file
+
+        bloodshot = require_bloodshot()
+        sky_file(job.input["sky"], root)  # first: one that cannot be had is told before the build's 2 minutes
+        build(bloodshot, note)
+
+    def run(self, job, root, out, frames, progress=lambda _: None) -> str:
+        from .bloodshot_app import build, require_bloodshot, run_job
+
+        run_job(job.input, root, out, frames, build(require_bloodshot(), progress),
+                lambda n, seconds: progress(f"frame {n} in {seconds:.1f} s"))
+        return "Bloodshot on Metal"
+
+
 _FACTORIES: dict[str, Callable[[], RenderEngine]] = {}
 _LIVE: dict[str, RenderEngine] = {}
 
@@ -482,4 +539,5 @@ def get_engine(name: str) -> RenderEngine:
 
 
 register("blender", BlenderEngine)
+register("bloodshot", BloodshotEngine)
 register("fake", FakeEngine)
