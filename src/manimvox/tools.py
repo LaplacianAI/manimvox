@@ -824,7 +824,7 @@ def preview_gpu_block(project: str, block: str, time: float = 4.0, values: list[
 
 @dataclass
 class ShotEngineInfo:
-    name: str  # blender, fake
+    name: str  # blender, bloodshot, fake
     ready: bool  # it can render here
     detail: str  # where it was found and its version, or why it cannot render
     description: str
@@ -854,7 +854,8 @@ class ShotsStatusResult:
 def shots_status(project: str) -> ShotsStatusResult:
     """EXPERIMENTAL: the render engines for realistic 3D shots, whether each works here, which one the project
     uses, where shots render (this machine, or a Flamenco render farm the user runs) and whether each works, and the
-    project's shots (shots/<name>.json). Blender must be installed by the user: never install it without asking.
+    project's shots (shots/<name>.json). Blender and Bloodshot must be installed by the user: never install either
+    without asking.
     Needs the experimental feature "shots".
 
     Args:
@@ -999,14 +1000,14 @@ def preview_shot(project: str, name: str, at: str = "start", times: list[str] | 
             before (or the length shared evenly).
         length: The shot's length in seconds.
     """
-    from .shots.blender_app import BlenderError
+    from .shots.process import EngineError
     from .shots.render import check_shot, parse_times
     from .shots.render import preview_shot as preview
 
     root = _open(project).root
     try:
         r = preview(root, name, at, times=parse_times(times), length=length)
-    except BlenderError as e:
+    except EngineError as e:
         raise ToolError(str(e)) from e
     return ShotPreviewResult(str(r.path), r.timing.at(at), r.timing.length, r.timing.times, not r.drawn, r.device,
                              check_shot(root, name)[1])
@@ -1044,7 +1045,7 @@ def render_shot(project: str, name: str, quality: str = "draft", times: list[str
         allow_upload: True only when the user has agreed that the shot's scene and the project files it reads are
             sent to the render farm `where` names.
     """
-    from .shots.blender_app import BlenderError
+    from .shots.process import EngineError
     from .shots.render import parse_times
     from .shots.render import render_shot as render_frames
 
@@ -1052,7 +1053,7 @@ def render_shot(project: str, name: str, quality: str = "draft", times: list[str
     try:
         r = render_frames(root, name, quality, where=where, confirm=_consent(False, upload=allow_upload),
                           times=parse_times(times), length=length)
-    except BlenderError as e:
+    except EngineError as e:
         raise ToolError(str(e)) from e
     return ShotRenderResult(str(r.path), r.quality, r.frames, r.drawn, round(r.seconds, 1), r.device)
 

@@ -1,0 +1,177 @@
+/// Draws a manimvox shot with Bloodshot 0.1.1. The scene (models, sky, lamps, the camera on every frame) is a JSON
+/// file, named by MANIMVOX_SCENE and read as the program starts, so it is built once, not once a shot. manimvox
+/// (shots/bloodshot_scene.py) works out every number; glTF's axes: right +X, up +Y, toward the camera +Z.
+namespace bloodshot.manimvox_shot
+
+@derive(std.Json)
+pub struct Model { pub file: str, pub matrix: Vec<f32>, pub material: Vec<Finish> }
+
+/// A material that replaces a model's own. `glass` is how much light goes through it.
+@derive(std.Json, Copy)
+pub struct Finish {
+    pub albedo: V, pub metallic: f32, pub roughness: f32, pub ior: f32, pub glass: f32
+    pub coat: f32, pub coat_roughness: f32, pub sheen: f32, pub emission: V, pub scatter: V
+}
+
+@derive(std.Json, Copy)
+pub struct V { pub x: f32, pub y: f32, pub z: f32 }
+
+/// A panel (`u`, `v` its sides, shining toward u x v, `light` its radiance), or with `sun` a distant disk shining
+/// along `at`, `angle` its half-angle in degrees and `light` its irradiance.
+@derive(std.Json, Copy)
+pub struct Lamp { pub sun: bool, pub at: V, pub u: V, pub v: V, pub light: V, pub angle: f32 }
+
+@derive(std.Json, Copy)
+pub struct Eye { pub eye: V, pub target: V, pub roll: f32, pub focus: f32 }
+
+@derive(std.Json)
+pub struct Job {
+    pub models: Vec<Model>
+    pub sky: str  // a Radiance .hdr, mirrored: a dome is read the other way round from Blender's
+    pub sky_strength: f32
+    pub sky_rotation: f32
+    pub background: Vec<f32>  // linear RGB the camera sees instead of the sky, or empty
+    pub floor: Vec<f32>  // its height and half its side, or empty
+    pub lamps: Vec<Lamp>
+    pub frames: Vec<Vec<Eye>>  // the camera on each frame: once, or as the shutter opens and as it closes
+    pub fov: f32
+    pub aperture: f32
+    pub fps: u32
+    pub samples: u32
+    pub bounces: u32
+}
+
+struct Part { mesh: bloodshot.MeshId, at: bloodshot.Transform3D, material: bloodshot.Material3D }
+
+pub struct Rig {
+    priv job: Job
+    priv parts: Vec<Part>
+    priv panel: bloodshot.MeshId
+    priv sky: bloodshot.Map3D
+    priv plain: bloodshot.gpu.ShaderId
+}
+
+/// What lies under a 3D scene is what its camera sees where it hits nothing; the sky still lights everything.
+priv const PLAIN: str = "
+kernel void plain(device half4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]],
+                  uint2 p [[thread_position_in_grid]]) {
+    img[p.y*u.stride+p.x] = half4(half(u.params[0]), half(u.params[1]), half(u.params[2]), 1);
+}"
+
+priv fn v3(v: V) -> bloodshot.V3 { bloodshot.v3(v.x, v.y, v.z) }
+
+priv fn camera(e: Eye, job: Job) -> bloodshot.Camera3D {
+    bloodshot.Camera3D {
+        eye: v3(e.eye), target: v3(e.target), fov_y_deg: job.fov, focus_distance: e.focus
+        lens_radius: job.aperture, roll_deg: e.roll
+    }
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("shot", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v => () }
+        if r.job.background.len() == 3 {
+            let bg = r.job.background
+            let ink = bloodshot.gpu.CustomParams.zero().set(0, bg[0]).set(1, bg[1]).set(2, bg[2])
+            stage.full_frame(r.plain.stamp(ink), 0.0)
+        }
+        let last = r.job.frames.len() - 1
+        let eyes = r.job.frames[if sample.frame < last { sample.frame } else { last }]
+        let trace = bloodshot.Trace3D {
+            spp: r.job.samples, bounces: r.job.bounces, sample_key: .Some(1u64)  // the same grain on every frame
+            hdri: bloodshot.Environment3D {
+                image: r.sky, linear_filter: true, strength: r.job.sky_strength, rotation: r.job.sky_rotation
+                probability: if r.job.lamps.len() > 0 { 0.4 } else { 0.9 }
+            }
+        }
+        if eyes.len() == 2 {
+            stage.scene3d.begin_shutter(camera(eyes[0], r.job), camera(eyes[1], r.job), trace)
+        } else {
+            stage.scene3d.begin(camera(eyes[0], r.job), trace)
+        }
+        for i in 0..r.parts.len() {
+            let p = r.parts[i]
+            stage.scene3d.instance(p.mesh, p.at, p.material)
+        }
+        for i in 0..r.job.lamps.len() {
+            let l = r.job.lamps[i]
+            if l.sun { stage.scene3d.directional(r.panel, v3(l.at), l.angle, v3(l.light)) }
+            else {
+                let (u, w) = (v3(l.u), v3(l.v))
+                stage.scene3d.project(r.panel, bloodshot.Spot3D {
+                    center: v3(l.at), aim: v3(l.at).add(u.cross(w).unit()), radiance: v3(l.light)
+                    width: u.length(), height: w.length(), inner_deg: 89.0, outer_deg: 89.9
+                })
+            }
+        }
+        stage.set_cinema_grade(bloodshot.gpu.CinemaGrade { agx_ocio: true })  // Blender's own AgX, to the number
+    }
+}
+
+priv fn failed(detail: str) -> bloodshot.Error { bloodshot.Error { kind: bloodshot.ErrorKind.Io, detail: detail.clone() } }
+
+priv fn finish(f: Finish) -> bloodshot.Material3D {
+    let through = f.glass > 0.0
+    bloodshot.Material3D {
+        albedo: v3(f.albedo), metallic: f.metallic, roughness: f.roughness, base_ior: f.ior
+        ior: if through { f.ior } else { 0.0 }, transmission: if through { f.glass } else { 1.0 }
+        transmission_roughness: if through { f.roughness } else { 0.0 }
+        clearcoat: f.coat, coat_roughness: f.coat_roughness, fuzz_weight: f.sheen
+        emission: v3(f.emission), subsurface_radius: v3(f.scatter)
+    }
+}
+
+priv fn film() -> bloodshot.Scene<Rig> needs { std.sys.Fs, std.sys.Env } fails { bloodshot.Error } {
+    let path = std.sys.Env.var("MANIMVOX_SCENE") ?? ""
+    let text = std.sys.Fs.read_text(path) ?? fail failed("MANIMVOX_SCENE names no file to read: '$path'")
+    let job = try { std.json.decode<Job>(text)? } catch { _ => fail failed("$path is not a scene") }
+    if job.frames.len() == 0 { fail failed("$path has no frames") }
+    let g = bloodshot.Geometry3D {}
+    let parts: Vec<Part> = []
+    for i in 0..job.models.len() {
+        let m = job.models[i]
+        let raw = try { std.sys.Fs.read(m.file)? } catch {
+            std.sys.IoError { .. } => fail failed("cannot read ${m.file}")
+        }
+        let a = m.matrix
+        let stand = bloodshot.Transform3D {
+            x: bloodshot.v3(a[0], a[1], a[2]), y: bloodshot.v3(a[3], a[4], a[5])
+            z: bloodshot.v3(a[6], a[7], a[8]), origin: bloodshot.v3(a[9], a[10], a[11])
+        }
+        for p in g.glb_scene(raw.view_of())? {
+            let material = if m.material.len() > 0 { finish(m.material[0]) } else { p.part.material }
+            parts.push(Part { mesh: p.part.mesh, at: stand.compose(p.world), material })
+        }
+    }
+    if job.floor.len() == 2 {
+        let s = job.floor[1]
+        let mesh = g.add(bloodshot.Mesh3D.obj("v -$s 0 $s\nv $s 0 $s\nv $s 0 -$s\nv -$s 0 -$s\nf 1 2 3 4\n")?)
+        parts.push(Part {
+            mesh, at: bloodshot.Transform3D.at(bloodshot.v3(0.0, job.floor[0], 0.0))
+            material: bloodshot.Material3D { albedo: bloodshot.v3(0.18, 0.18, 0.18), roughness: 0.6 }
+        })
+    }
+    let raw = try { std.sys.Fs.read(job.sky)? } catch { std.sys.IoError { .. } => fail failed("cannot read ${job.sky}") }
+    let dome = g.hdr(raw.view_of())?
+    let panel = g.add(bloodshot.Mesh3D.panel())
+    let shaders = bloodshot.gpu.ShaderTable {}
+    let plain = shaders.add(bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "plain", entry: "plain", msl: PLAIN })?
+    let length = bloodshot.frame_to_ns(job.frames.len(), bloodshot.Fps(job.fps))
+    bloodshot.Scene<Rig> {
+        title: "manimvox shot", duration_ns: length
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(job.fps), scale: .OneX, ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Rig { job: move job, parts: move parts, panel, sky: dome, plain }
+        geometry: move g, shaders: move shaders, audio: []
+        tl: bloodshot.CompiledTimeline { tracks: [], segs: [], beats: [], duration_ns: length }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let scene = try { film()? } catch { e => {
+            std.sys.Stdio.eprintln("bloodshot error [${e.kind}]: ${e.detail}")
+            return 1u8
+        } }
+        bloodshot.run_cli(scene)
+    }
+}

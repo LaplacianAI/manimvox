@@ -9,7 +9,8 @@ With `shots` on, a shot is `shots/NAME.json` in the project: the models (`.glb` 
  "marks": ["open", "close"]}
 ```
 
-- `manimvox shots status` lists the render engines (`blender`; `fake`, flat colours for tests) and whether each works here. `series.json` `"shots": {"engine": "blender"}` picks one; `blender` is the default.
+- `manimvox shots status` lists the render engines (`blender`; `bloodshot`; `fake`, flat colours for tests) and whether each works here. `series.json` `"shots": {"engine": "blender"}` picks one; `blender` is the default.
+- **`bloodshot`** (Apple silicon only, early) draws solid models that stand still about three times as fast as Cycles, and glass more slowly. It takes every camera move, place, material and light preset, and refuses `motion`, `effects`, X-ray, `.gltf` files and see-through, rigged or animated models with the reason: draw those with `--engine blender`. Use one engine through a video, as their looks differ slightly. It needs Bloodshot 0.1.1's source, set up by the user, in `MANIMVOX_BLOODSHOT`: never download or set it up without asking. Its first render builds a program for about 2 minutes.
 - `manimvox shots check NAME` checks the shot and warns about a model or HDRI with no source or licence in `research/assets.json`: record it before the video is shared.
 - `manimvox shots preview NAME --at MARK` renders one frame (960x540, EEVEE, a few seconds) into `build/shots/NAME/`. Look at it, fix the shot, preview again; an unchanged frame comes from the cache. `--at` also takes seconds.
 - `manimvox shots render NAME` renders every frame as a draft (854x480, 10 fps, EEVEE); `--quality final` is 1920x1080, 30 fps, Cycles with motion blur and depth of field, and takes about a minute a frame on a laptop GPU, so render a final only when the user wants one. Frames go in `build/shots/NAME/<quality>-<engine>-<key>/`, are cached, and an interrupted render goes on from the frames already there.

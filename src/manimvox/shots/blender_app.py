@@ -6,17 +6,16 @@ manimvox never imports Blender's Python API: it writes a JSON job and runs
 `MANIMVOX {json}`."""
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
-import threading
 from collections.abc import Callable
 from pathlib import Path
+
+from .process import EngineError, stream
 
 BRIDGE = Path(__file__).parent / "blender" / "bridge.py"
 MARK = "MANIMVOX {"  # how the bridge's events start (bridge.say)
@@ -28,7 +27,7 @@ APPS = {
 }
 
 
-class BlenderError(RuntimeError):
+class BlenderError(EngineError):
     """Blender is missing, too old, or a job failed; the message says which and what to do."""
 
 
@@ -87,77 +86,33 @@ def run_job(job: dict, work: Path, blender: Path, on_event: Callable[[dict], Non
            str(spec)]
     events: list[dict] = []
     tail: list[str] = []
+
+    def read(line: str) -> None:
+        nonlocal tail
+        # Blender's own output shares the pipe and is buffered apart from the bridge's, so an event may
+        # follow some of it on one line: the marker is looked for anywhere in the line
+        at = line.find(MARK)
+        if at < 0:
+            tail = (tail + [line.rstrip()])[-20:]
+            return
+        if at:
+            tail = (tail + [line[:at].rstrip()])[-20:]
+        try:
+            event, end = json.JSONDecoder().raw_decode(line, at + len(MARK) - 1)  # text may follow it
+        except ValueError:  # cut by Blender's output: kept as text, never fatal
+            tail = (tail + [line[at:].rstrip()])[-20:]
+            return
+        if line[end:].strip():
+            tail = (tail + [line[end:].rstrip()])[-20:]
+        events.append(event)
+        if on_event is not None:
+            on_event(event)
+
     try:
-        # its own process group, so stopping it also stops anything it started that holds the pipe open; output
-        # is read as UTF-8 whatever the locale, and a byte that is not is replaced rather than fatal
-        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else \
-            {"start_new_session": True}
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-                                encoding="utf-8", errors="replace", **group)
+        code = stream(cmd, read, timeout)
     except OSError as e:
         raise BlenderError(f"{blender} did not start: {e}") from e
-    timed_out = threading.Event()
-
-    def kill() -> None:
-        if sys.platform != "win32":
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-        else:  # the whole tree: taskkill /T, then the process itself in case taskkill is missing
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30,
-                               check=False)
-            proc.kill()
-
-    def stop() -> None:  # a hung Blender prints nothing more, so the deadline is kept apart from the reading
-        if proc.poll() is None:  # one that ended just as the deadline came finished in time
-            timed_out.set()
-            kill()
-
-    timer = threading.Timer(timeout, stop) if timeout is not None else None
-    if timer is not None:
-        timer.daemon = True
-        timer.start()
-    # a SIGTERM to manimvox would end it at once and leave Blender running in its own session: while the job runs
-    # it raises here instead, so Blender is stopped like on Ctrl-C (only the main thread may set a handler)
-    on_term = sys.platform != "win32" and threading.current_thread() is threading.main_thread()
-    if on_term:
-        def raise_exit(signum, frame):
-            raise SystemExit(128 + signum)
-
-        term = signal.signal(signal.SIGTERM, raise_exit)
-    try:
-        for line in proc.stdout:
-            # Blender's own output shares the pipe and is buffered apart from the bridge's, so an event may
-            # follow some of it on one line: the marker is looked for anywhere in the line
-            at = line.find(MARK)
-            if at < 0:
-                tail = (tail + [line.rstrip()])[-20:]
-                continue
-            if at:
-                tail = (tail + [line[:at].rstrip()])[-20:]
-            try:
-                event, end = json.JSONDecoder().raw_decode(line, at + len(MARK) - 1)  # text may follow it
-            except ValueError:  # cut by Blender's output: kept as text, never fatal
-                tail = (tail + [line[at:].rstrip()])[-20:]
-                continue
-            if line[end:].strip():
-                tail = (tail + [line[end:].rstrip()])[-20:]
-            events.append(event)
-            if on_event is not None:
-                on_event(event)
-        if timer is not None:  # the output has ended: a deadline that comes now no longer counts
-            timer.cancel()
-        code = proc.wait()
-    except BaseException:
-        kill()
-        proc.wait()
-        raise
-    finally:
-        if timer is not None:
-            timer.cancel()
-        if on_term:
-            signal.signal(signal.SIGTERM, term if term is not None else signal.SIG_DFL)  # None: set outside Python
-    if timed_out.is_set():
+    if code is None:
         raise BlenderError(f"Blender did not finish within {timeout:g} s and was stopped")
     errors = [e["message"] for e in events if e.get("event") == "error"]
     if code != 0 or errors or not any(e.get("event") == "done" for e in events):

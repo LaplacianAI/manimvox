@@ -278,8 +278,8 @@ def _cmd_gpu_preview(args) -> int:
 def _cmd_shots(args) -> int:
     from .experimental import ExperimentalOff, require
     from .project import ProjectError, find_project
-    from .shots.blender_app import BlenderError
     from .shots.engines import QUALITIES, engine_names, get_engine
+    from .shots.process import EngineError
     from .shots.render import (
         ShotsError,
         check_shot,
@@ -301,8 +301,8 @@ def _cmd_shots(args) -> int:
                 st = eng.status()
                 ready = ready or (name == chosen and st.ready)
                 mark = "*" if name == chosen else " "
-                print(f"{mark} {name:<8} {'ok' if st.ready else '--':<3} {st.detail}")
-                print(f"  {'':<8}     {eng.description}; licence {eng.licence}")
+                print(f"{mark} {name:<9} {'ok' if st.ready else '--':<3} {st.detail}")
+                print(f"  {'':<9}     {eng.description}; licence {eng.licence}")
             print("* is the engine this project uses (series.json shots.engine, default blender)")
             from .shots.targets import get_target, target_names
 
@@ -365,7 +365,7 @@ def _cmd_shots(args) -> int:
                else "all unchanged, from the cache")
         print(f"{r.frames} frames ({r.timing.length:g} s at {q.fps} fps, {q.size[0]}x{q.size[1]}) in {r.path}: {how}")
         return 0
-    except (ExperimentalOff, ProjectError, ShotError, ShotsError, BlenderError, ValueError, OSError) as e:
+    except (ExperimentalOff, ProjectError, ShotError, ShotsError, EngineError, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

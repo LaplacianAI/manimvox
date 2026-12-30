@@ -134,8 +134,8 @@ def test_a_shot_is_at_most_ten_minutes(tmp_path):
 
 
 def test_the_engines_are_registered_like_voice_engines():
-    assert {"blender", "fake"} <= set(engines.engine_names())
-    with pytest.raises(engines.UnknownEngine, match="known: blender, fake"):
+    assert {"blender", "bloodshot", "fake"} <= set(engines.engine_names())
+    with pytest.raises(engines.UnknownEngine, match="known: blender, bloodshot, fake"):
         engines.get_engine("octane")
     assert engines.get_engine("fake") is engines.get_engine("fake")
 
@@ -423,7 +423,7 @@ def test_an_unknown_engine_in_series_json_is_named(tmp_path, monkeypatch, capsys
     root = _project(tmp_path, shots={"engine": "blendr"})
     monkeypatch.chdir(root)
     assert main(["shots", "status"]) == 1
-    assert "series.json shots.engine: unknown render engine 'blendr' (known: blender, fake)" in capsys.readouterr().err
+    assert "series.json shots.engine: unknown render engine 'blendr' (known: blender, bloodshot, fake)" in capsys.readouterr().err
     with pytest.raises(tools.ToolError, match="unknown render engine 'blendr'"):
         tools.shots_status(str(root))
 
