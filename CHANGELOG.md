@@ -4,6 +4,10 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **Realistic 3D shots render their finals at 64 Cycles samples instead of 128 (experimental, feature `shots`).** On an M1, the same frame of each of the guide's three examples took 26 to 32 seconds instead of 37 to 56, and one of a lift-off full of smoke a little over half as long. The pictures measured almost as clean, and six frames of that lift-off flickered barely more. Bloodshot, timed against the new setting at the same quality, is about one and a half times as fast as Cycles on a solid painted metal rocket, not three. Finals already rendered with Blender are rendered again the next time they are asked for; previews and drafts are kept.
+
 ## [0.14.0] - 2026-12-31
 
 ### Added

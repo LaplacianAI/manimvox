@@ -28,7 +28,7 @@ When depth is the idea (a surface, a landscape, vectors in space, stacked layers
 
 ## Realistic shots (experimental)
 
-When the viewer must believe a real thing or see something happen to it (its inside, fire, smoke, a fall), `self.shot(NAME)` puts a film-quality render of a shot file, made by Blender, under Manim's labels, its camera and events on the narration's marks. It needs the experimental feature `shots` and Blender, so ask the user first. A final takes about a minute a frame: agree on the seconds of footage with the outline. [references/shots.md](references/shots.md) says when a shot earns its time, how to plan, look at and label one, and has three complete examples (look inside, something given off, something falls); the keys and commands are in [shots](../manimvox-cli/references/shots.md).
+When the viewer must believe a real thing or see something happen to it (its inside, fire, smoke, a fall), `self.shot(NAME)` puts a film-quality render of a shot file, made by Blender, under Manim's labels, its camera and events on the narration's marks. It needs the experimental feature `shots` and Blender, so ask the user first. A final takes about half a minute a frame: agree on the seconds of footage with the outline. [references/shots.md](references/shots.md) says when a shot earns its time, how to plan, look at and label one, and has three complete examples (look inside, something given off, something falls); the keys and commands are in [shots](../manimvox-cli/references/shots.md).
 
 ## Rules for motion
 

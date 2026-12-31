@@ -25,11 +25,11 @@ Test each shot with one question: what does the viewer know after it that the di
 
 ## 2. Budget the footage first
 
-A final frame takes about a minute on a laptop, and there are 30 in each second. Work out the hours before the script is fixed:
+A final frame takes about half a minute on a laptop, and there are 30 in each second. Work out the hours before the script is fixed:
 
     hours = seconds of footage x 30 x seconds a frame / 3600
 
-The examples below took about 50 seconds a frame on an Apple M1, and 65 with a little smoke or fire: 7 and 9 hours for 17 seconds of footage. Smoke that fills the picture can take up to four times as long as none. So:
+The examples below took about 30 seconds a frame on an Apple M1, and 40 with a little smoke or fire: 4 and 6 hours for 17 seconds of footage. Smoke that fills the picture can take up to four times as long as none. So:
 
 - Tell the user the footage and the hours with the outline, and let them choose: less footage, a night, or a farm or cloud GPUs (each asks first).
 - Cut to the shot late and leave early. A shot lasts from its first `show()` to the end of its last `hide()`, and every frame of that is rendered, a held one too.

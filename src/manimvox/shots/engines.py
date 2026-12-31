@@ -310,7 +310,7 @@ class FakeEngine(RenderEngine):
 BLENDER = {
     "preview": {"engine": "eevee", "samples": 32},
     "draft": {"engine": "eevee", "samples": 16},
-    "final": {"engine": "cycles", "samples": 128, "motion_blur": True},
+    "final": {"engine": "cycles", "samples": 64, "motion_blur": True},
 }
 
 
