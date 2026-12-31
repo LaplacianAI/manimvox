@@ -8,8 +8,8 @@ image: assets/editing-tour-poster.jpg
 <div class="mvx-film" markdown="0">
 <video id="tour" controls preload="metadata" playsinline poster="../../assets/editing-tour-poster.jpg">
   <source src="https://github.com/LaplacianAI/manimvox/releases/download/gallery/editing-tour.mp4" type="video/mp4">
-  <track kind="subtitles" srclang="en" label="English" src="../../assets/editing-tour.vtt">
-  <track kind="chapters" srclang="en" label="Chapters" src="../../assets/editing-tour-chapters.vtt">
+  <track kind="subtitles" srclang="en" label="English" src="../assets/editing-tour.vtt">
+  <track kind="chapters" srclang="en" label="Chapters" src="../assets/editing-tour-chapters.vtt">
   <a href="https://github.com/LaplacianAI/manimvox/releases/download/gallery/editing-tour.mp4">Download the video</a>.
 </video>
 </div>

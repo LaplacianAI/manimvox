@@ -7,7 +7,7 @@ image: assets/why-nebulae-glow-poster.jpg
 
 <video controls preload="metadata" width="100%" poster="../../assets/why-nebulae-glow-poster.jpg">
   <source src="https://github.com/LaplacianAI/manimvox/releases/download/gallery/why-nebulae-glow.mp4" type="video/mp4">
-  <track kind="subtitles" srclang="en" label="English" src="../../assets/why-nebulae-glow.vtt">
+  <track kind="subtitles" srclang="en" label="English" src="../assets/why-nebulae-glow.vtt">
   <a href="https://github.com/LaplacianAI/manimvox/releases/download/gallery/why-nebulae-glow.mp4">Download the video</a>.
 </video>
 
