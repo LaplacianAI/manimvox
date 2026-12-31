@@ -123,7 +123,7 @@ Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issu
 - [x] **6b, particles:** any asset gives off sparks, dust, bubbles or snow between two marks.
 - [x] **6b, smoke and fire:** simulated once by Blender's fluid solver, then read by every preview, render and farm.
 - [x] **6c, rigid-body physics:** models, or parts of one, fall, bounce and knock each other over, worked out once by Blender's rigid-body solver.
-- [x] **A second engine:** [Bloodshot](https://github.com/anomalyco/bloodshot) draws shots of solid models that stand still, about three times as fast as Cycles on an M1, which proves the plug point.
+- [x] **A second engine:** [Bloodshot](https://github.com/anomalyco/bloodshot) draws shots of solid models that stand still, about one and a half times as fast as Cycles on an M1, which proves the plug point.
 - [x] **Skills and docs:** a guide to directing a realistic shot, with three complete examples.
 - [x] **A gallery video with realistic shots:** *Why rockets drop their stages*, with a lift-off, a look inside and a falling stage, made by Claude Code.
 

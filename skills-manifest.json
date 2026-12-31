@@ -6,7 +6,7 @@
       "files": 1
     },
     "manimvox-animation": {
-      "sha256": "faac26f1b8c9fc517933d77d8fcea73179487e99d5a9db9997ed7016642a845a",
+      "sha256": "c1e54849894138248b5911b41c5446b1ea87ab51af4072694f21ba623a4cb1b9",
       "files": 6
     },
     "manimvox-blocks": {
@@ -14,7 +14,7 @@
       "files": 3
     },
     "manimvox-cli": {
-      "sha256": "b3bb841024c75db211c42382557459de8e03b2daabfd62abc197c11e200818d6",
+      "sha256": "10bef56615eef671c5f8552fc5c5657759a089663127a70833372d7a14a67a25",
       "files": 2
     },
     "manimvox-concept": {

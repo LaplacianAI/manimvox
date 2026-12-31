@@ -46,7 +46,7 @@ manimvox shots render heart                   # every frame as a draft
 manimvox shots render heart --quality final   # 1920x1080, 30 fps, Cycles
 ```
 
-Preview a frame, look at it, fix the shot, preview again. An unchanged frame comes from the cache. A draft is 854x480 at 10 fps in EEVEE. A final uses Cycles with motion blur and depth of field and takes about a minute a frame on a laptop, so render one only when you want it. Frames are cached by everything the picture depends on (the shot, its timing, the model and HDRI bytes, Blender's version), and an interrupted render goes on from the frames already there.
+Preview a frame, look at it, fix the shot, preview again. An unchanged frame comes from the cache. A draft is 854x480 at 10 fps in EEVEE. A final uses Cycles with motion blur and depth of field and takes about half a minute a frame on a laptop, so render one only when you want it. Frames are cached by everything the picture depends on (the shot, its timing, the model and HDRI bytes, Blender's version), and an interrupted render goes on from the frames already there.
 
 On its own, a shot's marks are 2 seconds apart unless `--time MARK=SECONDS` or `--length SECONDS` says otherwise. In an episode, the narration places them.
 
@@ -116,7 +116,7 @@ The camera, the lamps and the ground cover every place the models go during the 
 The keys above say what a shot can do. These habits make one work; the [directing guide](https://github.com/LaplacianAI/manimvox/blob/main/skills/manimvox-animation/references/shots.md) your agent reads has the rest, with three complete examples to copy.
 
 - **Use a shot for what must be seen to be believed:** an inside, heat, weight, a collapse. A relation or a number is clearer, and drawn in seconds, as a diagram.
-- **Plan the footage in seconds, then hours.** Hours are seconds of footage x 30 x seconds a frame / 3600. The examples took about 50 seconds a frame on an Apple M1, and 65 with a little smoke or fire, so 17 seconds of footage is 7 to 9 hours. Smoke that fills the picture takes longer still: the lift-off in [Why rockets drop their stages](gallery/rocket-stages.md) took about six times as long a frame at its end as at its start. `manimvox shots render NAME --quality final --length 0.1` measures yours. For a long render on a laptop, plug it in and keep the lid open.
+- **Plan the footage in seconds, then hours.** Hours are seconds of footage x 30 x seconds a frame / 3600. The examples took about 30 seconds a frame on an Apple M1, and 40 with a little smoke or fire, so 17 seconds of footage is 4 to 6 hours. Smoke that fills the picture takes longer still: the lift-off in [Why rockets drop their stages](gallery/rocket-stages.md) took about six times as long a frame at its end as at its start. `manimvox shots render NAME --quality final --length 0.1` measures yours. For a long render on a laptop, plug it in and keep the lid open.
 - **Name the model's parts.** X-rays, cuts, smoke and falls act on named nodes; one welded mesh cannot be opened.
 - **Stills before footage.** Preview the framing and light first, then each mark, then a moment between marks for anything quick. Add falls and smoke last.
 - **Leave room.** The camera frames the models, not their smoke, and it frames everywhere a thrown piece goes.
@@ -162,7 +162,7 @@ self.play(heart.hide())
 
 ## Where it renders
 
-A final in Cycles takes about a minute a frame, so it can render elsewhere. Previews and drafts render on this machine unless `--where` says otherwise. `series.json` `"shots": {"where": ...}`, or `--where` on `manimvox shots render` and `manimvox render`, chooses where finals go: `local`, `flamenco` or `modal`. `--where local` renders here whatever `series.json` says.
+A final in Cycles takes about half a minute a frame, so it can render elsewhere. Previews and drafts render on this machine unless `--where` says otherwise. `series.json` `"shots": {"where": ...}`, or `--where` on `manimvox shots render` and `manimvox render`, chooses where finals go: `local`, `flamenco` or `modal`. `--where local` renders here whatever `series.json` says.
 
 ### On a Flamenco farm
 
@@ -206,7 +206,7 @@ A farm or a cloud GPU receives the shot's scene and the project files it reads, 
 
 ## A second engine: Bloodshot
 
-[Bloodshot](https://github.com/anomalyco/bloodshot) is a young film studio written as code, with a path tracer for Apple silicon. It draws the same `shots/NAME.json` as Blender, framed and lit alike and close in colour, and it is quicker on solid objects: a full-HD final of a painted metal rocket took 13.5 s a frame on an M1, where Cycles took 39.3 s. Glass is the other way round: at the same quality it took Cycles about a quarter of the time. Blender stays the default.
+[Bloodshot](https://github.com/anomalyco/bloodshot) is a young film studio written as code, with a path tracer for Apple silicon. It draws the same `shots/NAME.json` as Blender, framed and lit alike and close in colour, and it is quicker on solid objects: a full-HD final of a painted metal rocket took 13.7 s a frame on an M1, where Cycles took 21.5 s for the same quality. Glass is the other way round: it took Cycles about a quarter of the time. Blender stays the default.
 
 **Set it up once**, on a Mac with Apple silicon and Xcode's command line tools:
 

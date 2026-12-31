@@ -29,7 +29,7 @@ The video is `out/ep01_rocket_stages.mp4`, with subtitles in `out/ep01_rocket_st
 | `inside` | 154 | 0.5 h | 12 s |
 | `letgo` | 243 | 0.8 h | 12 s |
 
-`manimvox render` uses 128 samples, which takes longer. To render at 64 as we did, run `tools/render64.py` with a Python that has manimvox: `uv run --no-project --with "manimvox[kokoro]" python tools/render64.py render ep01 --where local`. On a laptop, plug it in and keep the lid open: a closed lid puts it to sleep. If it stops, the same command goes on from the last finished frame.
+manimvox 0.14.0 and earlier render at 128 samples, which takes longer. On a laptop, plug it in and keep the lid open: a closed lid puts it to sleep. If it stops, the same command goes on from the last finished frame.
 
 ## What is where
 
@@ -40,7 +40,6 @@ The video is `out/ep01_rocket_stages.mp4`, with subtitles in `out/ep01_rocket_st
 | `shots/*.json` | the three realistic shots, and the project's own light presets |
 | `research/models/` | the scripts that build the rocket, the pad and what the smoke comes off |
 | `tools/sky.py` | draws the stars and the edge of the Earth |
-| `tools/render64.py` | renders the final at 64 samples |
 | `BRIEF.md`, `DIRECTION.md`, `SERIES.md` | the brief, three storylines and the one chosen, the outline |
 | `FACTS.md` | every claim, with its source |
 

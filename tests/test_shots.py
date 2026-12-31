@@ -238,7 +238,7 @@ def test_the_blender_job_holds_no_path_outside_the_project(tmp_path):
     job = engines.BlenderEngine().compile(shot, timing(shot), engines.QUALITIES["final"], [0.0, 1 / 30], root)
     assert job.input["models"] == {"thing": "research/assets/m.glb"} and job.input["engine"] == "cycles"
     assert str(tmp_path) not in json.dumps(job.input)  # the same job runs from another folder or machine
-    assert len(job.input["track"]) == 2 and job.input["motion_blur"] is True
+    assert len(job.input["track"]) == 2 and job.input["motion_blur"] is True and job.input["samples"] == 64
 
 
 def test_the_cli(tmp_path, monkeypatch, capsys):

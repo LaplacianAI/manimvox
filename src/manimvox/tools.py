@@ -1028,8 +1028,8 @@ def render_shot(project: str, name: str, quality: str = "draft", times: list[str
                 length: float | None = None, where: str | None = None,
                 allow_upload: bool = False) -> ShotRenderResult:
     """EXPERIMENTAL: render every frame of the shot shots/<name>.json. A draft is 854x480 at 10 fps in EEVEE; a
-    final is 1920x1080 at 30 fps in Cycles and takes about a minute a frame on a laptop GPU, so render a final only
-    when the user wants one, here or on the render farm they chose (where). Frames are cached, and an interrupted
+    final is 1920x1080 at 30 fps in Cycles and takes about half a minute a frame on a laptop GPU, so render a final
+    only when the user wants one, here or on the render farm they chose (where). Frames are cached, and an interrupted
     render goes on from the frames already there. Smoke and fire are simulated once first, on this machine, which takes
     minutes. Needs the experimental feature "shots".
 
