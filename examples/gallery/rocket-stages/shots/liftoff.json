@@ -1,0 +1,58 @@
+{
+ "assets": {
+  "rocket": {
+   "file": "research/assets/launch.glb"
+  },
+  "pad": {
+   "file": "research/assets/pad.glb"
+  },
+  "blast": {
+   "file": "research/assets/blast.glb"
+  }
+ },
+ "world": {
+  "light": "launch"
+ },
+ "camera": {
+  "lens": 45,
+  "elevation": -7,
+  "moves": [
+   {
+    "from": "start",
+    "to": "end",
+    "move": "push_in",
+    "amount": 0.2
+   }
+  ]
+ },
+ "motion": [
+  {
+   "asset": "rocket",
+   "play": true,
+   "from": "start",
+   "to": "end"
+  },
+  {
+   "asset": "blast",
+   "play": true,
+   "from": "ignite",
+   "to": "end"
+  }
+ ],
+ "marks": [
+  "ignite"
+ ],
+ "effects": [
+  {
+   "asset": "blast",
+   "parts": [
+    "clouds"
+   ],
+   "emit": "smoke",
+   "amount": 3,
+   "color": "#fffaf2",
+   "from": "ignite",
+   "to": "end"
+  }
+ ]
+}

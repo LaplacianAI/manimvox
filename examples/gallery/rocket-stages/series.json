@@ -1,0 +1,39 @@
+{
+  "manimvox": "0.14.0",
+  "series": "Why rockets drop their stages",
+  "tagline": "One rocket, on a budget of kilograms",
+  "voice": "kokoro:af_heart",
+  "speed": 0.95,
+  "loudness": -16.0,
+  "pron": [],
+  "theme": {
+    "source": "a night launch, chosen by the agent: near-black sky; the accent is flame orange, for propellant and nothing else; pale blue for what flies on",
+    "bg": "#02050E",
+    "panel": "#0C1220",
+    "panel2": "#141C2E",
+    "line": "#2B3850",
+    "code_bg": "#050810",
+    "ink": "#EDEFF5",
+    "muted": "#8F99AE",
+    "accent": "#FF8A3C",
+    "ok": "#8FC7FF",
+    "warn": "#F2C14E",
+    "error": "#FF6B6B",
+    "blue": "#8FC7FF",
+    "orange": "#FF8A3C",
+    "violet": "#A99BF2",
+    "pink": "#E58BBE",
+    "teal": "#6FD6CF"
+  },
+  "episodes": [
+    {
+      "n": 1,
+      "stem": "ep01_rocket_stages",
+      "cls": "Ep01",
+      "title": "Why rockets drop their stages"
+    }
+  ],
+  "experimental": [
+    "shots"
+  ]
+}
