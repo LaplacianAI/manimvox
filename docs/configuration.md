@@ -4,7 +4,7 @@
 
 ```json
 {
-  "manimvox": "0.14.0",
+  "manimvox": "0.14.1",
   "series": "Vectors, Explained",
   "tagline": "What a vector really is",
   "voice": "kokoro:af_heart",
