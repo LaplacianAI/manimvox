@@ -34,7 +34,8 @@ The examples below took about 50 seconds a frame on an Apple M1, and 65 with a l
 - Tell the user the footage and the hours with the outline, and let them choose: less footage, a night, or a farm or cloud GPUs (each asks first).
 - Cut to the shot late and leave early. A shot lasts from its first `show()` to the end of its last `hide()`, and every frame of that is rendered, a held one too.
 - Say the slow lines over Manim and the short ones over the shot. A line of twelve words takes about 4 seconds.
-- Measure rather than guess: `manimvox shots render NAME --quality final --length 0.1` draws three frames and says how long they took. Use the shot's heaviest moment.
+- Measure rather than guess: `manimvox shots render NAME --quality final --length 0.1` draws three frames and says how long they took. Use the shot's heaviest moment: a lift-off whose smoke grew to fill the picture took six times as long a frame at its end as at its start.
+- For a render that runs overnight on a laptop, ask the user to plug it in and leave the lid open: a closed lid puts it to sleep, even under `caffeinate`.
 
 ## 3. The model
 
@@ -168,7 +169,7 @@ self.play(torch.hide(run_time=0.5), FadeOut(names, run_time=0.4))
 
 ## 10. Pattern: something is given off
 
-Fire while the first line is spoken, then thin smoke on the word that puts it out. Both come from one small part: smoke is as wide as what gives it off, so a wide surface makes a thick mushroom, and smoke passes through the models, so from inside a vessel it leaks through the wall.
+Fire while the first line is spoken, then thin smoke on the word that puts it out. Both come from one small part: smoke is as wide as what gives it off, so a wide surface makes a thick mushroom, and smoke passes through the models, so from inside a vessel it leaks through the wall. Nothing in the shot pushes it either: to throw it sideways, as a rocket's exhaust leaves a launch pad, give it off from small parts that move that way.
 
 `research/models/candle.json`:
 
@@ -283,6 +284,7 @@ The ball hangs in the air until its mark, as anything waiting to fall does: say 
 | a hard line across the background | the ground's far edge: raise `elevation` to 18 or more, or use a longer `lens` |
 | smoke or fire leaves the top of the frame | the camera frames only models: `pull_out` while it rises, or raise `elevation` |
 | the smoke is one thick column | what gives it off is too wide: name a smaller part, such as a wick, a spout or a vent |
+| the smoke is lopsided or already tall in the first frame | from `start` it has been burning since before the shot: begin it at a mark about 0.2 seconds in |
 | metal looks black | it mirrors a dark room: use `studio`, or raise the material's roughness |
 | the X-ray shows an empty shell | the inside is not modelled, or it is one mesh with the outside: name the parts |
 | nothing moves in the preview | you previewed a mark: preview between marks |

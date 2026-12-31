@@ -1,0 +1,69 @@
+{
+ "assets": {
+  "first": {
+   "file": "research/assets/first.glb",
+   "at": [
+    0,
+    300,
+    0
+   ]
+  },
+  "upper": {
+   "file": "research/assets/upper.glb",
+   "at": [
+    0,
+    342.1,
+    0
+   ]
+  }
+ },
+ "world": {
+  "light": "high",
+  "hdri": "research/assets/sky.exr",
+  "ground": false
+ },
+ "camera": {
+  "lens": 50,
+  "elevation": 3,
+  "moves": [
+   {
+    "from": "start",
+    "to": "end",
+    "move": "orbit",
+    "amount": 16
+   }
+  ]
+ },
+ "motion": [
+  {
+   "asset": "first",
+   "physics": "fall",
+   "push": [
+    0.8,
+    -1.5,
+    0
+   ],
+   "from": "letgo",
+   "to": "end"
+  },
+  {
+   "asset": "upper",
+   "play": true,
+   "from": "letgo",
+   "to": "end"
+  },
+  {
+   "asset": "upper",
+   "move": [
+    0,
+    0.12,
+    0
+   ],
+   "from": "letgo",
+   "to": "end"
+  }
+ ],
+ "marks": [
+  "letgo"
+ ]
+}

@@ -1,0 +1,53 @@
+{
+ "lights": {
+  "launch": {
+   "like": "night",
+   "background": "#070A16",
+   "strength": 0.04,
+   "lamps": [
+    {
+     "kind": "area",
+     "azimuth": -50,
+     "elevation": 32,
+     "distance": 2.4,
+     "power": 420,
+     "kelvin": 4200,
+     "size": 0.7
+    },
+    {
+     "kind": "area",
+     "azimuth": 35,
+     "elevation": 50,
+     "distance": 2.4,
+     "power": 110,
+     "kelvin": 7000,
+     "size": 0.7
+    }
+   ]
+  },
+  "high": {
+   "like": "night",
+   "background": null,
+   "strength": 1.0,
+   "lamps": [
+    {
+     "kind": "sun",
+     "azimuth": -50,
+     "elevation": 22,
+     "power": 3.2,
+     "kelvin": 5600,
+     "size": 0.5
+    },
+    {
+     "kind": "area",
+     "azimuth": 130,
+     "elevation": -20,
+     "distance": 2.8,
+     "power": 160,
+     "kelvin": 10000,
+     "size": 1.4
+    }
+   ]
+  }
+ }
+}

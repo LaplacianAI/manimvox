@@ -116,7 +116,7 @@ The camera, the lamps and the ground cover every place the models go during the 
 The keys above say what a shot can do. These habits make one work; the [directing guide](https://github.com/LaplacianAI/manimvox/blob/main/skills/manimvox-animation/references/shots.md) your agent reads has the rest, with three complete examples to copy.
 
 - **Use a shot for what must be seen to be believed:** an inside, heat, weight, a collapse. A relation or a number is clearer, and drawn in seconds, as a diagram.
-- **Plan the footage in seconds, then hours.** Hours are seconds of footage x 30 x seconds a frame / 3600. The examples took about 50 seconds a frame on an Apple M1, and 65 with a little smoke or fire, so 17 seconds of footage is 7 to 9 hours. `manimvox shots render NAME --quality final --length 0.1` measures yours.
+- **Plan the footage in seconds, then hours.** Hours are seconds of footage x 30 x seconds a frame / 3600. The examples took about 50 seconds a frame on an Apple M1, and 65 with a little smoke or fire, so 17 seconds of footage is 7 to 9 hours. Smoke that fills the picture takes longer still: the lift-off in [Why rockets drop their stages](gallery/rocket-stages.md) took about six times as long a frame at its end as at its start. `manimvox shots render NAME --quality final --length 0.1` measures yours. For a long render on a laptop, plug it in and keep the lid open.
 - **Name the model's parts.** X-rays, cuts, smoke and falls act on named nodes; one welded mesh cannot be opened.
 - **Stills before footage.** Preview the framing and light first, then each mark, then a moment between marks for anything quick. Add falls and smoke last.
 - **Leave room.** The camera frames the models, not their smoke, and it frames everywhere a thrown piece goes.
@@ -196,6 +196,7 @@ A farm or a cloud GPU receives the shot's scene and the project files it reads, 
 | a model that travels looks small | the camera frames its whole path: move the camera with it (`dolly`, `pull_out`) or shrink the motion |
 | a hard line across the background | that is the far edge of the ground: raise `elevation` to 18 or more, or use a longer `lens` |
 | smoke or fire leaves the picture | the camera frames only the models: `pull_out` while it rises |
+| smoke is lopsided, or already tall, in the first frame | from `start` it has been burning since before the shot: begin it at a mark about 0.2 seconds in |
 | a falling model looks slow, or drops in an instant | its size in metres is off: give it a `size` |
 | pieces fly apart as they are let go | they overlap: start them apart or just touching |
 | `playing a model's own animations needs Blender 4.4` | install Blender 4.4 or later |

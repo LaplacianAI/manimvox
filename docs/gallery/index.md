@@ -28,6 +28,19 @@ Finished videos made with manimvox, most of them by an AI agent. Each one shows 
     <span class="mvx-meta">Claude Code · Sonnet 5.5 · Kokoro voice</span>
   </span>
 </a>
+<a class="mvx-card" href="rocket-stages/">
+  <span class="mvx-thumb">
+    <img src="../assets/thumbs/rocket-stages.jpg" alt="" width="768" height="432" loading="lazy" decoding="async">
+    <span class="mvx-play" aria-hidden="true"></span>
+    <span class="mvx-tag">Realistic 3D, experimental</span>
+    <span class="mvx-len"><span aria-hidden="true">1:50</span><span class="mvx-sr">, 1 minute 50 seconds</span></span>
+  </span>
+  <span class="mvx-body">
+    <span class="mvx-title">Why rockets drop their stages</span>
+    <span class="mvx-desc">Apollo 11's rocket as a budget of kilograms. The lift-off, the look inside and the drop are realistic shots rendered by Blender.</span>
+    <span class="mvx-meta">Claude Code · Opus 5.6 · Kokoro voice</span>
+  </span>
+</a>
 <a class="mvx-card" href="why-nebulae-glow/">
   <span class="mvx-thumb">
     <img src="../assets/thumbs/why-nebulae-glow.jpg" alt="" width="768" height="432" loading="lazy" decoding="async">

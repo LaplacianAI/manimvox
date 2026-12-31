@@ -125,7 +125,7 @@ Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issu
 - [x] **6c, rigid-body physics:** models, or parts of one, fall, bounce and knock each other over, worked out once by Blender's rigid-body solver.
 - [x] **A second engine:** [Bloodshot](https://github.com/anomalyco/bloodshot) draws shots of solid models that stand still, about three times as fast as Cycles on an M1, which proves the plug point.
 - [x] **Skills and docs:** a guide to directing a realistic shot, with three complete examples.
-- [ ] **Then:** a gallery video with realistic shots.
+- [x] **A gallery video with realistic shots:** *Why rockets drop their stages*, with a lift-off, a look inside and a falling stage, made by Claude Code.
 
 ## Next
 

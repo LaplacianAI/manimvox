@@ -1,0 +1,5 @@
+{"assets": {"rocket": {"file": "research/assets/inside.glb"}},
+ "world": {"light": "launch", "ground": false},
+ "camera": {"lens": 60, "elevation": 3, "moves": [{"from": "start", "to": "seen", "move": "orbit", "amount": 14}]},
+ "effects": [{"asset": "rocket", "parts": ["first_skin", "upper_skin"], "xray": 1, "color": "#5b7fa8", "from": "start", "to": "seen"}],
+ "marks": ["seen"]}

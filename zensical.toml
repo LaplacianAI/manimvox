@@ -34,6 +34,7 @@ nav = [
     { "Gallery" = "gallery/index.md" },
     { "Install and make a video" = "gallery/install-tutorial.md" },
     { "A pull request, reviewed and fixed" = "gallery/pr-review.md" },
+    { "Why rockets drop their stages" = "gallery/rocket-stages.md" },
     { "Why nebulae glow" = "gallery/why-nebulae-glow.md" },
     { "Your footage, edited" = "gallery/editing-tour.md" },
     { "An interview, edited" = "gallery/edited-interview.md" },
