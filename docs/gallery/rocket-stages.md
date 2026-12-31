@@ -7,7 +7,7 @@ image: assets/rocket-stages-poster.jpg
 
 <video controls preload="metadata" width="100%" poster="../../assets/rocket-stages-poster.jpg">
   <source src="https://github.com/LaplacianAI/manimvox/releases/download/gallery/rocket-stages.mp4" type="video/mp4">
-  <track kind="subtitles" srclang="en" label="English" src="../../assets/rocket-stages.vtt">
+  <track kind="subtitles" srclang="en" label="English" src="../assets/rocket-stages.vtt">
   <a href="https://github.com/LaplacianAI/manimvox/releases/download/gallery/rocket-stages.mp4">Download the video</a>.
 </video>
 
