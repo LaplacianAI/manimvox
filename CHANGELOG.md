@@ -4,6 +4,8 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.15.0] - 2027-01-01
+
 ### Added
 
 - **A render on Modal says what it used (experimental, feature `shots`).** It ends with the time it took, the GPU time billed and about what that costs, how much of it was start-up, and whether the image had to be built: on a small render, start-up can cost more than the frames. A render that fails or is stopped says so too, and counts the time of the calls that failed. The `render_shot` tool returns the same figures as `usage`. The guide now says that nothing is left running after a render, that `shots.modal.timeout` limits one call and not the whole render, and where to set a hard limit with Modal. Closes [#103](https://github.com/LaplacianAI/manimvox/issues/103).
@@ -259,7 +261,8 @@ The first release.
 - **For agents:** eleven agent skills, the CLI as typed tools, adapters for eight Python agent frameworks, and plugin manifests for Claude Code, Codex, Cursor and Gemini CLI.
 - CI on Linux, macOS and Windows; releases published to PyPI with trusted publishing.
 
-[Unreleased]: https://github.com/LaplacianAI/manimvox/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/LaplacianAI/manimvox/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/LaplacianAI/manimvox/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/LaplacianAI/manimvox/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/LaplacianAI/manimvox/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/LaplacianAI/manimvox/compare/v0.13.0...v0.14.0
