@@ -1,6 +1,6 @@
 """manimvox: narrated, animated explainer videos with Manim and pluggable voices."""
 
-__version__ = "0.14.1"
+__version__ = "0.14.2"
 
 
 def __getattr__(name):
