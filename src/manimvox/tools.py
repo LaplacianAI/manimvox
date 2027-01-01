@@ -1014,6 +1014,16 @@ def preview_shot(project: str, name: str, at: str = "start", times: list[str] | 
 
 
 @dataclass
+class CloudUsage:
+    gpu: str  # the GPU type, such as L40S
+    wall_seconds: float  # on this machine, from the first call to the last frame back
+    billed_gpu_seconds: float  # every call's time on its GPU, added up: measured, so close to the bill
+    startup_seconds: float  # the part of it before drawing: starting containers and loading the scene
+    gpu_cost_usd: float  # billed_gpu_seconds at the GPU's price; its CPU and memory are billed besides
+    image_built: bool | None  # the image was built for this render (slow, the first time only); None: not known
+
+
+@dataclass
 class ShotRenderResult:
     folder: str  # the frames, 00001.png on, in the project's build/shots/<name>/
     quality: str
@@ -1021,6 +1031,7 @@ class ShotRenderResult:
     drawn: int  # rendered by this call; the rest came from the cache or an earlier, interrupted render
     seconds: float  # this call's rendering time
     device: str
+    usage: CloudUsage | None = None  # what a render on Modal used; None when it ran elsewhere or from the cache
 
 
 @_tool
@@ -1055,7 +1066,10 @@ def render_shot(project: str, name: str, quality: str = "draft", times: list[str
                           times=parse_times(times), length=length)
     except EngineError as e:
         raise ToolError(str(e)) from e
-    return ShotRenderResult(str(r.path), r.quality, r.frames, r.drawn, round(r.seconds, 1), r.device)
+    u = r.usage
+    return ShotRenderResult(str(r.path), r.quality, r.frames, r.drawn, round(r.seconds, 1), r.device,
+                            u and CloudUsage(u.gpu, round(u.wall, 1), round(u.billed, 1), round(u.startup, 1),
+                                             round(u.cost, 4), u.built))
 
 
 @_tool

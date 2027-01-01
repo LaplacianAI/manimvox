@@ -178,7 +178,19 @@ A final in Cycles takes about half a minute a frame, so it can render elsewhere.
 "shots": {"where": "modal", "modal": {"gpu": "L40S", "gpus": 10}}
 ```
 
-[Modal](https://modal.com/) rents GPUs billed by the second to your Modal account. Install `manimvox[modal]` and log in with `modal token new`. Each render builds an image with Blender's Linux build, uses a Volume that lasts only for that render, renders a few frames a call on up to `gpus` GPUs at once, and brings the frames back as they finish. A call that runs longer than `timeout` minutes (60) is stopped, so a GPU that hangs costs that much at most. A rerun renders only the frames still missing.
+[Modal](https://modal.com/) rents GPUs billed by the second to your Modal account. Install `manimvox[modal]` and log in with `modal token new`. Each render builds an image with Blender's Linux build, uses a Volume that lasts only for that render, renders a few frames a call on up to `gpus` GPUs at once, and brings the frames back as they finish. A rerun renders only the frames still missing.
+
+When it ends, it says what it used:
+
+```text
+shots: modal: 8 frames in 2 min 10 s, 3 min 40 s of GPU time billed (about $0.12, CPU and memory not included), of which 1 min 50 s start-up; the image came from the cache
+```
+
+GPU time is every call's time on its GPU, added up, so with several GPUs it is longer than the wait. Start-up is the part before drawing: starting each container and loading the scene. On a small render it can cost more than the frames. The figures are measured in the calls and priced at Modal's GPU rate; Modal bills CPU and memory on top, and its [usage page](https://modal.com/settings/usage) has the real bill. A render that fails or is stopped says what it had used too.
+
+**Nothing stays running.** The app and its temporary Volume end with the render, whether it succeeds, fails or is stopped with Ctrl-C. Only the image stays, in Modal's cache.
+
+**Limiting the cost.** `shots.modal.timeout` (60 minutes) stops one call that hangs; it does not limit the whole render. For a hard limit, set a [workspace budget](https://modal.com/docs/guide/budgets) on Modal's usage page. It is monthly and covers everything in the workspace.
 
 RunPod and Vast.ai are not supported yet: they are open issues, [#99](https://github.com/LaplacianAI/manimvox/issues/99) and [#100](https://github.com/LaplacianAI/manimvox/issues/100), and help is welcome.
 

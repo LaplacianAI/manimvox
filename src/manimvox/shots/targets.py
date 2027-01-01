@@ -65,6 +65,59 @@ class Price:
     limit: str = ""  # what bounds the cost of a GPU that hangs
 
 
+@dataclass
+class Usage:
+    """What a render on rented GPUs used, added up as its calls come back. The seconds are measured in each call, so
+    they are close to what is billed, not the bill itself."""
+    gpu: str  # such as L40S
+    per_hour: float  # US dollars for one GPU; its CPU and memory are billed besides
+    calls: int  # all the render's calls
+    limit: float  # seconds after which a call is stopped
+    frames: int = 0  # back so far
+    told: int = 0  # calls that came back with their times
+    startup: float = 0.0  # GPU seconds before drawing: the container's start, reading the job, loading the scene
+    drawing: float = 0.0  # GPU seconds after that
+    wall: float = 0.0  # seconds on this machine, from the first call to the last one back
+    built: bool | None = None  # whether the image was built for this render; None when that is not known
+    building: float = 0.0  # seconds until the calls could start, with the image's build in them
+
+    @property
+    def billed(self) -> float:
+        return self.startup + self.drawing
+
+    @property
+    def cost(self) -> float:
+        return self.billed * self.per_hour / 3600
+
+    def text(self) -> str:
+        cost = f"about ${self.cost:.2f}" if self.cost >= 0.01 else "under $0.01"
+        said = (f"{self.frames} frame{'s' if self.frames != 1 else ''} in {_clock(self.wall)}, {_clock(self.billed)} of "
+                f"GPU time billed ({cost}, CPU and memory not included), of which "
+                f"{_clock(self.startup)} start-up")
+        if lost := self.calls - self.told:
+            said += (f"; not counting {lost} call{'s' if lost != 1 else ''} that did not report back, each stopped "
+                     f"after {_clock(self.limit)} at most")
+        if self.built is not None:
+            said += (f"; the image was built first, in {_clock(self.building)}" if self.built
+                     else "; the image came from the cache")
+        return said
+
+
+def _clock(seconds: float) -> str:
+    """A measured time, to the second: 45 s, 3 min 40 s, 1 h 5 min."""
+    s = round(seconds)
+    if s < 60:
+        return f"{s} s"
+    big, small, units = (s // 60, s % 60, ("min", "s")) if s < 3600 else (s // 3600, s % 3600 // 60, ("h", "min"))
+    return f"{big} {units[0]}" + (f" {small} {units[1]}" if small else "")
+
+
+@dataclass(frozen=True)
+class Drawn:
+    by: str  # what drew the frames, such as "Modal, 1 L40S GPU"
+    usage: Usage | None = None  # what it used, on rented GPUs
+
+
 def _duration(seconds: float) -> str:
     if seconds < 90:
         return f"{seconds:.0f} s"
@@ -95,8 +148,9 @@ class RenderTarget:
         return "this machine"
 
     def run(self, engine: RenderEngine, job: Job, root: Path, out: Path, frames: list[int],
-            progress: Callable[[str], None] = lambda _: None) -> str:
-        """Draw `frames` of `job` into `out`, as the engine's own run does; returns what drew them."""
+            progress: Callable[[str], None] = lambda _: None) -> Drawn:
+        """Draw `frames` of `job` into `out`, as the engine's own run does; returns what drew them, and on rented
+        GPUs what it used. A rented render that fails says what it used in its error."""
         raise NotImplementedError
 
 
@@ -112,7 +166,7 @@ class LocalTarget(RenderTarget):
         return engine.fingerprint()
 
     def run(self, engine, job, root, out, frames, progress=lambda _: None):
-        return engine.run(job, root, out, frames, progress)
+        return Drawn(engine.run(job, root, out, frames, progress))
 
 
 def _flamenco() -> RenderTarget:

@@ -35,7 +35,7 @@ from ..voice import http
 from .blender_app import BRIDGE
 from .engines import Job, frame_name, write_atomic
 from .render import ShotsError, file_digest, settings
-from .targets import RenderTarget, TargetStatus
+from .targets import Drawn, RenderTarget, TargetStatus
 
 JOB_TYPE = "manimvox-shot"
 JOB_TYPE_FILE = BRIDGE.parent / "manimvox_shot.js"
@@ -232,7 +232,7 @@ class FlamencoTarget(RenderTarget):
         else:  # its queued tasks still read the files: they stay until the job ends
             progress(f"shots: every frame is back, but the farm job still has tasks waiting; {stage} stays until "
                      "it ends: cancel the job in the Manager's web page, then delete that folder")
-        return f"Flamenco farm at {f.manager}"
+        return Drawn(f"Flamenco farm at {f.manager}")
 
 
 def _take(src: Path, out: Path, frames: list[int]) -> list[int]:

@@ -21,13 +21,14 @@ import os
 import re
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from .blender_app import BRIDGE
 from .engines import frame_name, write_atomic
 from .render import ShotsError, settings
-from .targets import Price, RenderTarget, TargetStatus
+from .targets import Drawn, Price, RenderTarget, TargetStatus, Usage
 
 # US dollars a second for one GPU, from modal.com/pricing on 2026-12-15; a GPU's own price is what a render pays for
 PRICES = {"T4": 0.000150, "L4": 0.000206, "A10": 0.000275, "L40S": 0.000553, "A100-40GB": 0.000608,
@@ -120,6 +121,16 @@ def _builder(modal):
                     os.environ.pop(BUILDER_ENV, None)
 
 
+def _image_built(image) -> bool | None:
+    """Whether Modal built `image` for this render (True) or had it cached (False). Read from the SDK's own object,
+    which is not public: None when it does not say."""
+    for name, inner in vars(image).items():
+        if name.startswith("_sync_original"):
+            hit = getattr(inner, "_cache_hit", None)
+            return None if hit is None else not hit
+    return None
+
+
 def _remote_paths(files, root: Path) -> list[tuple[Path, str]]:
     """Each file the job reads, and where it goes on the Volume: under project/, as it sits in the project (the job
     names it so), each once. A file whose contents are outside the project, a link to one included, is refused before
@@ -203,7 +214,16 @@ class ModalTarget(RenderTarget):
         staged = _remote_paths(job.files, root)
         parts = chunks(frames, o["chunk"]).split(";")
         spec = json.dumps({**job.input, "frames": []}).encode()
-        total, back, failed = len(frames), 0, []
+        total, failed, began = len(frames), [], None
+        usage = Usage(o["gpu"], PRICES[o["gpu"]] * 3600, len(parts), o["timeout"] * 60)
+
+        def spent() -> str:
+            """What was used up to now, for the error a stopped render ends with."""
+            if began is None:
+                return ""  # no call was made
+            usage.wall = time.perf_counter() - began
+            return f"; {usage.text()}"
+
         progress(f"shots: modal: {total} frames in {len(parts)} calls on up to {min(o['gpus'], len(parts))} "
                  f"{o['gpu']} GPUs")
         try:
@@ -221,21 +241,35 @@ class ModalTarget(RenderTarget):
                 render = app.function(image=image, gpu=o["gpu"], timeout=o["timeout"] * 60, serialized=True,
                                       include_source=False, max_containers=o["gpus"],
                                       volumes={"/job": volume})(make_worker())
-                with app.run():
+                opened = time.perf_counter()
+                with app.run():  # builds the image, unless Modal has it
+                    began = time.perf_counter()
+                    usage.built, usage.building = _image_built(image), began - opened
                     # a failed call comes back as its error, so the other GPUs' frames are still written
                     for done in render.map(parts, order_outputs=False, return_exceptions=True):
-                        if isinstance(done, BaseException):
-                            failed.append(done)
+                        usage.wall = time.perf_counter() - began
+                        if isinstance(done, BaseException):  # Modal's own: a timeout, a lost container
+                            failed.append(f"{type(done).__name__}: {done}")
                             continue
-                        for n, png in done:
+                        usage.told += 1
+                        usage.startup += done["startup"]
+                        usage.drawing += done["drawing"]
+                        if done["error"]:
+                            failed.append(done["error"])
+                            continue
+                        for n, png in done["frames"]:
                             try:
                                 write_atomic(out / frame_name(n), lambda p, png=png: p.write_bytes(png))
                             except OSError as e:  # this machine's disk, not Modal
                                 raise ShotsError(f"could not write frame {n} into {out}: {e}; the frames already "
-                                                 "written are kept") from e
-                        back += len(done)
-                        progress(f"shots: modal: {back} of {total} frames back")
+                                                 f"written are kept{spent()}") from e
+                        usage.frames += len(done["frames"])
+                        progress(f"shots: modal: {usage.frames} of {total} frames back")
         except ShotsError:
+            raise
+        except KeyboardInterrupt:  # the GPUs are stopped by now: say what they cost
+            if began is not None:
+                progress(f"shots: modal: stopped{spent()}")
             raise
         except Exception as e:  # Modal's own errors (login, quota, the app stopping) are one line here
             # the SDK's table of the image's Pythons is private, so its own refusal is explained here too
@@ -243,17 +277,17 @@ class ModalTarget(RenderTarget):
             hint = (f" (the image must have this machine's Python, {here}: run manimvox with a Python Modal's image "
                     "builder has)") if "python" in str(e).lower() else ""
             raise ShotsError(f"Modal: {type(e).__name__}: {e}{hint}; the frames already back are kept, and the same "
-                             "render run again renders only the rest") from e
+                             f"render run again renders only the rest{spent()}") from e
         if failed:
-            e = failed[0]
-            raise ShotsError(f"Modal: {len(failed)} of {len(parts)} calls failed, the first with {type(e).__name__}: "
-                             f"{e}; the other {back} frames are kept, and the same render run again renders only the "
-                             "rest")
+            raise ShotsError(f"Modal: {len(failed)} of {len(parts)} calls failed, the first with {failed[0]}; the other "
+                             f"{usage.frames} frames are kept, and the same render run again renders only the rest; "
+                             f"{usage.text()}")
         missing = [n for n in frames if not (out / frame_name(n)).is_file()]
         if missing:
-            raise ShotsError(f"Modal returned no frame {missing[0]} ({len(missing)} missing); run the render again")
+            raise ShotsError(f"Modal returned no frame {missing[0]} ({len(missing)} missing); run the render again; "
+                             f"{usage.text()}")
         most = min(o["gpus"], len(parts))
-        return f"Modal, {'1' if most == 1 else f'up to {most}'} {o['gpu']} GPU{'s' if most > 1 else ''}"
+        return Drawn(f"Modal, {'1' if most == 1 else f'up to {most}'} {o['gpu']} GPU{'s' if most > 1 else ''}", usage)
 
 
 def _bytes(data: bytes):
