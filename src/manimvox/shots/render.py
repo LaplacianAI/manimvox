@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .engines import QUALITIES, Job, Quality, frame_name, get_engine
 from .shot import Shot, Timing, load_shot, timing
+from .targets import Usage
 
 OUT = Path("build") / "shots"
 DEFAULT_ENGINE = "blender"
@@ -39,6 +40,7 @@ class Rendered:
     seconds: float  # this call's rendering time
     device: str  # what drew them, as the engine names it ("" when nothing was drawn)
     timing: Timing
+    usage: Usage | None = None  # what the render used, on rented GPUs
 
 
 def settings(root: Path) -> dict:
@@ -213,7 +215,7 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
     todo = [n for n in range(1, job.frames + 1) if not (folder / frame_name(n)).is_file()]
     if todo and len(todo) < job.frames:
         note(f"shots: {job.frames - len(todo)} of {job.frames} frames already rendered, going on from there")
-    device, t0 = "", time.perf_counter()
+    device, usage, t0 = "", None, time.perf_counter()
     if todo:
         status = target.status(root, eng)
         if not status.ready:
@@ -237,14 +239,17 @@ def render_shot(root: Path, name: str, quality: str = "draft", *, engine: str | 
         t0 = time.perf_counter()  # after the question: an answer's wait is not rendering
         on = "" if target.name == "local" else f" on {target.name}"
         note(f"shots: rendering {len(todo)} {quality} frames of {name} with {eng.name}{on}")
-        device = target.run(eng, job, root, folder, todo, note)
+        drawn = target.run(eng, job, root, folder, todo, note)
+        device, usage = drawn.by, drawn.usage
+        if usage is not None:
+            note(f"shots: {target.name}: {usage.text()}")
         if not target.remote:  # a farm's time includes its queue, staging and frames from an earlier job
             record_timing(root, eng.name, q, target.name, time.perf_counter() - t0, len(todo))
     # an older picture of this use, quality and engine, kept until this one is whole
     for old in (root / OUT / name).glob(prefix + "?" * len(key)):
         if old != folder and old.is_dir():
             shutil.rmtree(old, ignore_errors=True)
-    return Rendered(folder, eng.name, quality, job.frames, len(todo), time.perf_counter() - t0, device, when)
+    return Rendered(folder, eng.name, quality, job.frames, len(todo), time.perf_counter() - t0, device, when, usage)
 
 
 def preview_shot(root: Path, name: str, at: str | float = "start", *, engine: str | None = None,

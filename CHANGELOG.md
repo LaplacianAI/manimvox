@@ -4,6 +4,10 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **A render on Modal says what it used (experimental, feature `shots`).** It ends with the time it took, the GPU time billed and about what that costs, how much of it was start-up, and whether the image had to be built: on a small render, start-up can cost more than the frames. A render that fails or is stopped says so too, and counts the time of the calls that failed. The `render_shot` tool returns the same figures as `usage`. The guide now says that nothing is left running after a render, that `shots.modal.timeout` limits one call and not the whole render, and where to set a hard limit with Modal. Closes [#103](https://github.com/LaplacianAI/manimvox/issues/103).
+
 ## [0.14.2] - 2027-01-01
 
 ### Changed
