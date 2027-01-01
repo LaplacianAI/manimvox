@@ -46,6 +46,15 @@ def test_final_command_is_1080p30():
     assert "-qh" in cmd and cmd[cmd.index("--fps") + 1] == "30"
 
 
+def test_only_a_plain_final_sets_the_x264_options():
+    def options(cmd):
+        return [cmd[i + 1] for i, a in enumerate(cmd) if a == "--encoder-option"]
+
+    assert options(manim_command(EP, "final", Path("/m"))) == ["preset=veryfast", "crf=20"]
+    assert options(manim_command(EP, "draft", Path("/m"))) == []
+    assert options(manim_command(EP, "final", Path("/m"), transparent=True)) == []  # a clear .mov is not x264
+
+
 def test_manim_output_is_decoded_as_utf8(monkeypatch):
     import shutil
     import subprocess
