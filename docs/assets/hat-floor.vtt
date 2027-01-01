@@ -1,0 +1,121 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:04.608
+David Smith likes to explore shapes, and see how they fit together.
+
+2
+00:00:05.300 --> 00:00:13.236
+He kept adding copies of this one. Every copy found a place. But he could not find a pattern that repeated.
+
+3
+00:00:15.733 --> 00:00:25.312
+So, can one shape cover a floor forever, without the pattern ever repeating? The answer is yes. And you can see why without any maths.
+
+4
+00:00:27.133 --> 00:00:33.491
+Start with an ordinary floor. Lay tracing paper on top, and copy every line.
+
+5
+00:00:34.167 --> 00:00:41.719
+Now slide the paper a little. Every line matches again. When that happens, we say the floor repeats.
+
+6
+00:00:42.967 --> 00:00:50.945
+You can lay bricks in a jumble that never repeats. But you can also lay them in neat rows, and then they do.
+
+7
+00:00:52.200 --> 00:00:58.024
+We want a shape that gives you no choice. However you lay it, the floor never repeats.
+
+8
+00:01:00.100 --> 00:01:07.204
+The first answer needed more than twenty thousand different tiles. Later, people got it down to two.
+
+9
+00:01:07.900 --> 00:01:09.713
+But could just one be enough?
+
+10
+00:01:10.967 --> 00:01:15.724
+This is the hat. It is made of eight small kites, joined together.
+
+11
+00:01:16.800 --> 00:01:27.381
+Some hats in the floor are flipped over, like a pancake. We will colour those blue. By long tradition, a flipped shape still counts as the same shape.
+
+12
+00:01:29.067 --> 00:01:33.653
+So what is special about it? Look at how the hats gather into groups.
+
+13
+00:01:34.900 --> 00:01:41.663
+Here is the floor again, sorted into small groups. There are only four kinds, one for each colour.
+
+14
+00:01:42.833 --> 00:01:45.436
+Small groups join to make a bigger group.
+
+15
+00:01:46.133 --> 00:01:54.347
+Bigger groups join to make a giant one. And it never stops. However big a group is, there is always a bigger one.
+
+16
+00:01:56.433 --> 00:02:06.033
+Now pick any hat. It has one small group, one bigger group, and one giant group. It is never in two groups of the same size.
+
+17
+00:02:06.733 --> 00:02:14.093
+The paper proves that every floor of hats works this way. That proof is long, so we will trust it.
+
+18
+00:02:15.767 --> 00:02:18.689
+So why does that stop the floor from repeating?
+
+19
+00:02:19.933 --> 00:02:28.296
+Let us pretend the floor does repeat. Then there is a slide that makes every line match again. Say it is this long.
+
+20
+00:02:28.967 --> 00:02:35.921
+If every line matches, then every group must land exactly on another group of the same size.
+
+21
+00:02:36.600 --> 00:02:43.171
+A small group can do that. It moves right off its old place, and lands on a group just like it.
+
+22
+00:02:43.867 --> 00:02:53.552
+Now try a giant group, with the same slide. It is so big that it hardly moves. It is still lying on most of its old place.
+
+23
+00:02:54.633 --> 00:03:02.377
+It is like pushing a huge rug one step. It has moved, but it still covers almost the same floor.
+
+24
+00:03:03.633 --> 00:03:14.236
+So look at the hats in the middle. They would be in the old giant group, and in the new one too. Two groups of the same size. And that can never happen.
+
+25
+00:03:15.933 --> 00:03:22.504
+Would a longer slide help? No. There is always a bigger group, and it gets stuck in the same way.
+
+26
+00:03:24.467 --> 00:03:27.965
+So no slide works. The hats can never repeat.
+
+27
+00:03:30.800 --> 00:03:40.187
+Back to the floor we started with. Slide a small piece, and you can find its twin. But slide the whole floor, and it never matches.
+
+28
+00:03:40.867 --> 00:03:45.773
+Can one shape cover a floor forever, without the pattern ever repeating?
+
+29
+00:03:48.633 --> 00:03:55.460
+Yes. The hat does it, because for every slide you try, there is a group too big to move that way.
+
+30
+00:03:57.133 --> 00:04:03.491
+The authors have put a hat floor online that you can play with. See if you can find a repeat.

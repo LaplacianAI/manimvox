@@ -1,0 +1,46 @@
+{
+  "manimvox": "0.14.1",
+  "series": "An aperiodic monotile",
+  "tagline": "One shape that covers a floor forever",
+  "voice": "kokoro:af_heart",
+  "speed": 0.8,
+  "loudness": -16.0,
+  "pron": [],
+  "theme": {
+    "source": "chosen by the agent for the subject: cut paper on a light table; orange for the one hat we follow, dark blue for flipped hats, red for a slide",
+    "bg": "#F4EEE1",
+    "panel": "#FFFDF7",
+    "panel2": "#EADFCB",
+    "line": "#C4B79F",
+    "ink": "#23262B",
+    "muted": "#5C574C",
+    "accent": "#B3261E",
+    "ok": "#2C6A3E",
+    "warn": "#855400",
+    "error": "#9C2A20",
+    "code_bg": "#EADFCB",
+    "blue": "#2B5583",
+    "orange": "#B45309",
+    "violet": "#6A4C93",
+    "pink": "#A8436F",
+    "teal": "#0F766E",
+    "style": "calm",
+    "ground": {
+      "kind": "paper",
+      "amount": 0.25
+    },
+    "named": {
+      "picked": "#B45309",
+      "flipped": "#2B5583",
+      "slide": "#B3261E"
+    }
+  },
+  "episodes": [
+    {
+      "n": 1,
+      "stem": "ep01_hat",
+      "cls": "Ep01",
+      "title": "The floor that never repeats"
+    }
+  ]
+}
