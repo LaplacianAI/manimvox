@@ -4,6 +4,10 @@ All notable changes to manimvox are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **Final videos render faster, and their files are bigger.** Manim's pictures are saved with x264's `veryfast` preset at crf 20 instead of `medium` at crf 23. On an M1 MacBook Air, a 4-minute full-HD episode with its voice already recorded took 1 min 51 s instead of 2 min 41 s, and its file grew from 43 to 57 MB. Against lossless renders of a light and a dark episode, the picture measured the same within 0.2 dB. Drafts, and episodes with GPU layers or 3D shots, are saved as before. The first final render of an episode after updating draws all of it again.
+
 ## [0.14.1] - 2026-12-31
 
 ### Changed

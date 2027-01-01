@@ -32,6 +32,8 @@ def manim_command(ep: EpisodeRef, quality: Quality, media_dir: Path, transparent
         q.append("--disable_caching")
     if transparent:  # GPU layers and effects go around the picture afterwards: a .mov with alpha, cleared to black
         q += ["--transparent", "--config_file", str(Path(__file__).parent / "gpu" / "clear.cfg")]
+    elif quality == "final":  # x264's "veryfast" at crf 20 looks like Manim's own "medium" at 23, for half the work
+        q += ["--encoder-option", "preset=veryfast", "--encoder-option", "crf=20"]
     return [sys.executable, "-m", "manim", "render", *q, "--progress_bar", "none",
             "--media_dir", str(media_dir), "-o", ep.stem, str(ep.path), ep.cls]
 
