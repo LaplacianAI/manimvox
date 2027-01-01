@@ -129,7 +129,7 @@ Experimental, off by default ([#91](https://github.com/LaplacianAI/manimvox/issu
 
 ## Next
 
-- [ ] **More gallery videos:** a paper video next.
+- [x] **A paper video in the gallery:** *The floor that never repeats*, on *An aperiodic monotile* (2024), made by Claude Code. Each of the four workflows now has an example ([#25](https://github.com/LaplacianAI/manimvox/issues/25)).
 - [ ] **More benchmark runs:** other harnesses (Codex, Cursor, Gemini CLI) and models on the same prompts, and more voices, including Hindi narration. Runs are made by hand for now: each costs model and voice API fees.
 - [x] **CI against the newest dependencies,** weekly, besides the locked ones, so a dependency release that breaks manimvox (as Pillow 13 did) is caught before users meet it. A failure opens an issue listing what changed since `uv.lock`.
 

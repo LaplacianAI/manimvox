@@ -28,6 +28,19 @@ Finished videos made with manimvox, most of them by an AI agent. Each one shows 
     <span class="mvx-meta">Claude Code · Sonnet 5.5 · Kokoro voice</span>
   </span>
 </a>
+<a class="mvx-card" href="hat-floor/">
+  <span class="mvx-thumb">
+    <img src="../assets/thumbs/hat-floor.jpg" alt="" width="768" height="432" loading="lazy" decoding="async">
+    <span class="mvx-play" aria-hidden="true"></span>
+    <span class="mvx-tag">From a paper</span>
+    <span class="mvx-len"><span aria-hidden="true">4:06</span><span class="mvx-sr">, 4 minutes 6 seconds</span></span>
+  </span>
+  <span class="mvx-body">
+    <span class="mvx-title">The floor that never repeats</span>
+    <span class="mvx-desc">One shape, the hat, covers a floor forever and its pattern never repeats. A 2024 maths paper, explained without any maths.</span>
+    <span class="mvx-meta">Claude Code · Opus 5.6 · Kokoro voice</span>
+  </span>
+</a>
 <a class="mvx-card" href="rocket-stages/">
   <span class="mvx-thumb">
     <img src="../assets/thumbs/rocket-stages.jpg" alt="" width="768" height="432" loading="lazy" decoding="async">
